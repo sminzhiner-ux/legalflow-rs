@@ -25,3 +25,11 @@
 Thumbs.db
 .idea/
 .vscode/
+
+# Локальные настройки и навыки Codex. В Git хранится проверка LegalFlow.
+/.codex/
+/CODEX.md
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/legalflow-regression/
