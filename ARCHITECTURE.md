@@ -42,7 +42,7 @@
 
 ## Какие ошибки ловит автоматика
 
-Задание [Architecture](.github/workflows/ci.yml) сравнивает прямые зависимости Cargo с [картой пакетов](tools/architecture.toml) до запуска сборок Linux, Windows и DSM. Для локальной проверки достаточно Python 3.11+ и Cargo. В Windows вместо `python3` можно использовать `py -3.11` при наличии этой версии. Команды из корня проекта работают без сборки приложения и без сети.
+Задание [Architecture](.github/workflows/ci.yml) сравнивает прямые зависимости Cargo с [картой пакетов](tools/architecture.toml) до запуска сборок Linux, Windows и DSM. Следующие команды выполняются только в GitHub Actions на стандартном сервере GitHub.
 
 ```sh
 python3 -B tools/check_architecture.py
