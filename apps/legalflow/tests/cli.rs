@@ -1,6 +1,91 @@
 use std::process::Command;
 
 #[test]
+fn hearing_cli_reopens_conflict_and_calendar_does_not_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("demo.sqlite");
+    let input = dir.path().join("input.json");
+    let run = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_legalflow"))
+            .arg(command)
+            .arg(&input)
+            .arg("--db")
+            .arg(&db)
+            .output()
+            .unwrap()
+    };
+    let mut example: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/hearing.json")).unwrap();
+    let reports = example["reports"].as_array_mut().unwrap();
+    reports.truncate(2);
+    reports[1]["decision"]["local"] = "2030-01-21T11:30:00".into();
+    let mail = reports.pop().unwrap();
+    std::fs::write(&input, example.to_string()).unwrap();
+    assert!(!run("calendar").status.success());
+    assert!(!db.exists());
+    assert!(run("replay").status.success());
+    example["offset"] = 1.into();
+    example["reports"] = serde_json::json!([mail]);
+    std::fs::write(&input, example.to_string()).unwrap();
+    let before = std::fs::read(&db).unwrap();
+    let file = run("calendar");
+    assert!(file.status.success());
+    assert!(
+        String::from_utf8(file.stdout)
+            .unwrap()
+            .contains("DTSTART:20300121T053000Z")
+    );
+    assert_eq!(before, std::fs::read(&db).unwrap());
+    assert!(run("replay").status.success());
+    example["reports"] = serde_json::json!([]);
+    std::fs::write(&input, example.to_string()).unwrap();
+    let result = run("replay");
+    assert!(result.status.success());
+    let plan = String::from_utf8(result.stdout).unwrap();
+    assert!(plan.contains("нужна сверка"));
+    assert!(plan.contains("10:30") && plan.contains("11:30"));
+    assert!(!run("calendar").status.success());
+}
+
+#[test]
+fn hearing_cli_restart_keeps_cancellation_after_late_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("test.sqlite");
+    let input = dir.path().join("scenario.json");
+    let run = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_legalflow"))
+            .arg(command)
+            .arg(&input)
+            .arg("--db")
+            .arg(&db)
+            .output()
+            .unwrap()
+    };
+    let mut example: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/cancelled.json")).unwrap();
+    let mut old = example["reports"].as_array_mut().unwrap().pop().unwrap();
+    old["source"] = "mail".into();
+    std::fs::write(&input, example.to_string()).unwrap();
+    assert!(run("replay").status.success());
+    example["offset"] = 2.into();
+    example["reports"] = serde_json::json!([old]);
+    std::fs::write(&input, example.to_string()).unwrap();
+    let late = run("replay");
+    assert!(late.status.success());
+    let plan = String::from_utf8(late.stdout).unwrap();
+    assert!(plan.contains("заседание отменено"));
+    assert!(!plan.contains("21.01.2030"));
+    let blocked = run("calendar");
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty());
+    assert!(
+        String::from_utf8(blocked.stderr)
+            .unwrap()
+            .contains("Нет подтверждённого")
+    );
+}
+
+#[test]
 fn reports_version_and_platform() {
     let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
         .arg("--version")

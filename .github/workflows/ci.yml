@@ -67,6 +67,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+      - name: Install C compiler for bundled SQLite
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo +stable build --release --locked --target x86_64-unknown-linux-musl -p legalflow
       - name: Build and run container
         run: |

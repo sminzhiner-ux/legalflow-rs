@@ -4,10 +4,10 @@ mod calendar;
 
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
     pub case_id: String,
@@ -18,7 +18,17 @@ pub struct Identity {
     pub court: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+impl Identity {
+    /// Общий ключ истории и календаря. В проверенных идентификаторах нет точек.
+    pub fn key(&self) -> String {
+        format!(
+            "{}.{}.{}.{}",
+            self.case_id, self.proceeding_id, self.court_id, self.hearing_id
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     Kad,
@@ -28,7 +38,7 @@ pub enum Source {
 
 /// Один акт во всех источниках имеет одинаковый order. Порядок задаётся
 /// по юридической последовательности актов, а не по моменту получения.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub order: u32,
@@ -37,7 +47,7 @@ pub struct Report {
     pub decision: Decision,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
     Scheduled {
@@ -49,7 +59,7 @@ pub enum Decision {
     Unclear {},
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Slot {
     pub start: DateTime<Utc>,
     zone: String,
@@ -117,7 +127,7 @@ impl Decision {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Status {
     Empty,
     Scheduled(Slot),

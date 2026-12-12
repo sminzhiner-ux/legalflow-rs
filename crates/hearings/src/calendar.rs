@@ -35,10 +35,7 @@ impl Hearing {
         add("VERSION:2.0");
         add("PRODID:-//LegalFlow//Hearings//RU");
         add("BEGIN:VEVENT");
-        add(&format!(
-            "UID:{}.{}.{}.{}@legalflow.invalid",
-            id.case_id, id.proceeding_id, id.court_id, id.hearing_id
-        ));
+        add(&format!("UID:{}@legalflow.invalid", id.key()));
         add(&format!("SEQUENCE:{sequence}"));
         add(&format!("DTSTAMP:{}", now.format("%Y%m%dT%H%M%SZ")));
         add(&format!("DTSTART:{}", slot.start.format("%Y%m%dT%H%M%SZ")));

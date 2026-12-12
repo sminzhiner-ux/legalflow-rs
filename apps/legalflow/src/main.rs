@@ -8,9 +8,15 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
-    match (option, args.next(), args.next()) {
-        (Some(command @ ("replay" | "calendar")), Some(path), None) => {
-            let result = match replay::run(&path, command == "calendar") {
+    let rest: Vec<_> = args.collect();
+    match (option, rest.as_slice()) {
+        (Some(command @ ("replay" | "calendar")), [path, options @ ..]) => {
+            let db = match options {
+                [] => None,
+                [flag, file] if flag == "--db" => Some(std::path::Path::new(file)),
+                _ => return usage_error(),
+            };
+            let result = match replay::run(path, command == "calendar", db) {
                 Ok(output) => output,
                 Err(message) => {
                     eprintln!("{message}");
@@ -22,7 +28,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        (Some("--version" | "-V"), None, None) => {
+        (Some("--version" | "-V"), []) => {
             println!(
                 "LegalFlow {} ({} / {})",
                 env!("CARGO_PKG_VERSION"),
@@ -30,15 +36,17 @@ fn main() -> ExitCode {
                 env::consts::ARCH
             );
         }
-        (None | Some("--help" | "-h"), None, None) => {
+        (None | Some("--help" | "-h"), []) => {
             println!(
-                "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ     Показать изменения и план по JSON\n  calendar ФАЙЛ   Вывести актуальный .ics по JSON\n  --version       Показать версию и платформу"
+                "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  --version                   Показать версию и платформу"
             );
         }
-        _ => {
-            eprintln!("Список команд доступен по --help.");
-            return ExitCode::from(2);
-        }
+        _ => return usage_error(),
     }
     ExitCode::SUCCESS
+}
+
+fn usage_error() -> ExitCode {
+    eprintln!("Список команд доступен по --help.");
+    ExitCode::from(2)
 }
