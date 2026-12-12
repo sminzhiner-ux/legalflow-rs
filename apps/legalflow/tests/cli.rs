@@ -25,7 +25,10 @@ fn hearing_cli_reopens_conflict_and_calendar_does_not_import() {
     assert!(!db.exists());
     assert!(run("replay").status.success());
     example["offset"] = 1.into();
-    example["reports"] = serde_json::json!([mail]);
+    let mut pdf = mail.clone();
+    pdf["source"] = "pdf".into();
+    pdf["decision"] = serde_json::json!({"kind": "unclear"});
+    example["reports"] = serde_json::json!([pdf, mail]);
     std::fs::write(&input, example.to_string()).unwrap();
     let before = std::fs::read(&db).unwrap();
     let file = run("calendar");
@@ -36,7 +39,11 @@ fn hearing_cli_reopens_conflict_and_calendar_does_not_import() {
             .contains("DTSTART:20300121T053000Z")
     );
     assert_eq!(before, std::fs::read(&db).unwrap());
-    assert!(run("replay").status.success());
+    let first = run("replay");
+    assert!(first.status.success());
+    let first_plan = String::from_utf8(first.stdout).unwrap();
+    assert!(first_plan.contains("10:30") && first_plan.contains("11:30"));
+    assert!(first_plan.contains("данных недостаточно"));
     example["reports"] = serde_json::json!([]);
     std::fs::write(&input, example.to_string()).unwrap();
     let result = run("replay");

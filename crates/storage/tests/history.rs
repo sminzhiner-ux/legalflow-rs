@@ -75,6 +75,29 @@ fn both_source_orders_and_retries_keep_one_event() {
 }
 
 #[test]
+fn room_confirmation_enriches_the_plan_without_a_second_notification() {
+    let kad = scheduled(Source::Kad, 1, 25);
+    let mut mail = scheduled(Source::Mail, 1, 25);
+    if let Decision::Scheduled { room, .. } = &mut mail.decision {
+        *room = Some("зал 4".into());
+    }
+    for reports in [[&kad, &mail], [&mail, &kad]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.db");
+        let id = identity("a");
+        let mut db = Store::open(&path).unwrap();
+        db.record(&id, 1, reports[0]).unwrap();
+        db.record(&id, 2, reports[1]).unwrap();
+        drop(db);
+        let h = Store::read_only(&path).unwrap().load(&id).unwrap();
+        let now = "2030-12-01T00:00:00Z".parse().unwrap();
+        assert!(h.upcoming(now).unwrap().label().contains("зал 4"));
+        assert!(h.calendar(now).unwrap().contains("зал 4"));
+        assert_eq!(saved(&path), (1, 2, 1, 2));
+    }
+}
+
+#[test]
 fn move_cancel_late_mail_and_independent_proceeding() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo.db");
@@ -187,6 +210,24 @@ fn interrupted_write_rolls_back_and_committed_retry_is_safe() {
         Status::Scheduled(_)
     ));
     assert_eq!(saved(&restored), (1, 1, 1, 1));
+}
+
+#[test]
+fn retry_must_match_the_report_at_the_same_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo.db");
+    let id = identity("a");
+    let first = scheduled(Source::Kad, 1, 25);
+    let mut db = Store::open(&path).unwrap();
+    db.record(&id, 1, &first).unwrap();
+    db.record(&id, 2, &cancel()).unwrap();
+    db.record(&id, 3, &first).unwrap();
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    assert!(db.record(&id, 2, &first).is_err());
+    assert!(db.record(&id, 3, &cancel()).is_err());
+    assert!(db.record(&id, 3, &first).unwrap().1.is_none());
+    assert_eq!(saved(&path), (1, 2, 2, 3));
 }
 
 #[test]
