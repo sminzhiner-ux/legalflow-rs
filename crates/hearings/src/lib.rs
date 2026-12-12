@@ -36,6 +36,9 @@ pub enum Source {
     Pdf,
 }
 
+/// Верхняя граница SEQUENCE при передаче события в календарь.
+pub const MAX_ORDER: u32 = i32::MAX as u32;
+
 /// Один акт во всех источниках имеет одинаковый order. Порядок задаётся
 /// по юридической последовательности актов, а не по моменту получения.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -237,7 +240,7 @@ impl Hearing {
             source,
             decision,
         } = report;
-        if !valid_text(&act) || order > i32::MAX as u32 {
+        if !valid_text(&act) || order > MAX_ORDER {
             return Err("Проверьте основание и порядок акта");
         }
         let fact = decision.resolve()?;

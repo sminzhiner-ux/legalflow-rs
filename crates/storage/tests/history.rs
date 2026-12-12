@@ -1,5 +1,5 @@
 use legalflow_hearings::{Decision, Identity, Report, Source, Status};
-use legalflow_matching::Entry;
+use legalflow_matching::{Entry, Link};
 use legalflow_storage::Store;
 use rusqlite::Connection;
 use std::path::Path;
@@ -334,15 +334,21 @@ fn matching_survives_retries_and_reversed_sources() {
         }
         let history = Store::read_only(&path).unwrap().load(&id).unwrap();
         assert_eq!(saved(&path), (1, 5, 2, 7));
-        let matched = history.records().filter(|(_, why)| why.is_none());
-        assert_eq!(matched.count(), 4);
+        let matched: Vec<_> = history
+            .records()
+            .filter(|(_, link)| matches!(link, Link::Confirmed { .. }))
+            .collect();
+        assert_eq!(matched.len(), 4);
         for key in ["a1", "a2"] {
-            let records = history
-                .records()
-                .filter(|(r, why)| why.is_none() && r.act_id.as_deref() == Some(key));
+            let records = matched
+                .iter()
+                .filter(|(r, _)| r.act_id.as_deref() == Some(key));
             assert_eq!(records.count(), 2);
         }
-        let (record, _) = history.records().find(|(_, why)| why.is_some()).unwrap();
+        let (record, _) = history
+            .records()
+            .find(|(_, link)| matches!(link, Link::Unconfirmed(_)))
+            .unwrap();
         assert_eq!(record.record_id, "m3");
         let h = history.hearing();
         assert_eq!(h.current_facts().count(), 2);
@@ -368,9 +374,14 @@ fn uncertain_keys_never_supply_a_new_order_or_merge_acts() {
         (3, Some("a2"), Some(1)),
         (4, Some("a2"), None),
         (5, None, Some(1)),
+        (6, Some("a2"), Some(2)),
     ] {
         let mut record = second.clone();
-        record.record_id = format!("r{pos}");
+        record.record_id = if pos == 6 {
+            "k1".into()
+        } else {
+            format!("r{pos}")
+        };
         record.act_id = key.map(str::to_owned);
         record.order = order;
         let (_, change) = db.record(&id, pos, &Entry::Sourced(record)).unwrap();
@@ -378,12 +389,12 @@ fn uncertain_keys_never_supply_a_new_order_or_merge_acts() {
     }
     drop(db);
     let history = Store::read_only(&path).unwrap().load(&id).unwrap();
-    assert_eq!(
-        history.records().filter(|(_, why)| why.is_some()).count(),
-        4
-    );
+    let unconfirmed = history
+        .records()
+        .filter(|(_, link)| matches!(link, Link::Unconfirmed(_)));
+    assert_eq!(unconfirmed.count(), 5);
     assert_eq!(history.hearing().current_facts().count(), 1);
-    assert_eq!(saved(&path), (1, 5, 1, 5));
+    assert_eq!(saved(&path), (1, 6, 1, 6));
 }
 
 #[test]

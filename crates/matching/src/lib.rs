@@ -1,6 +1,6 @@
 //! Сопоставление подготовленных записей в пределах одного заседания.
 use chrono::{DateTime, NaiveDate, Utc};
-use legalflow_hearings::{Change, Decision, Hearing, Identity, Report, Source};
+use legalflow_hearings::{Change, Decision, Hearing, Identity, MAX_ORDER, Report, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -37,7 +37,18 @@ pub struct Record {
 pub struct History {
     hearing: Hearing,
     legacy: BTreeMap<String, u32>,
-    records: Vec<(Record, Option<&'static str>)>,
+    records: Vec<(Record, Link)>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Link {
+    Confirmed { warning: Option<&'static str> },
+    Unconfirmed(&'static str),
+}
+
+struct Matched {
+    report: Report,
+    warning: Option<&'static str>,
 }
 
 fn valid(value: &str) -> bool {
@@ -57,8 +68,15 @@ impl History {
         &self.hearing
     }
 
-    pub fn records(&self) -> impl Iterator<Item = (&Record, Option<&'static str>)> {
-        self.records.iter().map(|(record, why)| (record, *why))
+    pub fn records(&self) -> impl Iterator<Item = (&Record, Link)> {
+        self.records.iter().map(|(record, link)| (record, *link))
+    }
+
+    fn confirmed(&self) -> impl Iterator<Item = &Record> {
+        self.records().filter_map(|(record, link)| match link {
+            Link::Confirmed { .. } => Some(record),
+            Link::Unconfirmed(_) => None,
+        })
     }
 
     pub fn apply(&mut self, entry: Entry) -> Result<Option<Change>, &'static str> {
@@ -72,56 +90,59 @@ impl History {
         if self.records().any(|(old, _)| old == &record) {
             return Ok(None);
         }
-        let (change, reason) = match self.identify(&record) {
-            Ok(report) => (self.hearing.apply(report)?, None),
-            Err(why) => (None, Some(why)),
+        let (change, link) = match self.identify(&record) {
+            Ok(Matched { report, warning }) => {
+                (self.hearing.apply(report)?, Link::Confirmed { warning })
+            }
+            Err(why) => (None, Link::Unconfirmed(why)),
         };
-        self.records.push((record, reason));
+        self.records.push((record, link));
         Ok(change)
     }
 
-    fn identify(&self, record: &Record) -> Result<Report, &'static str> {
-        if self
-            .records()
-            .any(|(old, _)| old.source == record.source && old.record_id == record.record_id)
-        {
-            return Err("изменилось содержимое записи источника");
-        }
+    fn identify(&self, record: &Record) -> Result<Matched, &'static str> {
         let Some(id) = record.act_id.as_deref().filter(|s| valid(s)) else {
             return Err("не установлено, к какому акту относится запись");
         };
-        let Some(order) = record.order.filter(|&n| n <= i32::MAX as u32) else {
+        let Some(order) = record.order.filter(|&n| n <= MAX_ORDER) else {
             return Err("не установлен порядок актов");
         };
         if self.legacy.values().any(|&old| old == order) {
             return Err("нет подтверждения связи с записью старого формата");
         }
-        for (old, reason) in self.records() {
-            if reason.is_some() {
-                continue;
+        // Предупреждение о реквизитах не должно скрывать расхождение
+        // времени по уже установленному акту.
+        let mut warning = None;
+        if let Some((old, _)) = self
+            .records()
+            .find(|(old, _)| old.source == record.source && old.record_id == record.record_id)
+        {
+            if old.act_id != record.act_id || old.order != record.order {
+                return Err("изменилась привязка записи источника к акту");
             }
+            warning = Some("изменилось содержимое записи источника");
+        }
+        for old in self.confirmed() {
             let same_act = old.act_id.as_deref() == Some(id);
             if same_act != (old.order == Some(order)) {
                 return Err("идентификатор акта и его порядок противоречат истории");
             }
             if same_act && old.act_date != record.act_date {
-                return Err("различаются даты одного акта");
+                warning = Some("различаются даты одного акта");
             }
         }
-        Ok(Report {
+        let report = Report {
             order,
             act: record.act.clone(),
             source: record.source,
             decision: record.decision.clone().ok_or("нет сведений о заседании")?,
-        })
+        };
+        Ok(Matched { report, warning })
     }
 
     fn apply_legacy(&mut self, report: Report) -> Result<Option<Change>, &'static str> {
         let order = report.order;
-        if self
-            .records()
-            .any(|(old, reason)| reason.is_none() && old.order == Some(order))
-        {
+        if self.confirmed().any(|old| old.order == Some(order)) {
             return Err("Нельзя подтвердить связь по старому формату");
         }
         // Сохраняем ограничение и проверку целостности старых учебных файлов.

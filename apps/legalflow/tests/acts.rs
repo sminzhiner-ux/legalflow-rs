@@ -55,6 +55,12 @@ fn check_conflict(record_id: &str, date: &str) {
     assert!(run("replay").status.success());
     let plan = String::from_utf8(run("replay").stdout).unwrap();
     assert!(!run("calendar").status.success(), "{plan}");
+    if record_id == "m2" {
+        assert!(plan.contains("изменилось содержимое записи источника"));
+    }
+    if date != "2030-01-10" {
+        assert!(plan.contains("различаются даты одного акта"));
+    }
     assert!(plan.contains("КАД · Определение от 10.01.2030 · 28.01.2030 10:00"));
     assert!(plan.contains("Почта · Об отложении судебного заседания · 28.01.2030 11:00"));
     assert!(plan.contains("нужна сверка"));

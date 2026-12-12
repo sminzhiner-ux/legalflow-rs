@@ -1,7 +1,7 @@
 //! Локальная проверка одной истории без сети и рабочей базы.
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Change, Fact, Hearing, Identity, Source, Status};
-use legalflow_matching::{Entry, History};
+use legalflow_matching::{Entry, History, Link};
 use legalflow_storage::Store;
 use serde::Deserialize;
 use std::ffi::OsStr;
@@ -62,11 +62,17 @@ fn review_details(history: &mut String, hearing: &Hearing) {
 }
 
 fn origins(output: &mut String, history: &History) {
-    for (record, reason) in history.records() {
+    for (record, link) in history.records() {
         let source = source_name(record.source);
-        let label = match reason {
-            Some(why) => format!("На сверку - {why}"),
-            None => format!("Акт {}", record.act_id.as_deref().unwrap()),
+        let label = match link {
+            Link::Unconfirmed(why) => format!("На сверку - {why}"),
+            Link::Confirmed { warning } => {
+                let id = record.act_id.as_deref().expect("подтверждённый ключ акта");
+                match warning {
+                    Some(why) => format!("Акт {id} · На сверку - {why}"),
+                    None => format!("Акт {id}"),
+                }
+            }
         };
         writeln!(
             output,
