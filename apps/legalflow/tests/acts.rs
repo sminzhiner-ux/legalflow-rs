@@ -2,6 +2,20 @@ use std::process::Command;
 
 #[test]
 fn acts_with_identical_titles_move_once_and_keep_unmatched_mail() {
+    check_conflict("m4", "2030-01-10");
+}
+
+#[test]
+fn corrected_mail_with_the_same_record_id_still_blocks_export() {
+    check_conflict("m2", "2030-01-10");
+}
+
+#[test]
+fn inconsistent_act_date_cannot_hide_a_disputed_hearing_time() {
+    check_conflict("m4", "2030-01-11");
+}
+
+fn check_conflict(record_id: &str, date: &str) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("acts.sqlite");
     let input = dir.path().join("input.json");
@@ -32,17 +46,18 @@ fn acts_with_identical_titles_move_once_and_keep_unmatched_mail() {
     assert!(file.contains("DTSTART:20300128T070000Z"));
     assert!(!file.contains("20300125"));
 
-    conflict["record_id"] = "m4".into();
+    conflict["record_id"] = record_id.into();
+    conflict["act_date"] = date.into();
     conflict["decision"]["local"] = "2030-01-28T11:00:00".into();
     data["offset"] = 5.into();
     data["reports"] = serde_json::json!([conflict]);
     std::fs::write(&input, data.to_string()).unwrap();
     assert!(run("replay").status.success());
     let plan = String::from_utf8(run("replay").stdout).unwrap();
+    assert!(!run("calendar").status.success(), "{plan}");
     assert!(plan.contains("КАД · Определение от 10.01.2030 · 28.01.2030 10:00"));
     assert!(plan.contains("Почта · Об отложении судебного заседания · 28.01.2030 11:00"));
     assert!(plan.contains("нужна сверка"));
-    assert!(!run("calendar").status.success());
 }
 
 #[test]
