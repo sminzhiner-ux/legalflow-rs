@@ -38,7 +38,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (0x4c464853, 1) => {}
+            (0x4c464853, 1 | 2) => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -50,6 +50,20 @@ impl Store {
                 tx.execute_batch(include_str!("schema.sql"))?;
             }
             _ => return Err("Неизвестная база или версия схемы".into()),
+        }
+        if writable && version < 2 {
+            // В версии 1 точный повтор продвигал чтение без отдельной записи.
+            // При таких повторах восстановить последовательность по id нельзя.
+            let ambiguous: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hearings h WHERE h.position !=
+                    (SELECT count(*) FROM reports r WHERE r.hearing = h.key))",
+                [],
+                |r| r.get(0),
+            )?;
+            if ambiguous {
+                return Err("Нельзя восстановить позиции по старой базе с повторами".into());
+            }
+            tx.execute_batch(include_str!("positions.sql"))?;
         }
         tx.commit()?;
         Ok(Self(db))
@@ -81,8 +95,9 @@ impl Store {
         }
         if position <= previous {
             let seen: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM reports WHERE hearing=?1 AND payload=?2)",
-                params![key, payload],
+                "SELECT EXISTS(SELECT 1 FROM positions p JOIN reports r ON r.id=p.report_id
+                 WHERE p.hearing=?1 AND p.position=?2 AND r.hearing=p.hearing AND r.payload=?3)",
+                params![key, position, payload],
                 |r| r.get(0),
             )?;
             if !seen {
@@ -107,11 +122,17 @@ impl Store {
              ON CONFLICT(hearing, payload) DO NOTHING",
             params![key, payload],
         )?;
+        let report_id: i64 = tx.query_row(
+            "SELECT id FROM reports WHERE hearing=?1 AND payload=?2",
+            params![key, payload],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO positions(hearing, position, report_id) VALUES (?1, ?2, ?3)",
+            params![key, position, report_id],
+        )?;
         if change.is_some() {
-            tx.execute(
-                "INSERT INTO pending(report_id) SELECT id FROM reports WHERE hearing=?1 AND payload=?2",
-                params![key, payload],
-            )?;
+            tx.execute("INSERT INTO pending(report_id) VALUES (?1)", [report_id])?;
         }
         tx.commit()?;
         Ok((hearing, change))

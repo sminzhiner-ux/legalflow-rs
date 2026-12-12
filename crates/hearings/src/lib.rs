@@ -247,6 +247,7 @@ impl Hearing {
         }
         let fact = decision.resolve()?;
         let before = self.status();
+        let same_order = self.orders.keys().next_back() == Some(&order);
         self.acts.insert(act.clone(), order);
         self.orders
             .entry(order)
@@ -256,6 +257,14 @@ impl Hearing {
             .or_default()
             .insert((act, source));
         let after = self.status();
+        // Для одного акта совместимые сведения могут лишь дополнить зал.
+        // Расхождение по времени или залу уже переведёт заседание на сверку.
+        if same_order
+            && matches!(&before, Status::Scheduled(_))
+            && matches!(&after, Status::Scheduled(_))
+        {
+            return Ok(None);
+        }
         Ok((before != after).then_some(Change { before, after }))
     }
 }

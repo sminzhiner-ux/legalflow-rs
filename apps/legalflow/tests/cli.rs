@@ -20,6 +20,7 @@ fn hearing_cli_reopens_conflict_and_calendar_does_not_import() {
     reports.truncate(2);
     reports[1]["decision"]["local"] = "2030-01-21T11:30:00".into();
     let mail = reports.pop().unwrap();
+    let kad = reports[0].clone();
     std::fs::write(&input, example.to_string()).unwrap();
     assert!(!run("calendar").status.success());
     assert!(!db.exists());
@@ -44,6 +45,7 @@ fn hearing_cli_reopens_conflict_and_calendar_does_not_import() {
     let first_plan = String::from_utf8(first.stdout).unwrap();
     assert!(first_plan.contains("10:30") && first_plan.contains("11:30"));
     assert!(first_plan.contains("данных недостаточно"));
+    assert_eq!(first_plan.matches("11:30").count(), 1);
     example["reports"] = serde_json::json!([]);
     std::fs::write(&input, example.to_string()).unwrap();
     let result = run("replay");
@@ -51,6 +53,16 @@ fn hearing_cli_reopens_conflict_and_calendar_does_not_import() {
     let plan = String::from_utf8(result.stdout).unwrap();
     assert!(plan.contains("нужна сверка"));
     assert!(plan.contains("10:30") && plan.contains("11:30"));
+    assert!(!run("calendar").status.success());
+    example["hearing"]["proceeding_id"] = "reversed".into();
+    example["offset"] = 0.into();
+    example["reports"] = serde_json::json!([mail, pdf, kad]);
+    std::fs::write(&input, example.to_string()).unwrap();
+    let opposite = run("replay");
+    assert!(opposite.status.success());
+    let opposite = String::from_utf8(opposite.stdout).unwrap();
+    assert!(opposite.contains("10:30") && opposite.contains("11:30"));
+    assert!(opposite.contains("данных недостаточно"));
     assert!(!run("calendar").status.success());
 }
 

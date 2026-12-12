@@ -250,15 +250,48 @@ fn invalid_position_or_inconsistent_snapshot_blocks_processing() {
 }
 
 #[test]
+fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let copy = dir.path().join("copy.db");
+    let id = identity("a");
+    let initial = scheduled(Source::Kad, 1, 25);
+    {
+        let mut db = Store::open(&path).unwrap();
+        db.record(&id, 1, &initial).unwrap();
+        db.record(&id, 2, &cancel()).unwrap();
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE positions; PRAGMA user_version=1")
+        .unwrap();
+    std::fs::copy(&path, &copy).unwrap();
+    let mut db = Store::open(&path).unwrap();
+    assert!(db.record(&id, 2, &initial).is_err());
+    assert!(db.record(&id, 2, &cancel()).unwrap().1.is_none());
+    assert_eq!(saved(&path), (1, 2, 2, 2));
+    let restored = Store::read_only(&copy).unwrap().load(&id).unwrap();
+    assert_eq!(restored.status(), Status::Cancelled);
+    // Раньше повторы увеличивали позицию, но оставляли один экземпляр сведений.
+    Connection::open(&copy)
+        .unwrap()
+        .execute("UPDATE hearings SET position=3", [])
+        .unwrap();
+    let before = std::fs::read(&copy).unwrap();
+    assert!(Store::open(&copy).is_err());
+    assert_eq!(before, std::fs::read(&copy).unwrap());
+}
+
+#[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 2] {
+    for version in [0, 3] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=2"
+            "PRAGMA user_version=3"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
