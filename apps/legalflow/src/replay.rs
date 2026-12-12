@@ -25,7 +25,7 @@ fn source_name(source: Source) -> &'static str {
     }
 }
 
-fn describe(change: Change, hearing: &Hearing) -> String {
+fn describe(change: Change) -> String {
     match (change.before, change.after) {
         (Status::Scheduled(old), Status::Scheduled(new)) => {
             let title = if old.start == new.start {
@@ -44,22 +44,20 @@ fn describe(change: Change, hearing: &Hearing) -> String {
             format!("Отменено заседание {}. Проверьте календарь.", old.label())
         }
         (_, Status::Cancelled) => "Заседание отменено. Проверьте календарь.".into(),
-        (_, Status::Review) => review(hearing),
+        (_, Status::Review) => "Требуется сверка. Проверьте календарь.".into(),
         (_, Status::Empty) => unreachable!("у обработанного заседания есть основание"),
     }
 }
 
-fn review(hearing: &Hearing) -> String {
-    let mut message = String::from("Требуется сверка. Проверьте календарь.");
+fn review_details(history: &mut String, hearing: &Hearing) {
     for (fact, act, source) in hearing.current_facts() {
         let detail = match fact {
             Fact::Scheduled(slot) => slot.label(),
             Fact::Cancelled => "отмена".to_string(),
             Fact::Unclear => "данных недостаточно".to_string(),
         };
-        write!(message, "\n   {} · {act} · {detail}", source_name(source)).unwrap();
+        writeln!(history, "   {} · {act} · {detail}", source_name(source)).unwrap();
     }
-    message
 }
 
 pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, String> {
@@ -92,7 +90,6 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         None if input.offset != 0 => return Err("Для продолжения истории укажите --db.".into()),
         None => (Hearing::new(input.hearing.clone())?, None),
     };
-    let mut review_shown = false;
     let mut position = input.offset;
     for (i, report) in input.reports.into_iter().enumerate() {
         let source = source_name(report.source);
@@ -118,8 +115,7 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         if let Some(change) = change
             && !calendar
         {
-            review_shown = change.after == Status::Review;
-            writeln!(history, "{source} · {}", describe(change, &hearing)).unwrap();
+            writeln!(history, "{source} · {}", describe(change)).unwrap();
         }
     }
     if calendar {
@@ -128,9 +124,8 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
     let state = match hearing.status() {
         Status::Cancelled => "заседание отменено".to_string(),
         Status::Review => {
-            if !review_shown {
-                writeln!(history, "{}", review(&hearing)).unwrap();
-            }
+            // Новые источники могут дополнить сведения без смены статуса.
+            review_details(&mut history, &hearing);
             "нужна сверка, выдача файла приостановлена".to_string()
         }
         Status::Empty => "нет данных".to_string(),
