@@ -1,0 +1,18 @@
+# Только действующие пакеты и прямые зависимости. Обоснование изменений см. в ARCHITECTURE.md.
+[legalflow]
+path = "apps/legalflow"
+layer = "app"
+local = ["legalflow-hearings", "legalflow-storage"]
+external = ["chrono", "serde", "serde_json", "tempfile"]
+
+[legalflow-storage]
+path = "crates/storage"
+layer = "adapter"
+local = ["legalflow-hearings"]
+external = ["rusqlite", "serde_json", "tempfile"]
+
+[legalflow-hearings]
+path = "crates/hearings"
+layer = "domain"
+local = []
+external = ["chrono", "chrono-tz", "serde"]

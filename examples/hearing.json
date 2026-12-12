@@ -1,0 +1,25 @@
+{
+  "as_of": "2030-01-10T06:00:00Z",
+  "hearing": {
+    "case_id": "demo-01",
+    "proceeding_id": "first-01",
+    "court_id": "demo-court",
+    "hearing_id": "session-01",
+    "number": "Учебное дело Д-001",
+    "court": "Учебный суд"
+  },
+  "reports": [
+    {
+      "order": 1, "act": "Определение от 07.01.2030", "source": "kad",
+      "decision": {"kind": "scheduled", "local": "2030-01-21T10:30:00", "zone": "Asia/Yekaterinburg", "room": "зал 4"}
+    },
+    {
+      "order": 1, "act": "Определение от 07.01.2030", "source": "mail",
+      "decision": {"kind": "scheduled", "local": "2030-01-21T10:30:00", "zone": "Asia/Yekaterinburg", "room": "зал 4"}
+    },
+    {
+      "order": 2, "act": "Определение от 09.01.2030", "source": "kad",
+      "decision": {"kind": "scheduled", "local": "2030-01-24T14:15:00", "zone": "Asia/Yekaterinburg", "room": "зал 7"}
+    }
+  ]
+}

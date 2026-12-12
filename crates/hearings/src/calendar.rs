@@ -1,0 +1,64 @@
+use crate::{Hearing, Source};
+use chrono::{DateTime, Utc};
+
+// RFC 5545, 3.1. Предел задан в октетах, включая пробел продолжения.
+fn line(out: &mut String, mut value: &str) {
+    let mut limit = 75;
+    while value.len() > limit {
+        let n = value.floor_char_boundary(limit);
+        out.push_str(&value[..n]);
+        out.push_str("\r\n ");
+        value = &value[n..];
+        limit = 74;
+    }
+    out.push_str(value);
+    out.push_str("\r\n");
+}
+
+fn text(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace(',', "\\,")
+        .replace(';', "\\;")
+        .replace('\n', "\\n")
+}
+
+impl Hearing {
+    /// Каждый запрос читает текущее состояние. Старый PDF не является
+    /// самостоятельным основанием для выгрузки.
+    pub fn calendar(&self, now: DateTime<Utc>) -> Option<String> {
+        let slot = self.upcoming(now)?;
+        let (sequence, _) = self.orders.last_key_value()?;
+        let id = self.identity();
+        let mut out = String::new();
+        let mut add = |s: &str| line(&mut out, s);
+        add("BEGIN:VCALENDAR");
+        add("VERSION:2.0");
+        add("PRODID:-//LegalFlow//Hearings//RU");
+        add("BEGIN:VEVENT");
+        add(&format!("UID:{}@legalflow.invalid", id.key()));
+        add(&format!("SEQUENCE:{sequence}"));
+        add(&format!("DTSTAMP:{}", now.format("%Y%m%dT%H%M%SZ")));
+        add(&format!("DTSTART:{}", slot.start.format("%Y%m%dT%H%M%SZ")));
+        add("DURATION:PT30M");
+        add("CLASS:PRIVATE");
+        add(&format!("SUMMARY:Заседание · {}", text(&id.number)));
+        let mut location = id.court.clone();
+        if let Some(room) = &slot.room {
+            location.push_str(&format!(", {room}"));
+        }
+        add(&format!("LOCATION:{}", text(&location)));
+        let mut description = format!("Начало: {}\nДля календаря отведено 30 минут.", slot.label());
+        for (_, act, source) in self.current_facts() {
+            let label = match source {
+                Source::Kad => "По данным КАД",
+                Source::Mail => "Судебная почта",
+                Source::Pdf => "Судебный акт",
+            };
+            description.push_str(&format!("\n{label}: {act}"));
+        }
+        add(&format!("DESCRIPTION:{}", text(&description)));
+        add("END:VEVENT");
+        add("END:VCALENDAR");
+        Some(out)
+    }
+}
