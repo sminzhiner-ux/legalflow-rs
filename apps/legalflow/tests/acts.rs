@@ -39,7 +39,35 @@ fn acts_with_identical_titles_move_once_and_keep_unmatched_mail() {
     std::fs::write(&input, data.to_string()).unwrap();
     assert!(run("replay").status.success());
     let plan = String::from_utf8(run("replay").stdout).unwrap();
-    assert!(plan.contains("10:00") && plan.contains("11:00"));
+    assert!(plan.contains("КАД · Определение от 10.01.2030 · 28.01.2030 10:00"));
+    assert!(plan.contains("Почта · Об отложении судебного заседания · 28.01.2030 11:00"));
     assert!(plan.contains("нужна сверка"));
     assert!(!run("calendar").status.success());
+}
+
+#[test]
+fn no_database_uses_the_same_matching_in_both_source_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.json");
+    let run = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_legalflow"))
+            .arg(command)
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/acts.json")).unwrap();
+    let mut files = Vec::new();
+    for _ in 0..2 {
+        std::fs::write(&input, data.to_string()).unwrap();
+        let plan = String::from_utf8(run("replay").stdout).unwrap();
+        assert_eq!(plan.matches("Заседание перенесено").count(), 1);
+        assert_eq!(plan.matches("На сверку").count(), 1);
+        let file = String::from_utf8(run("calendar").stdout).unwrap();
+        assert!(file.contains("DTSTART:20300128T070000Z"));
+        files.push(file);
+        data["reports"].as_array_mut().unwrap().swap(1, 2);
+    }
+    assert_eq!(files[0], files[1]);
 }

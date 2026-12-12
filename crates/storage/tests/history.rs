@@ -123,7 +123,13 @@ fn move_cancel_late_mail_and_independent_proceeding() {
     record(&a, 2, scheduled(Source::Kad, 2, 28));
     let moved = load(&a);
     let hearing = moved.hearing();
-    assert!(hearing.upcoming(now).unwrap().label().contains("28.12.2030"));
+    assert!(
+        hearing
+            .upcoming(now)
+            .unwrap()
+            .label()
+            .contains("28.12.2030")
+    );
     let new = hearing.calendar(now).unwrap();
     for file in [&first, &new] {
         assert!(file.contains("UID:demo.a.court.session@legalflow.invalid"));
@@ -194,7 +200,10 @@ fn interrupted_write_rolls_back_and_committed_retry_is_safe() {
     );
     assert_eq!(saved(&path), (1, 1, 1, 1));
     let load = |file| Store::read_only(file).unwrap().load(&id).unwrap();
-    assert!(matches!(load(&path).hearing().status(), Status::Scheduled(_)));
+    assert!(matches!(
+        load(&path).hearing().status(),
+        Status::Scheduled(_)
+    ));
     Connection::open(&path)
         .unwrap()
         .execute_batch("DROP TRIGGER interrupt")
@@ -369,7 +378,10 @@ fn uncertain_keys_never_supply_a_new_order_or_merge_acts() {
     }
     drop(db);
     let history = Store::read_only(&path).unwrap().load(&id).unwrap();
-    assert_eq!(history.records().filter(|(_, why)| why.is_some()).count(), 4);
+    assert_eq!(
+        history.records().filter(|(_, why)| why.is_some()).count(),
+        4
+    );
     assert_eq!(history.hearing().current_facts().count(), 1);
     assert_eq!(saved(&path), (1, 5, 1, 5));
 }
