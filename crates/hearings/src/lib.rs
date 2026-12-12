@@ -47,7 +47,7 @@ pub struct Report {
     pub decision: Decision,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
     Scheduled {
@@ -174,7 +174,6 @@ impl Evidence {
 pub struct Hearing {
     identity: Identity,
     orders: BTreeMap<u32, Evidence>,
-    acts: BTreeMap<String, u32>,
 }
 
 impl Hearing {
@@ -199,7 +198,6 @@ impl Hearing {
         Ok(Self {
             identity,
             orders: BTreeMap::new(),
-            acts: BTreeMap::new(),
         })
     }
 
@@ -242,13 +240,9 @@ impl Hearing {
         if !valid_text(&act) || order > i32::MAX as u32 {
             return Err("Проверьте основание и порядок акта");
         }
-        if self.acts.get(&act).is_some_and(|old| *old != order) {
-            return Err("Один акт получил разные номера порядка");
-        }
         let fact = decision.resolve()?;
         let before = self.status();
         let same_order = self.orders.keys().next_back() == Some(&order);
-        self.acts.insert(act.clone(), order);
         self.orders
             .entry(order)
             .or_default()

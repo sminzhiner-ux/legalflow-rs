@@ -1,6 +1,7 @@
 //! Локальная проверка одной истории без сети и рабочей базы.
 use chrono::{DateTime, Utc};
-use legalflow_hearings::{Change, Fact, Hearing, Identity, Report, Source, Status};
+use legalflow_hearings::{Change, Fact, Hearing, Identity, Source, Status};
+use legalflow_matching::{Entry, History};
 use legalflow_storage::Store;
 use serde::Deserialize;
 use std::ffi::OsStr;
@@ -14,7 +15,7 @@ struct Scenario {
     hearing: Identity,
     #[serde(default)]
     offset: u32,
-    reports: Vec<Report>,
+    reports: Vec<Entry>,
 }
 
 fn source_name(source: Source) -> &'static str {
@@ -60,6 +61,25 @@ fn review_details(history: &mut String, hearing: &Hearing) {
     }
 }
 
+fn origins(output: &mut String, history: &History) {
+    for (record, reason) in history.records() {
+        let source = source_name(record.source);
+        let label = match reason {
+            Some(why) => format!("На сверку - {why}"),
+            None => format!("Акт {}", record.act_id.as_deref().unwrap()),
+        };
+        writeln!(
+            output,
+            "{label} · {source} {} · {} · дата акта {} · получено {}",
+            record.record_id,
+            record.act,
+            record.act_date.format("%d.%m.%Y"),
+            record.received_at
+        )
+        .unwrap();
+    }
+}
+
 pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть файл сценария.")?;
     let input: Scenario = serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| {
@@ -70,7 +90,7 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         )
     })?;
     let mut history = format!("{} · {}\n", input.hearing.number, input.hearing.court);
-    let (mut hearing, mut store) = match db {
+    let (mut timeline, mut store) = match db {
         Some(path) => {
             let mut store = if calendar {
                 Store::read_only(path)
@@ -78,21 +98,21 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
                 Store::open(path)
             }
             .map_err(|_| "Не удалось открыть учебную базу. Проверьте путь и версию.")?;
-            let hearing = store
+            let timeline = store
                 .load(&input.hearing)
                 .map_err(|_| "Не удалось восстановить заседание.")?;
             // Запрос по старой ссылке не должен повторно вносить сведения из JSON.
             if calendar {
-                return export(&hearing, input.as_of);
+                return export(timeline.hearing(), input.as_of);
             }
-            (hearing, Some(store))
+            (timeline, Some(store))
         }
         None if input.offset != 0 => return Err("Для продолжения истории укажите --db.".into()),
-        None => (Hearing::new(input.hearing.clone())?, None),
+        None => (History::new(input.hearing.clone())?, None),
     };
     let mut position = input.offset;
     for (i, report) in input.reports.into_iter().enumerate() {
-        let source = source_name(report.source);
+        let source = source_name(report.source());
         let change = if let Some(store) = &mut store {
             position = position
                 .checked_add(1)
@@ -105,10 +125,10 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
                             "Запись {position} не сохранена. Проверьте позицию, сведения и базу."
                         )
                     })?;
-            hearing = updated;
+            timeline = updated;
             change
         } else {
-            hearing
+            timeline
                 .apply(report)
                 .map_err(|e| format!("Запись {}. {e}.", i + 1))?
         };
@@ -118,14 +138,16 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
             writeln!(history, "{source} · {}", describe(change)).unwrap();
         }
     }
+    let hearing = timeline.hearing();
     if calendar {
-        return export(&hearing, input.as_of);
+        return export(hearing, input.as_of);
     }
+    origins(&mut history, &timeline);
     let state = match hearing.status() {
         Status::Cancelled => "заседание отменено".to_string(),
         Status::Review => {
             // Новые источники могут дополнить сведения без смены статуса.
-            review_details(&mut history, &hearing);
+            review_details(&mut history, hearing);
             "нужна сверка, выдача файла приостановлена".to_string()
         }
         Status::Empty => "нет данных".to_string(),
