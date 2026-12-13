@@ -589,7 +589,11 @@ fn interrupted_check_retries_without_losing_mail_or_duplicating_move() {
     assert!(open().check(&id, &wrong).is_err());
     kad = check(Source::Kad, 15, vec![first, same, cancel()]);
     open().check(&id, &kad).unwrap();
-    let late = check(Source::Mail, 16, vec![moved, scheduled(Source::Mail, 1, 25)]);
+    let late = check(
+        Source::Mail,
+        16,
+        vec![moved, scheduled(Source::Mail, 1, 25)],
+    );
     let (history, changes) = open().check(&id, &late).unwrap();
     assert!(changes.is_empty());
     assert_eq!(history.hearing().status(), Status::Cancelled);
@@ -646,4 +650,38 @@ fn measure_restore() {
     println!("1000 записей, открытие и восстановление {elapsed:?}");
     assert!(history.hearing().calendar(input.at).is_some());
     assert_eq!(saved(&path).1, 1000);
+}
+
+#[test]
+fn retry_after_a_newer_failure_still_records_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("retry.db");
+    let id = identity("a");
+    let open = || Store::open(&path).unwrap();
+    let first = scheduled(Source::Kad, 1, 25);
+    let initial = check(Source::Kad, 10, vec![first.clone()]);
+    open().check(&id, &initial).unwrap();
+    let cancelled = check(Source::Kad, 11, vec![first, cancel()]);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE INSERT ON pending BEGIN
+         SELECT RAISE(ABORT,'stop'); END;",
+    )
+    .unwrap();
+    assert!(open().check(&id, &cancelled).is_err());
+    conn.execute_batch("DROP TRIGGER interrupt").unwrap();
+    let mut failed = check(Source::Kad, 12, vec![]);
+    failed.reports = None;
+    failed.error = Some("Перерыв".into());
+    open().check(&id, &failed).unwrap();
+    for _ in 0..2 {
+        let (history, _) = open().check(&id, &cancelled).unwrap();
+        assert_eq!(history.hearing().status(), Status::Cancelled);
+        assert!(history.hearing().calendar(failed.at).is_none());
+        let progress = open().progress(&id, Source::Kad).unwrap().unwrap();
+        assert_eq!(progress.success, Some(cancelled.at));
+        assert_eq!(progress.attempted, failed.at);
+        assert_eq!(progress.error, failed.error);
+        assert_eq!(saved(&path), (1, 2, 2, 2));
+    }
 }
