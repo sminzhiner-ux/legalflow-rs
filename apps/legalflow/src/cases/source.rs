@@ -103,6 +103,15 @@ impl Request {
         if selected {
             case.mode = Some(Mode::Monitor);
         }
+        self.record_failure(tx, case, reason)
+    }
+
+    pub(super) fn record_failure(
+        &self,
+        tx: CaseSession<'_>,
+        mut case: Case,
+        reason: &str,
+    ) -> Result<Value> {
         if case.mode == Some(Mode::Monitor) && case.kad.attempted() != Some(self.as_of) {
             case.kad
                 .advance(&Page::failure(reason), Source::Kad, self.as_of)?;

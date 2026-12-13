@@ -381,3 +381,31 @@ fn rejected_session_on_first_read_keeps_only_the_choice_until_recovery() {
     let again = run(dir, &schedule("2030-01-15T15:00:00Z"));
     assert_eq!(again["received"], json!([]));
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn preview_during_control_shows_fresh_history_but_does_not_consume_the_move() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let first = control(dir, FIRST);
+    let mut open = request();
+    open["query"] = json!(FIRST);
+    open["as_of"] = json!("2030-01-15T08:50:00Z");
+    let partial = INITIAL.replace("total=\"40\"", "total=\"41\"");
+    fs::write(dir.join(CARD), partial).unwrap();
+    let broken = run(dir, &open);
+    assert!(broken["warning"].is_string(), "{broken}");
+    assert_eq!(broken["gap"]["from"], first["kad_success"]);
+    assert_eq!(broken["gap"]["to"], open["as_of"]);
+    assert_eq!(broken["kad_history"], first["kad_history"]);
+    fs::write(dir.join(CARD), moved()).unwrap();
+    open["as_of"] = json!("2030-01-15T08:55:00Z");
+    let fresh = run(dir, &open);
+    assert_eq!(fresh["kad_history"][0], first["kad_history"][0]);
+    assert_eq!(fresh["kad_history"][40]["event"]["id"], "a41");
+    assert_eq!(fresh["kad_count"], 41);
+    assert_eq!(fresh["mode"], "monitor");
+    assert_eq!(fresh["received"], json!([]));
+    let noon = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert!(file(&noon).contains("DTSTART:20300130T080000Z"));
+}

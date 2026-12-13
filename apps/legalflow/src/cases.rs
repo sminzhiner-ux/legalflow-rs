@@ -89,6 +89,17 @@ struct Case {
 }
 
 impl Case {
+    fn initial(profile: &Profile, client: String, mode: Option<Mode>) -> Self {
+        Self {
+            confirmed: Vec::new(),
+            profile: profile.clone(),
+            client,
+            mode,
+            kad: Stream::default(),
+            mail: Stream::default(),
+        }
+    }
+
     fn read(tx: &CaseSession<'_>, link: &str) -> Result<Option<Self>> {
         Ok(tx
             .load(link)?
@@ -233,6 +244,7 @@ impl Request {
             Some(case) => Some(case),
             None => Case::read(&tx, &key)?,
         };
+        let first_open = existing.is_none();
         let mut case = match existing {
             Some(mut case) => {
                 if !case.profile.same_case(profile) {
@@ -261,14 +273,7 @@ impl Request {
                 if !profile.parties.iter().any(|p| p.id == *client) {
                     return Ok(self.preview(card, self.choose(profile)));
                 }
-                Case {
-                    confirmed: Vec::new(),
-                    profile: profile.clone(),
-                    client: client.clone(),
-                    mode: self.mode,
-                    kad: Stream::default(),
-                    mail: Stream::default(),
-                }
+                Case::initial(profile, client.clone(), self.mode)
             }
         };
         if (source == Source::Mail || case.mode == Some(Mode::Monitor))
@@ -283,7 +288,12 @@ impl Request {
             received.clear();
             let tx = store.case_session()?;
             let saved = Case::read(&tx, &key)?;
-            return self.failed(tx, saved, "карточка не принята, требуется сверка");
+            let reason = "карточка не принята, требуется сверка";
+            if first_open && saved.is_none() {
+                let clean = Case::initial(profile, case.client, self.mode);
+                return self.record_failure(tx, clean, reason);
+            }
+            return self.failed(tx, saved, reason);
         }
         case.save(tx, self, received)?;
         let view = case.view(self.as_of, false);
