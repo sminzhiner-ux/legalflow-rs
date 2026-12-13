@@ -526,3 +526,48 @@ fn saved_receipts_are_private_and_cannot_be_requested_from_another_chat() {
     }
     assert_eq!(run(dir, &example())["confirmed"], first["confirmed"]);
 }
+
+#[test]
+fn conflicting_transfer_and_cancellation_in_one_reply_withhold_the_file() {
+    for (mode, source, name) in [("monitor", "kad", "poll"), ("mail_only", "mail", "mail")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut input = example();
+        input["mode"] = json!(mode);
+        let link = &run(dir, &input)["link"];
+        let mut next = action(&input, name, link);
+        next["as_of"] = json!("2030-01-17T06:00:00Z");
+        let mut moved = update("a41", 3);
+        moved["hearing"]["decision"]["local"] = json!("2030-01-30T10:00:00");
+        push(&mut next, source, moved);
+        let mut conflict = update("a42", 3);
+        conflict["hearing"]["decision"] = json!({"kind":"cancelled"});
+        push(&mut next, source, conflict);
+        let result = run(dir, &next);
+        assert_eq!(only(&result)["files"], json!([]));
+        assert!(only(&result)["text"].as_str().unwrap().contains("сверк"));
+        assert_eq!(run(dir, &next)["received"], json!([]));
+
+        next["as_of"] = json!("2030-01-18T06:00:00Z");
+        push(&mut next, source, update("a43", 4));
+        let restored = run(dir, &next);
+        assert_eq!(only(&restored)["files"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn cancellation_and_new_appointment_in_the_first_card_supersede_the_mail_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    input["mode"] = json!("mail_only");
+    let link = &run(dir, &input)["link"];
+    only(&run(dir, &action(&input, "mail", link)));
+    let mut cancel = update("a41", 3);
+    cancel["hearing"]["decision"] = json!({"kind":"cancelled"});
+    push(&mut input, "kad", cancel);
+    push(&mut input, "kad", update("a42", 4));
+    let result = run(dir, &action(&input, "monitor", link));
+    let file = only(&result)["files"][0].as_str().unwrap();
+    assert!(file.contains("SEQUENCE:4"));
+}
