@@ -44,6 +44,12 @@ jobs:
         run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings --force-warn clippy::cognitive_complexity
       - run: cargo +stable test --workspace --locked --quiet
+      - name: Read changing court pages in isolated Chromium
+        if: runner.os == 'Linux'
+        run: |
+          export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
+          "$LEGALFLOW_CHROMIUM" --version
+          cargo +stable test --locked -p legalflow --test chromium -- --ignored --test-threads=1
       - run: cargo +stable test --locked -p legalflow-storage --test history measure_restore -- --ignored --nocapture
       - run: cargo +stable build --release --locked -p legalflow
       - if: runner.os == 'Windows'
