@@ -6,6 +6,17 @@ use std::collections::BTreeSet;
 
 const CARD: &str = "https://kad.arbitr.ru/Card/";
 
+// Запрос подтверждения может прийти вместо реквизитов производства.
+pub(super) fn matches(raw: &serde_json::Value, query: &str) -> bool {
+    let Some(key) = query.strip_prefix(CARD) else {
+        return raw["number"] == query;
+    };
+    let ids = ["case_id", "proceeding_id", "court_id"];
+    key.split('.')
+        .map(Some)
+        .eq(ids.map(|field| raw[field].as_str()))
+}
+
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Party {

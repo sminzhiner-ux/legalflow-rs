@@ -2,7 +2,7 @@
 mod cases;
 mod delivery;
 
-pub use cases::CaseSession;
+pub use cases::{CaseSession, Pause};
 
 pub use delivery::{Attempt, Delivery, Outcome};
 
@@ -14,6 +14,10 @@ use std::path::Path;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub struct Store(Connection);
+
+pub fn is_database_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<rusqlite::Error>()
+}
 
 pub struct RecordedChange {
     pub change: Change,
@@ -50,7 +54,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (0x4c464853, 1..=7) => {}
+            (0x4c464853, 1..=8) => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -85,6 +89,9 @@ impl Store {
         }
         if writable && version < 7 {
             tx.execute_batch(include_str!("cases.sql"))?;
+        }
+        if writable && version < 8 {
+            tx.execute_batch(include_str!("pause.sql"))?;
         }
         tx.commit()?;
         Ok(Self(db))

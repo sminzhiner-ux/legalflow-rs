@@ -42,6 +42,8 @@ struct Seen {
 pub(super) struct Stream {
     entries: Vec<Seen>,
     progress: Option<Progress>,
+    #[serde(default)]
+    first_attempt: Option<DateTime<Utc>>,
 }
 
 impl Stream {
@@ -51,6 +53,19 @@ impl Stream {
 
     pub fn success(&self) -> Option<DateTime<Utc>> {
         self.progress.as_ref()?.success
+    }
+
+    pub fn attempted(&self) -> Option<DateTime<Utc>> {
+        Some(self.progress.as_ref()?.attempted)
+    }
+
+    pub fn start(&mut self, at: DateTime<Utc>) {
+        let first = self.attempted().unwrap_or(at).min(at);
+        self.first_attempt.get_or_insert(first);
+    }
+
+    pub fn gap_start(&self) -> Option<DateTime<Utc>> {
+        self.success().or(self.first_attempt).or(self.attempted())
     }
 
     pub fn warning(&self) -> Option<&str> {
@@ -77,6 +92,7 @@ impl Stream {
         if self.success() == Some(at) && check.error.is_none() && page.events.len() != self.len() {
             return Err("Изменился размер прежней проверки".into());
         }
+        self.start(at);
         self.progress = Some(progress);
         Ok(check.error.is_none())
     }
