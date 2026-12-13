@@ -80,9 +80,12 @@ function eventRow(row) {
 }
 
 function history(card) {
+    children(card, "a, h1, p.court, p.stage, ul.parties, p.caption, ol.history, footer");
     const list = one(card, "ol.history");
     const rows = children(list, "li");
+    requireField(card.querySelectorAll("ol").length === 1);
     if (rows.length !== number(list.dataset.total) ||
+        list.nextElementSibling !== card.lastElementChild ||
         card.lastElementChild?.tagName !== "FOOTER" ||
         text(card, "footer") !== "Конец истории") {
         return {complete: false, events: [], error: "история загружена не полностью"};

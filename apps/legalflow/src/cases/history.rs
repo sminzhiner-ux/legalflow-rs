@@ -104,14 +104,22 @@ impl Stream {
     }
 
     fn append(&mut self, page: &Page, at: DateTime<Utc>) -> Result<()> {
-        if page.events.len() < self.len()
-            || self
-                .entries
-                .iter()
-                .zip(&page.events)
-                .any(|(old, new)| old.event != *new)
-        {
-            return Err("Не совпала ранее сохранённая история источника".into());
+        let mismatch = "Не совпала ранее сохранённая история источника";
+        if page.events.len() < self.len() {
+            return Err(mismatch.into());
+        }
+        for (old, new) in self.entries.iter_mut().zip(&page.events) {
+            // У старого источника публикация могла отсутствовать. Дополняем
+            // только это поле, сохраняя первое получение и все сведения акта.
+            let before = &mut old.event;
+            if before.published.is_none() {
+                before.published = new.published;
+            }
+            let mut incoming = new.clone();
+            incoming.published = incoming.published.or(before.published);
+            if *before != incoming {
+                return Err(mismatch.into());
+            }
         }
         let mut ids = BTreeSet::new();
         for event in &page.events {

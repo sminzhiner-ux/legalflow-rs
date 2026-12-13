@@ -96,7 +96,7 @@ impl Case {
             .transpose()?)
     }
 
-    fn view(&self) -> Value {
+    fn view(&self, at: DateTime<Utc>, behind: bool) -> Value {
         let warnings: Vec<_> = [self.kad.warning(), self.mail.warning()]
             .into_iter()
             .flatten()
@@ -110,6 +110,10 @@ impl Case {
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
             "confirmed": self.confirmed, "deadlines": self.deadlines(),
         });
+        if behind || self.kad.warning().is_some() {
+            let end = self.kad.attempted().unwrap_or(at).max(at);
+            view["gap"] = json!({"from": self.kad.gap_start(), "to": end});
+        }
         if self.mode.is_none() {
             view["modes"] = json!(["Только почта", "Взять на контроль"]);
         }
@@ -139,6 +143,23 @@ impl Request {
         })
     }
 
+    fn choices(matches: &[Card]) -> Value {
+        let choices: Vec<_> = matches
+            .iter()
+            .map(|c| {
+                let p = &c.profile;
+                json!({"link": p.link(), "court": p.court, "title": p.title,
+                    "stage": p.stage, "parties": p.parties})
+            })
+            .collect();
+        let prompt = if choices.is_empty() {
+            "Карточка не найдена."
+        } else {
+            "Выберите производство."
+        };
+        json!({"prompt": prompt, "choices": choices})
+    }
+
     fn process(
         &self,
         store: &mut Store,
@@ -149,6 +170,12 @@ impl Request {
         let mut reply = None;
         let (tx, source, saved, raw) = loop {
             let tx = store.case_session()?;
+            // Подтверждение относится ко всему источнику. Параллельное
+            // успешное включение контроля не отменяет уже полученную форму.
+            if matches!(reply, Some(Err(Failure::Confirmation))) {
+                let saved = Case::read(&tx, &self.query)?;
+                return self.confirmation(tx, saved, received);
+            }
             let (source, saved) = match self.action {
                 Action::Open => (Source::Kad, None),
                 action => {
@@ -160,7 +187,7 @@ impl Request {
                         || (action == Action::Monitor && controlled && case.kad.success().is_some())
                         || (action == Action::Mail && case.mode.is_none())
                     {
-                        return Ok(case.view());
+                        return Ok(case.view(self.as_of, false));
                     }
                     let source = if action == Action::Mail {
                         Source::Mail
@@ -184,12 +211,7 @@ impl Request {
             reply = Some(read(store)?);
         };
         let matches = match raw {
-            Err(Failure::Confirmation) => {
-                if self.pause(&tx, received)? {
-                    return self.paused_view(tx, saved);
-                }
-                return Ok(json!({"warning": "Доступ уже восстановлен."}));
-            }
+            Err(Failure::Confirmation) => return self.confirmation(tx, saved, received),
             Err(Failure::Unavailable(reason)) => return self.failed(tx, saved, reason),
             Ok(rows) => rows
                 .into_iter()
@@ -197,23 +219,13 @@ impl Request {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         };
         if matches.iter().any(|c| c.profile.validate().is_err()) {
+            if self.pages.is_some() {
+                return self.failed(tx, saved, "требуется сверка реквизитов");
+            }
             return Ok(json!({"warning": "Проверьте реквизиты найденных производств."}));
         }
         let [card] = matches.as_slice() else {
-            let choices: Vec<_> = matches
-                .iter()
-                .map(|c| {
-                    let p = &c.profile;
-                    json!({"link": p.link(), "court": p.court, "title": p.title,
-                        "stage": p.stage, "parties": p.parties})
-                })
-                .collect();
-            let prompt = if choices.is_empty() {
-                "Карточка не найдена."
-            } else {
-                "Выберите производство."
-            };
-            return Ok(json!({"prompt": prompt, "choices": choices}));
+            return Ok(Self::choices(&matches));
         };
         let profile = &card.profile;
         let key = profile.link();
@@ -224,13 +236,18 @@ impl Request {
         let mut case = match existing {
             Some(mut case) => {
                 if !case.profile.same_case(profile) {
+                    if self.pages.is_some() {
+                        return self.failed(tx, Some(case), "реквизиты дела различаются");
+                    }
                     return Ok(json!({"warning": "Реквизиты дела различаются. Требуется сверка."}));
                 }
                 if self.action == Action::Open {
                     if case.mode.is_none() {
                         case.mode = self.mode;
-                    } else if case.mode != Some(Mode::Monitor) || case.kad.success().is_some() {
-                        return Ok(case.view());
+                    } else if case.mode == Some(Mode::MailOnly) {
+                        return Ok(self.preview(card, case.view(self.as_of, false)));
+                    } else if case.kad.success().is_some() {
+                        return Ok(case.view(self.as_of, false));
                     }
                 } else if self.action == Action::Monitor {
                     case.mode = Some(Mode::Monitor);
@@ -254,11 +271,22 @@ impl Request {
                 }
             }
         };
-        if source == Source::Mail || case.mode == Some(Mode::Monitor) {
-            case.process_page(&tx, self, card, source, received)?;
+        if (source == Source::Mail || case.mode == Some(Mode::Monitor))
+            && let Err(error) = case.process_page(&tx, self, card, source, received)
+        {
+            if self.pages.is_none() || legalflow_storage::is_database_error(&*error) {
+                return Err(error);
+            }
+            // Не выдаём сообщения из незавершённой операции. Сбой фиксируем
+            // на свежем состоянии, как и при запланированном чтении.
+            drop(tx);
+            received.clear();
+            let tx = store.case_session()?;
+            let saved = Case::read(&tx, &key)?;
+            return self.failed(tx, saved, "карточка не принята, требуется сверка");
         }
         case.save(tx, self, received)?;
-        let view = case.view();
+        let view = case.view(self.as_of, false);
         if case.mode != Some(Mode::Monitor) {
             return Ok(self.preview(card, view));
         }
@@ -303,7 +331,11 @@ impl Case {
         }
         let notices = self.accept(tx, source, &page, req.as_of)?;
         if source == Source::Kad {
-            self.profile = card.profile.clone();
+            let mut profile = card.profile.clone();
+            if req.pages.is_some() {
+                profile.deadlines = std::mem::take(&mut self.profile.deadlines);
+            }
+            self.profile = profile;
         }
         if !req.chat.permitted() {
             for id in self.hearings(tx)? {

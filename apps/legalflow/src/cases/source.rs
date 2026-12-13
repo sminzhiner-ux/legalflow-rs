@@ -1,5 +1,5 @@
 //! До запуска Chromium и перед записью сценарий заново проверяет состояние дела.
-use super::{Action, Card, Case, Mode, Page, Request, Result, card, valid_link};
+use super::{Action, Card, Case, Mode, Page, Receipt, Request, Result, card, valid_link};
 use legalflow_hearings::Source;
 use legalflow_kad::Failure;
 use legalflow_storage::{CaseSession, Store};
@@ -58,24 +58,61 @@ impl Request {
         Ok(matches)
     }
 
+    pub(super) fn confirmation(
+        &self,
+        tx: CaseSession<'_>,
+        saved: Option<Case>,
+        received: &mut Vec<Receipt>,
+    ) -> Result<Value> {
+        if tx.paused_since()?.is_some() || self.pause(&tx, received)? {
+            return self.paused_view(tx, saved);
+        }
+        Ok(json!({"warning": "Доступ уже восстановлен."}))
+    }
+
+    // Сохраняем явный выбор по известной ссылке даже при сбое или паузе.
+    pub(super) fn selected(
+        &self,
+        tx: &CaseSession<'_>,
+        saved: Option<Case>,
+    ) -> Result<Option<Case>> {
+        match self.action {
+            Action::Monitor => Ok(saved),
+            Action::Open if valid_link(&self.query) && self.mode == Some(Mode::Monitor) => {
+                Ok(Case::read(tx, &self.query)?.filter(|case| case.mode.is_none()))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn failed(
         &self,
         tx: CaseSession<'_>,
         saved: Option<Case>,
         reason: &str,
     ) -> Result<Value> {
-        let Some(mut case) = saved else {
+        let selected = matches!(self.action, Action::Monitor | Action::Open);
+        let existing = if selected {
+            self.selected(&tx, saved)?
+        } else {
+            saved
+        };
+        let Some(mut case) = existing else {
             return Ok(json!({"warning": format!("КАД - {reason}.")}));
         };
-        if self.action == Action::Monitor {
+        if selected {
             case.mode = Some(Mode::Monitor);
         }
-        if case.mode == Some(Mode::Monitor) {
+        if case.mode == Some(Mode::Monitor) && case.kad.attempted() != Some(self.as_of) {
             case.kad
                 .advance(&Page::failure(reason), Source::Kad, self.as_of)?;
             case.save(tx, self, &[])?;
         }
-        Ok(case.view())
+        let mut view = case.view(self.as_of, false);
+        if view["warning"].is_null() {
+            view["warning"] = json!(format!("КАД - {reason}."));
+        }
+        Ok(view)
     }
 
     pub(super) fn preview(&self, card: &Card, mut view: Value) -> Value {

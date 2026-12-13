@@ -1,5 +1,5 @@
 //! Один шаг учебных часов. До и после чтения сверяем состояние дела.
-use super::{Action, Card, Case, Failure, Mode, Page, Receipt, Request, Result};
+use super::{Card, Case, Failure, Mode, Page, Receipt, Request, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use legalflow_hearings::Source;
 use legalflow_storage::{CaseSession, Store};
@@ -42,16 +42,7 @@ impl Request {
     pub(super) fn paused_view(&self, tx: CaseSession<'_>, saved: Option<Case>) -> Result<Value> {
         let since = tx.paused_since()?;
         let mut view = json!({"warning": PAUSED, "paused_since": since});
-        // Выбор возможен только для ранее сохранённого производства с клиентом.
-        let by_link = super::valid_link(&self.query);
-        let selected = match self.action {
-            Action::Monitor => saved,
-            Action::Open if by_link && self.mode == Some(Mode::Monitor) => {
-                Case::read(&tx, &self.query)?.filter(|case| case.mode.is_none())
-            }
-            _ => None,
-        };
-        if let Some(mut case) = selected {
+        if let Some(mut case) = self.selected(&tx, saved)? {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
             case.save(tx, self, &[])?;
@@ -152,13 +143,9 @@ impl Request {
             if let Some(case) = Case::read(&tx, link)?
                 && case.mode == Some(Mode::Monitor)
             {
-                let mut view = case.view();
-                if case.behind(round) || case.kad.warning().is_some() {
-                    let end = case.kad.attempted().unwrap_or(self.as_of).max(self.as_of);
-                    view["gap"] = json!({"from": case.kad.gap_start(), "to": end});
-                    if paused.is_some() {
-                        view["pause"] = json!(PAUSED);
-                    }
+                let mut view = case.view(self.as_of, case.behind(round));
+                if view["gap"].is_object() && paused.is_some() {
+                    view["pause"] = json!(PAUSED);
                 }
                 cases.push(view);
             }
