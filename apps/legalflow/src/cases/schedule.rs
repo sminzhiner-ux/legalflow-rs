@@ -42,9 +42,16 @@ impl Request {
     pub(super) fn paused_view(&self, tx: CaseSession<'_>, saved: Option<Case>) -> Result<Value> {
         let since = tx.paused_since()?;
         let mut view = json!({"warning": PAUSED, "paused_since": since});
-        if let Some(mut case) = saved
-            && self.action == Action::Monitor
-        {
+        // Выбор возможен только для ранее сохранённого производства с клиентом.
+        let by_link = super::valid_link(&self.query);
+        let selected = match self.action {
+            Action::Monitor => saved,
+            Action::Open if by_link && self.mode == Some(Mode::Monitor) => {
+                Case::read(&tx, &self.query)?.filter(|case| case.mode.is_none())
+            }
+            _ => None,
+        };
+        if let Some(mut case) = selected {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
             case.save(tx, self, &[])?;
