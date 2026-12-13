@@ -389,10 +389,18 @@ pub fn run(path: &OsStr, db: &Path, pages: Option<PathBuf>) -> std::result::Resu
     }
     let mut calls = Vec::new();
     let mut received = Vec::new();
+    let open_page = req.action == Action::Open && req.pages.is_some();
+    if open_page
+        && let Some(number) = req.query.strip_prefix(legalflow_kad::BY_NUMBER)
+        && valid_number(number)
+    {
+        req.query = number.to_owned();
+    }
     let number = req.action == Action::Open && valid_number(&req.query);
+    let public = open_page && legalflow_kad::public_id(&req.query).is_some();
     let mut result = if !allowed {
         json!({"warning": "Нет разрешения на отправку."})
-    } else if !number && !valid_link(&req.query) {
+    } else if !number && !public && !valid_link(&req.query) {
         json!({"warning": "Проверьте номер или ссылку на карточку КАД."})
     } else {
         let mut store = Store::open(db).map_err(|_| "Не удалось открыть учебную базу.")?;

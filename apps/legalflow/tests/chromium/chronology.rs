@@ -4,9 +4,8 @@ use std::fs;
 
 const PUBLIC: &str = "https://kad.arbitr.ru/Card/00000000-0000-4000-8000-000000000015";
 const SNAPSHOT: &str = "00000000-0000-4000-8000-000000000015.html";
-const SOURCE: &str = include_str!(
-    "../../../../examples/kad/chronology/00000000-0000-4000-8000-000000000015.html"
-);
+const SOURCE: &str =
+    include_str!("../../../../examples/kad/chronology/00000000-0000-4000-8000-000000000015.html");
 const CHANGE: &str = r#"<div class="js-chrono-item" data-instance_id="again" data-id="a41" data-date="14.01.2030" data-session="session" data-order="2">
   <p class="case-type">Определение</p>
   <h2><span class="js-case-result-text">Об отложении судебного заседания</span></h2>
@@ -35,6 +34,10 @@ fn repeated_instances_and_page_two_give_one_move_after_recovery() {
     for id in ["old:a1", "appeal:a3", "again:a4", "again:a40"] {
         assert!(history.iter().any(|item| item["event"]["id"] == id));
     }
+    assert!(history.iter().any(|item| {
+        item["event"]["id"] == "appeal:a3"
+            && item["event"]["instance"]["court"] == "Учебный апелляционный суд"
+    }));
     let change = changed();
     let broken = change.replace("data-page=\"2\"", "data-page=\"3\"");
     fs::write(&path, broken).unwrap();
@@ -48,11 +51,21 @@ fn repeated_instances_and_page_two_give_one_move_after_recovery() {
     fs::write(&path, change).unwrap();
     let result = run(dir, &schedule("2030-01-15T09:05:00Z"));
     let message = only(&result)["text"].as_str().unwrap();
-    for part in ["28.01.2030 11:00", "30.01.2030 11:00", "зал 7", "Об отложении"] {
+    for part in [
+        "28.01.2030 11:00",
+        "30.01.2030 11:00",
+        "зал 7",
+        "Об отложении",
+    ] {
         assert!(message.contains(part), "{message}");
     }
     assert!(file(&result).contains("DTSTART:20300130T080000Z"));
     assert!(file(&result).contains("SEQUENCE:2"));
+    let uid = file(&initial)
+        .lines()
+        .find(|line| line.starts_with("UID:"))
+        .unwrap();
+    assert!(file(&result).contains(uid));
     let new = &result["cases"][0]["kad_history"][40];
     assert_eq!(new["event"]["id"], "again:a41");
     assert_eq!(new["event"]["published"], "2030-01-15");
@@ -79,6 +92,8 @@ fn number_link_reads_the_same_card_and_broken_sections_never_give_a_file() {
     assert_eq!(view["stage"], "Первая инстанция");
     assert_eq!(view["kad_count"], 40);
     assert_eq!(view["received"], json!([]));
+    input["query"] = json!(PUBLIC);
+    assert_eq!(run(dir, &input)["link"], view["link"]);
     for invalid in [
         format!("{PUBLIC}/../x"),
         format!("{PUBLIC}?q=1"),
@@ -88,6 +103,8 @@ fn number_link_reads_the_same_card_and_broken_sections_never_give_a_file() {
         assert_eq!(run(dir, &input)["calls"], json!([]));
     }
     for invalid in [
+        SOURCE.replace("js-collapse", "missing"),
+        SOURCE.replace("--active", "--inactive"),
         SOURCE.replace("data-id=\"old\"", "data-id=\"again\""),
         SOURCE.replace("data-instance_id=\"old\"", "data-instance_id=\"again\""),
         SOURCE.replace("data-id=\"a20\"", "data-id=\"a21\""),

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub const CARD: &str = "https://kad.arbitr.ru/Card/";
+pub const BY_NUMBER: &str = "https://kad.arbitr.ru/Card?number=";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Failure {
@@ -14,6 +15,15 @@ pub enum Failure {
 }
 
 const UNKNOWN: Failure = Failure::Unavailable("страница КАД не распознана");
+
+fn uuid(id: &str) -> bool {
+    id.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+        && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+pub fn public_id(link: &str) -> Option<&str> {
+    link.strip_prefix(CARD).filter(|id| uuid(id))
+}
 
 pub fn key(link: &str) -> Option<&str> {
     let key = link.strip_prefix(CARD)?;
@@ -41,7 +51,20 @@ fn identify(card: &mut Value) -> Result<String, Failure> {
         .as_object_mut()
         .and_then(|p| p.remove("link"))
         .ok_or(UNKNOWN)?;
-    let link = link.as_str().ok_or(UNKNOWN)?.to_owned();
+    let href = link.as_str().ok_or(UNKNOWN)?;
+    let link = if let Some(id) = public_id(href) {
+        // Связь с производством задана отдельно. Один номер дела её не заменяет.
+        let binding = card.as_object_mut().and_then(|p| p.remove("binding"));
+        let value = binding.as_ref().and_then(Value::as_str).ok_or(UNKNOWN)?;
+        if value.split('.').next() != Some(id) {
+            return Err(UNKNOWN);
+        }
+        format!("{CARD}{value}")
+    } else if card.get("binding").is_some() {
+        return Err(UNKNOWN);
+    } else {
+        href.to_owned()
+    };
     let ids = key(&link).ok_or(UNKNOWN)?.split('.');
     for (name, value) in ["case_id", "proceeding_id", "court_id"]
         .into_iter()
@@ -53,10 +76,21 @@ fn identify(card: &mut Value) -> Result<String, Failure> {
 }
 
 pub fn read_card(dir: &Path, link: &str) -> Result<Value, Failure> {
-    let name = format!("{}.html", key(link).ok_or(UNKNOWN)?);
+    let public = public_id(link);
+    let selection = public.or_else(|| key(link)).ok_or(UNKNOWN)?;
+    let mut name = format!("{selection}.html");
+    // Прежние составные ссылки продолжают открывать собственный файл.
+    if let Some((id, _)) = selection.split_once('.')
+        && uuid(id)
+        && matches!(dir.join(&name).try_exists(), Ok(false))
+    {
+        name = format!("{id}.html");
+    }
     let mut result = page(dir, &name)?;
     let mut card = result.get_mut("card").ok_or(UNKNOWN)?.take();
-    if !card.is_object() || identify(&mut card)? != link {
+    let exact = card["link"] == link;
+    let resolved = identify(&mut card)?;
+    if (public.is_some() && !exact) || (public.is_none() && resolved != link) {
         return Err(UNKNOWN);
     }
     Ok(card)

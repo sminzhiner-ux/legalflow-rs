@@ -44,11 +44,13 @@ fn render(html: &str) -> std::io::Result<String> {
     let dir = temp.path();
     // Строка не может завершить script или добавить элемент на исполняемую страницу.
     let input = serde_json::to_string(html)?.replace('<', "\\u003c");
+    let chronology = include_str!("chronology.js");
     let script = include_str!("extract.js");
     let page = format!(
         r#"<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-bGVnYWxmbG93'; base-uri 'none'; form-action 'none'">
 <pre></pre><script nonce="bGVnYWxmbG93">const html = {input};
+{chronology}
 {script}</script>"#
     );
     fs::write(dir.join("index.html"), page)?;

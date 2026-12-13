@@ -11,7 +11,7 @@ pub(super) type Reply = std::result::Result<Vec<Value>, Failure>;
 impl Request {
     pub(super) fn lookup(&self, store: &mut Store, query: &str) -> Result<Reply> {
         let dir = self.pages.as_deref().ok_or("Не указана папка страниц")?;
-        if valid_link(query) {
+        if valid_link(query) || legalflow_kad::public_id(query).is_some() {
             return Ok(legalflow_kad::read_card(dir, query).map(|card| vec![card]));
         }
         let results = match legalflow_kad::search(dir, query) {

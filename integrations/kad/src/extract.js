@@ -38,6 +38,7 @@ function profile(card) {
     }));
     return {
         link: requireField(one(card, "a").getAttribute("href")),
+        binding: card.dataset.key,
         number: text(card, "a"), court: text(card, ".court"),
         stage: text(card, ".stage"), title: text(card, "h1"), parties,
         deadlines: []
@@ -96,7 +97,8 @@ function history(card) {
 }
 
 function extract(root) {
-    if (root.querySelector("form#confirm")) return {challenge: true};
+    if (hasChallenge(root)) return {challenge: true};
+    if (root.querySelector(".js-case-card-content")) return chronology(root);
     const main = root.querySelector("main");
     requireField(main && root.querySelectorAll("main").length === 1);
     requireField(Array.from(root.children).every(e => e === main || e.matches("meta[charset]")));

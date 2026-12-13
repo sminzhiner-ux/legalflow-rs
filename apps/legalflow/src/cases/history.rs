@@ -23,7 +23,17 @@ pub(super) struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     published: Option<NaiveDate>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instance: Option<Instance>,
     hearing: Option<Session>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+struct Instance {
+    id: String,
+    court: String,
+    stage: String,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
@@ -108,7 +118,19 @@ impl Stream {
         if page.events.len() < self.len() {
             return Err(mismatch.into());
         }
-        for (old, new) in self.entries.iter_mut().zip(&page.events) {
+        let mut events: Vec<_> = page.events.iter().collect();
+        if !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
+            // При смене страницы прежние строки могут сдвинуться. Сначала
+            // сверяем их в порядке первого получения, затем добавляем новые.
+            let positions: BTreeMap<_, _> = self
+                .entries
+                .iter()
+                .enumerate()
+                .map(|(i, seen)| (&seen.event.id, i))
+                .collect();
+            events.sort_by_key(|e| positions.get(&e.id).copied().unwrap_or(usize::MAX));
+        }
+        for (old, &new) in self.entries.iter_mut().zip(&events) {
             // У старого источника публикация могла отсутствовать. Дополняем
             // только это поле, сохраняя первое получение и все сведения акта.
             let before = &mut old.event;
@@ -128,7 +150,7 @@ impl Stream {
                 return Err("Проверьте ключи и названия записей источника".into());
             }
         }
-        for event in &page.events[self.len()..] {
+        for &event in &events[self.len()..] {
             self.entries.push(Seen {
                 event: event.clone(),
                 received_at: at,
@@ -245,6 +267,7 @@ impl Case {
                     title,
                     date: record.act_date,
                     published: None,
+                    instance: None,
                     hearing: None,
                 });
             }
