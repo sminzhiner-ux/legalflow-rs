@@ -1,13 +1,18 @@
 //! Хранение подготовленных сведений о заседании в SQLite.
 
-use legalflow_hearings::{Change, Identity};
-use legalflow_matching::{Entry, History};
+use legalflow_hearings::{Change, Identity, Source};
+use legalflow_matching::{Check, Entry, History, Progress};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub struct Store(Connection);
+
+pub struct RecordedChange {
+    pub change: Change,
+    pub resolved_by_act: bool,
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -39,7 +44,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (0x4c464853, 1..=4) => {}
+            (0x4c464853, 1..=5) => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -66,10 +71,8 @@ impl Store {
             }
             tx.execute_batch(include_str!("positions.sql"))?;
         }
-        if writable && version < 4 {
-            // Старые payload остаются побайтно прежними. Версия защищает
-            // от открытия новых записей программой без ручной сверки.
-            tx.pragma_update(None, "user_version", 4)?;
+        if writable && version < 5 {
+            tx.execute_batch(include_str!("checks.sql"))?;
         }
         tx.commit()?;
         Ok(Self(db))
@@ -94,7 +97,12 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = id.key();
-        let (mut history, previous) = restore(&tx, id, &key)?;
+        let (mut history, total) = restore(&tx, id, &key)?;
+        let previous: u32 = tx.query_row(
+            "SELECT coalesce(max(position),0) FROM positions WHERE hearing=?1",
+            [&key],
+            |row| row.get(0),
+        )?;
         let payload = serde_json::to_string(report)?;
         if position == 0 || position > previous.saturating_add(1) {
             return Err("Пропуск в последовательности входных записей".into());
@@ -112,41 +120,154 @@ impl Store {
             return Ok((history, None));
         }
 
-        let change = history.apply(report.clone())?;
-        tx.execute(
-            "INSERT INTO hearings(key, identity, state, position) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(key) DO UPDATE SET state=excluded.state, position=excluded.position",
-            params![
-                key,
-                serde_json::to_string(id)?,
-                serde_json::to_string(&history.hearing().status())?,
-                position
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO reports(hearing, payload) VALUES (?1, ?2)
-             ON CONFLICT(hearing, payload) DO NOTHING",
-            params![key, payload],
-        )?;
-        let report_id: i64 = tx.query_row(
-            "SELECT id FROM reports WHERE hearing=?1 AND payload=?2",
-            params![key, payload],
-            |r| r.get(0),
-        )?;
+        let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
+        let (report_id, change) = save(&tx, id, &mut history, next, report, &payload)?;
         tx.execute(
             "INSERT INTO positions(hearing, position, report_id) VALUES (?1, ?2, ?3)",
             params![key, position, report_id],
         )?;
-        if change.is_some() {
-            tx.execute("INSERT INTO pending(report_id) VALUES (?1)", [report_id])?;
-        }
         tx.commit()?;
         Ok((history, change))
     }
+
+    pub fn progress(&self, id: &Identity, source: Source) -> Result<Option<Progress>> {
+        progress(&self.0, id, &serde_json::to_string(&source)?)
+    }
+
+    /// Весь ответ источника, включая отметку успешного чтения, фиксируется вместе.
+    pub fn check(
+        &mut self,
+        id: &Identity,
+        check: &Check,
+    ) -> Result<(History, Vec<RecordedChange>)> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let key = id.key();
+        let (mut history, mut total) = restore(&tx, id, &key)?;
+        let source = serde_json::to_string(&check.source)?;
+        let old = progress(&tx, id, &source)?;
+        let Some(updated) = check.advance(old.as_ref())? else {
+            return Ok((history, Vec::new()));
+        };
+        tx.execute(
+            "INSERT INTO checks(hearing, identity, source, progress) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(hearing, source) DO UPDATE SET progress=excluded.progress",
+            params![
+                key,
+                serde_json::to_string(id)?,
+                source,
+                serde_json::to_string(&updated)?
+            ],
+        )?;
+        let mut changes = Vec::new();
+        if let Some(entries) = &check.reports {
+            let previous = verify_prefix(&tx, &key, &source, entries)?;
+            if old.and_then(|p| p.success) == Some(check.at) && entries.len() != previous {
+                return Err("Изменился размер прежней проверки".into());
+            }
+            for (i, entry) in entries.iter().enumerate().skip(previous) {
+                total = total.checked_add(1).ok_or("Исчерпаны позиции")?;
+                let payload = serde_json::to_string(entry)?;
+                let (report_id, change) = save(&tx, id, &mut history, total, entry, &payload)?;
+                tx.execute(
+                    "INSERT INTO source_positions(hearing, source, position, report_id)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![key, source, u32::try_from(i + 1)?, report_id],
+                )?;
+                if let Some(change) = change {
+                    changes.push(RecordedChange {
+                        change,
+                        resolved_by_act: history.hearing().resolved_by_act(),
+                    });
+                }
+            }
+        }
+        tx.commit()?;
+        Ok((history, changes))
+    }
+}
+
+fn progress(db: &Connection, id: &Identity, source: &str) -> Result<Option<Progress>> {
+    let row: Option<String> = db
+        .query_row(
+            "SELECT progress FROM checks WHERE hearing=?1 AND source=?2",
+            params![id.key(), source],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(row.map(|json| serde_json::from_str(&json)).transpose()?)
+}
+
+fn verify_prefix(db: &Connection, key: &str, source: &str, entries: &[Entry]) -> Result<usize> {
+    let mut statement = db.prepare(
+        "SELECT p.position, r.payload FROM source_positions p
+         JOIN reports r ON r.id=p.report_id AND r.hearing=p.hearing
+         WHERE p.hearing=?1 AND p.source=?2 ORDER BY p.position",
+    )?;
+    let mut rows = statement.query(params![key, source])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let entry = entries.get(count).ok_or("Неполная история источника")?;
+        if row.get::<_, u32>(0)? != u32::try_from(count + 1)?
+            || row.get::<_, String>(1)? != serde_json::to_string(entry)?
+        {
+            return Err("Изменились ранее обработанные сведения".into());
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn save(
+    tx: &Connection,
+    id: &Identity,
+    history: &mut History,
+    position: u32,
+    report: &Entry,
+    payload: &str,
+) -> Result<(i64, Option<Change>)> {
+    let key = id.key();
+    let change = history.apply(report.clone())?;
+    tx.execute(
+        "INSERT INTO hearings(key, identity, state, position) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(key) DO UPDATE SET state=excluded.state, position=excluded.position",
+        params![
+            key,
+            serde_json::to_string(id)?,
+            serde_json::to_string(&history.hearing().status())?,
+            position
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO reports(hearing, payload) VALUES (?1, ?2)
+         ON CONFLICT(hearing, payload) DO NOTHING",
+        params![key, payload],
+    )?;
+    let report_id: i64 = tx.query_row(
+        "SELECT id FROM reports WHERE hearing=?1 AND payload=?2",
+        params![key, payload],
+        |r| r.get(0),
+    )?;
+    if change.is_some() {
+        tx.execute("INSERT INTO pending(report_id) VALUES (?1)", [report_id])?;
+    }
+    Ok((report_id, change))
 }
 
 fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(History, u32)> {
     let mut history = History::new(id.clone())?;
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version >= 5 {
+        let mismatch: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM checks WHERE hearing=?1 AND identity<>?2)",
+            params![key, serde_json::to_string(id)?],
+            |r| r.get(0),
+        )?;
+        if mismatch {
+            return Err("Не совпали реквизиты заседания".into());
+        }
+    }
     let row: Option<(String, String, u32)> = db
         .query_row(
             "SELECT identity, state, position FROM hearings WHERE key=?1",

@@ -305,3 +305,61 @@ fn verified_mail_time_in_plan_and_calendar_survives_replay() {
         assert!(!calendar(&data).status.success());
     }
 }
+
+#[test]
+fn independent_checks_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let replay = |d: &Value| success(run(dir.path(), d, "replay", true));
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../../examples/outage.json")).unwrap();
+    let first = replay(&data);
+    assert!(first.contains("Нет соединения"));
+    assert!(first.contains("10.01.2030 06:00 UTC"));
+    assert!(first.contains("11.01.2030 07:00 UTC"));
+    assert!(first.lines().last().unwrap().contains("28.01.2030 11:00"));
+    let calendar = || success(run(dir.path(), &data, "calendar", true));
+    let moved = calendar();
+    assert!(moved.contains("DTSTART:20300128T080000Z"));
+    data = serde_json::from_str(include_str!("../../../examples/recovered.json")).unwrap();
+    data["checks"].as_array_mut().unwrap().push(json!({
+        "source":"kad","at":"2030-01-12T07:00:00Z","error":"Перерыв"
+    }));
+    let restored = replay(&data);
+    assert!(!restored.contains("Нет соединения"));
+    assert!(restored.contains("11.01.2030 07:00 UTC"));
+    assert!(restored.contains("Перерыв"));
+    assert_eq!(restored.matches("Почта m1").count(), 1);
+    assert_eq!(restored, replay(&data));
+    let after = success(run(dir.path(), &data, "calendar", true));
+    for line in moved.lines() {
+        let fields = ["UID:", "SEQUENCE:", "DTSTART:"];
+        if fields.iter().any(|field| line.starts_with(field)) {
+            assert!(after.lines().any(|value| value == line));
+        }
+    }
+    assert!(after.replace("\r\n ", "").contains("Судебная почта"));
+}
+
+#[test]
+fn missed_mail_after_cancellation_never_reopens_calendar() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../../examples/outage.json")).unwrap();
+    let replay = |d: &Value| success(run(dir.path(), d, "replay", true));
+    replay(&data);
+    let mut kad = data["checks"][2].take();
+    kad["at"] = json!("2030-01-12T03:00:00Z");
+    kad["reports"].as_array_mut().unwrap().push(json!({
+        "source":"kad", "record_id":"k3", "received_at":"2030-01-12T02:00:00Z",
+        "act_id":"a3", "order":3, "act":"Отмена", "act_date":"2030-01-12",
+        "decision":{"kind":"cancelled"}
+    }));
+    data["checks"] = json!([kad]);
+    assert!(replay(&data).lines().last().unwrap().contains("отменено"));
+    assert!(!run(dir.path(), &data, "calendar", true).status.success());
+    data = serde_json::from_str(include_str!("../../../examples/recovered.json")).unwrap();
+    let plan = replay(&data);
+    assert!(plan.contains("Почта m1"));
+    assert!(plan.lines().last().unwrap().contains("отменено"));
+    assert!(!run(dir.path(), &data, "calendar", true).status.success());
+}

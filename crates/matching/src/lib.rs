@@ -1,4 +1,7 @@
 //! Сопоставление подготовленных записей в пределах одного заседания.
+mod checks;
+pub use checks::{Check, Progress};
+
 use chrono::{DateTime, NaiveDate, Utc};
 use legalflow_hearings::{Change, Decision, Edit, Hearing, Identity, MAX_ORDER, Report, Source};
 use serde::{Deserialize, Serialize};

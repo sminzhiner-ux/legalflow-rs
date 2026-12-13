@@ -1,8 +1,8 @@
 //! Локальная проверка одной истории без сети и рабочей базы.
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Action, Change, Decision, Fact, Hearing, Identity, Slot, Source, Status};
-use legalflow_matching::{Entry, History, Link};
-use legalflow_storage::Store;
+use legalflow_matching::{Check, Entry, History, Link};
+use legalflow_storage::{RecordedChange, Store};
 use serde::Deserialize;
 use std::ffi::OsStr;
 use std::fmt::Write;
@@ -16,6 +16,8 @@ struct Scenario {
     #[serde(default)]
     offset: u32,
     reports: Vec<Entry>,
+    #[serde(default)]
+    checks: Vec<Check>,
 }
 
 fn source_name(source: Source) -> &'static str {
@@ -48,6 +50,13 @@ fn describe(change: Change) -> String {
         (_, Status::Cancelled) => "Заседание отменено. Проверьте календарь.".into(),
         (_, Status::Review) => "Требуется сверка. Проверьте календарь.".into(),
         (_, Status::Empty) => unreachable!("у обработанного заседания есть основание"),
+    }
+}
+
+fn show_change(output: &mut String, source: Source, event: RecordedChange) {
+    if !event.resolved_by_act {
+        let name = source_name(source);
+        writeln!(output, "{name} · {}", describe(event.change)).unwrap();
     }
 }
 
@@ -158,6 +167,9 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         None if input.offset != 0 => return Err("Для продолжения истории укажите --db.".into()),
         None => (History::new(input.hearing.clone())?, None),
     };
+    if !input.checks.is_empty() && store.is_none() {
+        return Err("Для независимых проверок укажите --db.".into());
+    }
     let mut position = input.offset;
     for (i, report) in input.reports.into_iter().enumerate() {
         let source = report.source();
@@ -183,9 +195,48 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         if let Some(change) = change
             && !calendar
             && let Some(source) = source
-            && !timeline.hearing().resolved_by_act()
         {
-            writeln!(history, "{} · {}", source_name(source), describe(change)).unwrap();
+            let event = RecordedChange {
+                change,
+                resolved_by_act: timeline.hearing().resolved_by_act(),
+            };
+            show_change(&mut history, source, event);
+        }
+    }
+    if let Some(store) = &mut store {
+        for check in input.checks {
+            let name = source_name(check.source);
+            let (updated, changes) = store
+                .check(&input.hearing, &check)
+                .map_err(|_| format!("{name}. Не удалось сохранить проверку."))?;
+            timeline = updated;
+            for change in changes {
+                show_change(&mut history, check.source, change);
+            }
+        }
+        let mut lines = Vec::new();
+        let mut checked = false;
+        for source in [Source::Kad, Source::Mail] {
+            let progress = store
+                .progress(&input.hearing, source)
+                .map_err(|_| "Не удалось прочитать результаты проверок.")?;
+            checked |= progress.is_some();
+            let success = progress
+                .as_ref()
+                .and_then(|p| p.success)
+                .map(|at| at.format("%d.%m.%Y %H:%M UTC").to_string())
+                .unwrap_or_else(|| "ещё не было".into());
+            let name = source_name(source);
+            let mut line = format!("{name} · Последняя успешная проверка - {success}");
+            if let Some(error) = progress.and_then(|p| p.error) {
+                write!(line, ". Сбой - {error}").unwrap();
+            }
+            lines.push(line);
+        }
+        if checked {
+            for line in lines {
+                writeln!(history, "{line}").unwrap();
+            }
         }
     }
     let hearing = timeline.hearing();
