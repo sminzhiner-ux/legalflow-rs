@@ -296,7 +296,8 @@ fn restore_with(
     if identity != serde_json::to_string(id)? {
         return Err("Не совпали реквизиты заседания".into());
     }
-    let mut statement = db.prepare("SELECT id, payload FROM reports WHERE hearing=?1 ORDER BY id")?;
+    let mut statement =
+        db.prepare("SELECT id, payload FROM reports WHERE hearing=?1 ORDER BY id")?;
     let mut rows = statement.query([key])?;
     while let Some(row) = rows.next()? {
         let payload: String = row.get(1)?;

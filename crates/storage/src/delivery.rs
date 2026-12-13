@@ -119,10 +119,8 @@ impl Delivery<'_> {
         let value = match outcome {
             Outcome::Accepted => "accepted",
             Outcome::Rejected => {
-                self.tx.execute(
-                    "INSERT INTO pending(report_id) VALUES (?1)",
-                    [attempt.job],
-                )?;
+                self.tx
+                    .execute("INSERT INTO pending(report_id) VALUES (?1)", [attempt.job])?;
                 "rejected"
             }
             Outcome::Unknown => return Ok(()),

@@ -504,8 +504,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     db.record(&id, 2, &first).unwrap();
     drop(db);
     let conn = Connection::open(&path).unwrap();
-    let downgrade =
-        "DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
+    let downgrade = "DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
     conn.execute_batch(downgrade).unwrap();
     let payload: String = conn
         .query_row("SELECT payload FROM reports", [], |r| r.get(0))
@@ -618,8 +617,7 @@ fn version_four_copy_and_manual_choice_survive_independent_checks() {
         db.record(&id, i as u32 + 1, entry).unwrap();
     }
     drop(db);
-    let downgrade =
-        "DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
+    let downgrade = "DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(downgrade).unwrap();
     drop(conn);

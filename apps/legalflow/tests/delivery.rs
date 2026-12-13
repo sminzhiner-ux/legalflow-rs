@@ -148,6 +148,45 @@ fn lost_reply_or_interruption_blocks_a_copy_but_not_a_later_cancellation() {
 }
 
 #[test]
+fn unknown_move_does_not_hide_the_last_confirmed_calendar_date() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = initial(dir);
+    run(dir, "replay", &example("outage"));
+    deliver(dir, &input, "interrupted");
+    run(dir, "replay", &example("cancel-move"));
+    let report = deliver(dir, &input, "accepted");
+    let message = only(&report);
+    assert!(message["ics"].is_null());
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("28.01.2030 11:00"), "{text}");
+    assert!(text.contains("25.01.2030 10:00"), "{text}");
+}
+
+#[test]
+fn earlier_time_already_passed_still_warns_about_the_previous_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = initial(dir);
+    let mut change = example("initial");
+    let mut act = change["checks"][0]["reports"][0].take();
+    act["source"] = json!("act_text");
+    act["record_id"] = json!("text1");
+    act["decision"]["local"] = json!("2030-01-25T09:00:00");
+    change["checks"] = json!([]);
+    change["reports"] = json!([act]);
+    run(dir, "replay", &change);
+    input["as_of"] = json!("2030-01-25T06:30:00Z");
+    let report = deliver(dir, &input, "accepted");
+    let message = only(&report);
+    assert!(message["ics"].is_null());
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("09:00") && text.contains("10:00"));
+    assert!(text.contains("календар"));
+    assert_eq!(deliver(dir, &input, "accepted")["received"], json!([]));
+}
+
+#[test]
 fn current_permission_required_even_after_a_temporary_failure() {
     for field in [
         "recipient",
@@ -207,7 +246,8 @@ fn automatic_resolution_explains_both_times_and_expired_dates_have_no_invitation
     assert!(text.contains("28.01.2030 10:00"));
     assert!(text.contains("28.01.2030 11:00"));
     assert!(text.contains("по тексту определения"));
-    assert!(message["ics"].as_str().unwrap().contains("20300128T080000Z"));
+    let file = message["ics"].as_str().unwrap();
+    assert!(file.contains("20300128T080000Z"));
 
     let mut expired = example("telegram");
     expired["as_of"] = json!("2030-01-28T08:00:00Z");

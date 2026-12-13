@@ -140,7 +140,9 @@ fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
     );
     if hearing.resolved_by_act() || hearing.status() == Status::Review {
         if hearing.resolved_by_act() {
-            text.push_str("Сведения источников расходятся. Проверьте прежнюю запись в календаре.\n");
+            text.push_str(
+                "Сведения источников расходятся. Проверьте прежнюю запись в календаре.\n",
+            );
         } else {
             text.push_str("Сведения неполны или противоречат друг другу. Файл приостановлен.\n");
         }
@@ -177,8 +179,8 @@ pub fn deliver(
         return Ok(());
     };
     let hearing = batch.history.hearing();
-    let expired =
-        matches!(hearing.status(), Status::Scheduled(_)) && hearing.upcoming(context.as_of).is_none();
+    let expired = matches!(hearing.status(), Status::Scheduled(_))
+        && hearing.upcoming(context.as_of).is_none();
     if expired
         || batch
             .attempts
