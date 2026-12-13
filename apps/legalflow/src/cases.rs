@@ -315,7 +315,11 @@ pub fn run(path: &OsStr, db: &Path) -> std::result::Result<String, String> {
     let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример дела.")?;
     let req: Request = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|_| "Проверьте формат примера дела.")?;
-    if req.action == Action::Schedule && req.chat.owner_channel() {
+    let allowed = match req.action {
+        Action::Schedule | Action::Mail => req.chat.owner_channel(),
+        _ => req.chat.permitted(),
+    };
+    if req.action == Action::Schedule && allowed {
         let mut store = Store::open(db).map_err(|_| "Не удалось открыть учебную базу.")?;
         let report = req
             .schedule(&mut store)
@@ -326,7 +330,7 @@ pub fn run(path: &OsStr, db: &Path) -> std::result::Result<String, String> {
     let mut calls = Vec::new();
     let mut received = Vec::new();
     let number = req.action == Action::Open && valid_number(&req.query);
-    let mut result = if !req.chat.permitted() {
+    let mut result = if !allowed {
         json!({"warning": "Нет разрешения на отправку."})
     } else if !number && !valid_link(&req.query) {
         json!({"warning": "Проверьте номер или ссылку на карточку КАД."})
