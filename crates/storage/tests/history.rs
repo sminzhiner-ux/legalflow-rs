@@ -275,7 +275,7 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE attempts; DROP TABLE positions; DROP TABLE source_positions; DROP TABLE checks;
+            "DROP TABLE cases; DROP TABLE attempts; DROP TABLE positions; DROP TABLE source_positions; DROP TABLE checks;
              PRAGMA user_version=1",
         )
         .unwrap();
@@ -299,13 +299,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 7] {
+    for version in [0, 8] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=7"
+            "PRAGMA user_version=8"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -366,7 +366,7 @@ fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
     drop(db);
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=3;
+        "DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=3;
          CREATE TRIGGER interrupt BEFORE INSERT ON pending BEGIN
          SELECT RAISE(ABORT,'stop'); END;",
     )
@@ -504,7 +504,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     db.record(&id, 2, &first).unwrap();
     drop(db);
     let conn = Connection::open(&path).unwrap();
-    let downgrade = "DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
+    let downgrade = "DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
     conn.execute_batch(downgrade).unwrap();
     let payload: String = conn
         .query_row("SELECT payload FROM reports", [], |r| r.get(0))
@@ -530,7 +530,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 6)] {
+    for (file, expected) in [(&copy, 2), (&path, 7)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -617,7 +617,7 @@ fn version_four_copy_and_manual_choice_survive_independent_checks() {
         db.record(&id, i as u32 + 1, entry).unwrap();
     }
     drop(db);
-    let downgrade = "DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
+    let downgrade = "DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(downgrade).unwrap();
     drop(conn);
@@ -747,7 +747,7 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
     drop(db);
     Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE attempts; PRAGMA user_version=5")
+        .execute_batch("DROP TABLE cases; DROP TABLE attempts; PRAGMA user_version=5")
         .unwrap();
     std::fs::copy(&path, &copy).unwrap();
     let before = std::fs::read(&copy).unwrap();
@@ -787,4 +787,44 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
     assert!(file.contains("DTSTART:20300128T080000Z"));
     assert_eq!(saved(&copy), (1, 4, 4, 4));
     assert_eq!(std::fs::read(&copy).unwrap(), before);
+}
+
+#[test]
+fn version_six_and_interrupted_summary_keep_the_mail_queue_and_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo.db");
+    let copy = dir.path().join("copy.db");
+    let id = identity("a");
+    let mut db = Store::open(&path).unwrap();
+    let mail = check(Source::Mail, 10, vec![scheduled(Source::Mail, 1, 25)]);
+    db.check(&id, &mail).unwrap();
+    drop(db);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE cases; PRAGMA user_version=6")
+        .unwrap();
+    std::fs::copy(&path, &copy).unwrap();
+    let original = std::fs::read(&copy).unwrap();
+    let mut db = Store::open(&path).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER interrupt BEFORE INSERT ON cases BEGIN
+             SELECT RAISE(ABORT,'stop'); END;",
+        )
+        .unwrap();
+    let tx = db.case_session().unwrap();
+    let kad = check(Source::Kad, 11, vec![scheduled(Source::Kad, 2, 28)]);
+    tx.check(&id, &kad).unwrap();
+    tx.include(&id, "owner", "2030-12-11T06:00:00Z", Some("28 декабря"))
+        .unwrap();
+    assert!(tx.save("demo", "{}").is_err());
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    assert!(db.progress(&id, Source::Kad).unwrap().is_none());
+    let batch = db.delivery(&id).unwrap();
+    assert_eq!(batch.pending(), [1]);
+    assert!(batch.attempts().is_empty());
+    assert_eq!(saved(&path), saved(&copy));
+    assert_eq!(std::fs::read(&copy).unwrap(), original);
 }
