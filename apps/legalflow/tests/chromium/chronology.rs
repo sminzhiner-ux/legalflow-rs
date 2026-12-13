@@ -30,6 +30,8 @@ fn repeated_instances_and_page_two_give_one_move_after_recovery() {
     let initial = control(dir, PUBLIC);
     assert_eq!(initial["kad_count"], 40, "{initial}");
     assert!(file(&initial).contains("DTSTART:20300128T080000Z"));
+    assert!(only(&initial)["text"].as_str().unwrap().contains(PUBLIC));
+    assert!(!only(&initial)["text"].as_str().unwrap().contains(".demo"));
     let history = initial["kad_history"].as_array().unwrap();
     for id in ["old:a1", "appeal:a3", "again:a4", "again:a40"] {
         assert!(history.iter().any(|item| item["event"]["id"] == id));
@@ -51,6 +53,7 @@ fn repeated_instances_and_page_two_give_one_move_after_recovery() {
     fs::write(&path, change).unwrap();
     let result = run(dir, &schedule("2030-01-15T09:05:00Z"));
     let message = only(&result)["text"].as_str().unwrap();
+    assert!(message.contains(PUBLIC) && !message.contains(".demo"));
     for part in [
         "28.01.2030 11:00",
         "30.01.2030 11:00",
@@ -133,4 +136,114 @@ fn confirmation_inside_a_later_page_pauses_the_whole_source() {
     assert!(paused["paused_since"].is_string(), "{paused}");
     assert_eq!(only(&paused)["files"], json!([]));
     assert_eq!(run(dir, &request())["calls"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn historical_and_requested_dates_cannot_replace_the_selected_hearing() {
+    for (section, day, kind, title) in [
+        ("old", "31.01.2030", "Определение", "О назначении"),
+        ("appeal", "20.12.2029", "Определение", "О назначении"),
+        ("again", "31.01.2030", "Документ", "Ходатайство об отложении"),
+    ] {
+        let tmp = pages();
+        let dir = tmp.path();
+        let (before, after) = match section {
+            "old" => ("old\" data-total=\"2", "old\" data-total=\"3"),
+            "appeal" => ("appeal\" data-total=\"1", "appeal\" data-total=\"2"),
+            _ => ("again\" data-total=\"37", "again\" data-total=\"38"),
+        };
+        let extra = CHANGE
+            .replace("again", section)
+            .replace("30.01.2030", day)
+            .replace("Определение", kind)
+            .replace("Об отложении", title);
+        let target = format!("data-instance=\"{section}\" data-page=\"1\">");
+        let start = format!("{target}\n    <div class=\"js-chrono-items-wrapper\">");
+        let html = SOURCE
+            .replace(before, after)
+            .replace(&start, &format!("{start}{extra}"));
+        fs::write(dir.join(SNAPSHOT), html).unwrap();
+        let first = control(dir, PUBLIC);
+        assert_eq!(first["kad_count"], 41, "{section} - {first}");
+        assert!(file(&first).contains("DTSTART:20300128T080000Z"));
+    }
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn a_motion_mentioning_a_hearing_does_not_hide_an_actual_move() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, SOURCE).unwrap();
+    assert_eq!(control(dir, PUBLIC)["kad_count"], 40);
+    let motion = r#"<div class="js-chrono-item" data-instance_id="again" data-id="a42" data-date="14.01.2030">
+      <p class="case-type">Документ</p>
+      <span class="js-case-result-text">Ходатайство об отложении судебного заседания</span>
+    </div>"#;
+    let html = changed()
+        .replace("total=\"38\"", "total=\"39\"")
+        .replace(CHANGE, &format!("{motion}{CHANGE}"));
+    fs::write(path, html).unwrap();
+    let result = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert_eq!(result["cases"][0]["kad_count"], 42);
+    let received = result["received"].as_array().unwrap();
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0]["files"], json!([]));
+    assert!(received[0]["text"].as_str().unwrap().contains("Ходатайство"));
+    let files = received[1]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    let calendar = files[0].as_str().unwrap();
+    assert!(calendar.contains("DTSTART:20300130T080000Z"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn appeal_notice_names_its_own_court() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, SOURCE).unwrap();
+    assert_eq!(control(dir, PUBLIC)["kad_count"], 40);
+    let extra = r#"<div class="js-chrono-item" data-instance_id="appeal" data-id="a42" data-date="14.01.2030">
+      <p class="case-type">Постановление</p>
+      <span class="js-case-result-text">Постановление по жалобе</span>
+    </div>"#;
+    let row = r#"<div class="js-chrono-item" data-instance_id="appeal""#;
+    let html = SOURCE
+        .replace("appeal\" data-total=\"1", "appeal\" data-total=\"2")
+        .replace(row, &format!("{extra}{row}"));
+    fs::write(path, html).unwrap();
+    let result = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    let text = only(&result)["text"].as_str().unwrap();
+    assert!(text.contains("Апелляционная инстанция · Учебный апелляционный суд"));
+    assert!(!text.contains("Первая инстанция"));
+    assert_eq!(only(&result)["files"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn public_link_keeps_control_on_a_verified_choice_after_rollback() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, SOURCE).unwrap();
+    let mut input = request();
+    input["query"] = json!(PUBLIC);
+    input["client"] = json!("seller");
+    let choice = run(dir, &input);
+    assert_eq!(choice["client"], "seller");
+    assert!(choice["mode"].is_null());
+    // Контрольный символ в названии акта отклонит модуль сопоставления.
+    let invalid = SOURCE.replace("О назначении", "О назначении&#7;");
+    fs::write(&path, invalid).unwrap();
+    let failed = control(dir, PUBLIC);
+    assert_eq!(failed["mode"], "monitor", "{failed}");
+    assert_eq!(failed["kad_count"], 0);
+    assert!(failed["warning"].is_string());
+    assert_eq!(failed["received"], json!([]));
+    fs::write(&path, SOURCE).unwrap();
+    let retry = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert!(file(&retry).contains("DTSTART:20300128T080000Z"));
 }
