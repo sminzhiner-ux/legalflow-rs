@@ -30,6 +30,40 @@ fn edit(data: &mut Value, hour: u8, action: Value) {
 }
 
 #[test]
+fn automatic_time_can_be_corrected_even_without_a_disagreement() {
+    for count in [2, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let replay = |d: &Value| success(run(dir.path(), d, "replay", true));
+        let calendar = |d: &Value| success(run(dir.path(), d, "calendar", true));
+        let mut data = example();
+        data["reports"][2]["decision"]["local"] = "2030-01-28T10:00:00".into();
+        data["reports"].as_array_mut().unwrap().truncate(count);
+        assert!(replay(&data).lines().last().unwrap().contains("10:00"));
+        assert!(calendar(&data).contains("DTSTART:20300128T070000Z"));
+        edit(
+            &mut data,
+            13,
+            json!({"kind":"manual","local":"2030-01-28T12:30:00"}),
+        );
+        let plan = replay(&data);
+        assert!(plan.lines().any(|line| {
+            line.contains("Юрист Б") && line.contains("10:00") && line.contains("12:30")
+        }));
+        assert!(calendar(&data).contains("DTSTART:20300128T093000Z"));
+        let repeat = data["reports"][1].clone();
+        data["reports"].as_array_mut().unwrap().push(repeat);
+        assert!(replay(&data).lines().last().unwrap().contains("12:30"));
+        edit(&mut data, 14, json!({"kind":"undo"}));
+        let plan = replay(&data);
+        assert!(plan.lines().last().unwrap().contains("10:00"));
+        assert!(plan.lines().any(|line| {
+            line.contains("Отмена правки") && line.contains("12:30") && line.contains("10:00")
+        }));
+        assert!(calendar(&data).contains("SEQUENCE:4\r\n"));
+    }
+}
+
+#[test]
 fn manual_date_undo_and_automatic_mode_retain_the_audit_trail() {
     let dir = tempfile::tempdir().unwrap();
     let replay = |d: &Value| success(run(dir.path(), d, "replay", true));
