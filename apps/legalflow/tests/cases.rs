@@ -449,5 +449,80 @@ fn first_summary_explains_a_conflicting_order() {
     push(&mut input, "kad", conflict);
     let first = run(tmp.path(), &input);
     let text = only(&first)["text"].as_str().unwrap();
-    assert!(text.contains("сверк") && text.contains("порядок актов"));
+    assert!(text.contains("сверк") && text.contains("порядок противоречат истории"));
+    assert_eq!(only(&first)["files"], json!([]));
+}
+
+#[test]
+fn a_verified_link_cannot_select_another_card_through_its_number() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    input["query"] = json!("https://kad.arbitr.ru/Card/romashka11.first.demo");
+    input["cards"][0]["proceeding_id"] = json!("other");
+    input["cards"][0]["number"] = input["query"].clone();
+    let result = run(dir, &input);
+    assert!(result["client"].is_null());
+    assert_eq!(result["received"], json!([]));
+    let other = json!("https://kad.arbitr.ru/Card/romashka11.other.demo");
+    let poll = run(dir, &action(&input, "poll", &other));
+    assert_eq!(poll["calls"], json!([]));
+
+    let mut many = example();
+    let mut broken = many["cards"][0].clone();
+    broken["proceeding_id"] = json!("../bad");
+    many["cards"].as_array_mut().unwrap().push(broken);
+    let result = run(dir, &many);
+    assert!(result["choices"].is_null());
+    assert_eq!(result["received"], json!([]));
+    assert!(!result.to_string().contains("../bad"));
+}
+
+#[test]
+fn mixed_update_is_in_the_receipt_log_after_reopening_and_never_repeated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let link = &run(dir, &example())["link"];
+    let mut poll = action(&example(), "poll", link);
+    poll["as_of"] = json!("2030-01-17T06:00:00Z");
+    let motion = json!({"id":"a41","title":"Ходатайство","date":"2030-01-17"});
+    push(&mut poll, "kad", motion);
+    let mut cancel = update("a42", 3);
+    cancel["hearing"]["decision"] = json!({"kind":"cancelled"});
+    push(&mut poll, "kad", cancel);
+    let result = run(dir, &poll);
+    assert_eq!(result["received"].as_array().unwrap().len(), 2);
+    let restored = run(dir, &poll);
+    assert_eq!(restored["received"], json!([]));
+    assert_eq!(restored["confirmed"].as_array().unwrap().len(), 3);
+    for i in 0usize..2 {
+        let original = &result["received"][i]["text"];
+        assert_eq!(&restored["confirmed"][i + 1]["text"], original);
+    }
+}
+
+#[test]
+fn saved_receipts_are_private_and_cannot_be_requested_from_another_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let first = run(dir, &example());
+    for field in [
+        "recipient",
+        "confirmed_private_chat",
+        "access",
+        "subscribed",
+        "channel_allowed",
+    ] {
+        let mut denied = action(&example(), "open", &first["link"]);
+        denied["chat"][field] = if field == "recipient" {
+            json!("other")
+        } else {
+            json!(false)
+        };
+        let result = run(dir, &denied);
+        assert_eq!(result["calls"], json!([]));
+        assert_eq!(result["received"], json!([]));
+        assert!(result["card"].is_null() && result["confirmed"].is_null());
+    }
+    assert_eq!(run(dir, &example())["confirmed"], first["confirmed"]);
 }

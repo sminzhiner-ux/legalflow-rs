@@ -183,7 +183,10 @@ impl Case {
                 let Some(key) = &record.act_id else {
                     continue;
                 };
-                if before.records().any(|(r, _)| r.act_id.as_ref() == Some(key)) {
+                if before
+                    .records()
+                    .any(|(r, _)| r.act_id.as_ref() == Some(key))
+                {
                     continue;
                 }
                 let title = match link {
