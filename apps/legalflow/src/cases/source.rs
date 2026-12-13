@@ -137,7 +137,12 @@ impl Request {
         {
             view["gap"] = saved.gap(self.as_of);
         }
-        view["warning"] = json!(format!("КАД - {reason}. История не обновлена."));
+        let mut warning = format!("КАД - {reason}. История не обновлена.");
+        if let Some(mail) = case.and_then(|saved| saved.mail.warning()) {
+            warning.push('\n');
+            warning.push_str(mail);
+        }
+        view["warning"] = json!(warning);
         view
     }
 
