@@ -2,7 +2,7 @@
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Action, Change, Decision, Fact, Hearing, Identity, Slot, Source, Status};
 use legalflow_matching::{Check, Entry, History, Link};
-use legalflow_storage::Store;
+use legalflow_storage::{RecordedChange, Store};
 use serde::Deserialize;
 use std::ffi::OsStr;
 use std::fmt::Write;
@@ -50,6 +50,13 @@ fn describe(change: Change) -> String {
         (_, Status::Cancelled) => "Заседание отменено. Проверьте календарь.".into(),
         (_, Status::Review) => "Требуется сверка. Проверьте календарь.".into(),
         (_, Status::Empty) => unreachable!("у обработанного заседания есть основание"),
+    }
+}
+
+fn show_change(output: &mut String, source: Source, event: RecordedChange) {
+    if !event.resolved_by_act {
+        let name = source_name(source);
+        writeln!(output, "{name} · {}", describe(event.change)).unwrap();
     }
 }
 
@@ -188,9 +195,12 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         if let Some(change) = change
             && !calendar
             && let Some(source) = source
-            && !timeline.hearing().resolved_by_act()
         {
-            writeln!(history, "{} · {}", source_name(source), describe(change)).unwrap();
+            let event = RecordedChange {
+                change,
+                resolved_by_act: timeline.hearing().resolved_by_act(),
+            };
+            show_change(&mut history, source, event);
         }
     }
     if let Some(store) = &mut store {
@@ -201,7 +211,7 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
                 .map_err(|_| format!("{name}. Не удалось сохранить проверку."))?;
             timeline = updated;
             for change in changes {
-                writeln!(history, "{name} · {}", describe(change)).unwrap();
+                show_change(&mut history, check.source, change);
             }
         }
         let mut lines = Vec::new();

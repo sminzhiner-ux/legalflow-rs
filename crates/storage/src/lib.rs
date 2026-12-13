@@ -9,6 +9,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub struct Store(Connection);
 
+pub struct RecordedChange {
+    pub change: Change,
+    pub resolved_by_act: bool,
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         Self::connect(path, true)
@@ -130,7 +135,7 @@ impl Store {
     }
 
     /// Весь ответ источника, включая отметку успешного чтения, фиксируется вместе.
-    pub fn check(&mut self, id: &Identity, check: &Check) -> Result<(History, Vec<Change>)> {
+    pub fn check(&mut self, id: &Identity, check: &Check) -> Result<(History, Vec<RecordedChange>)> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -166,10 +171,11 @@ impl Store {
                      VALUES (?1, ?2, ?3, ?4)",
                     params![key, source, u32::try_from(i + 1)?, report_id],
                 )?;
-                if let Some(change) = change
-                    && !history.hearing().resolved_by_act()
-                {
-                    changes.push(change);
+                if let Some(change) = change {
+                    changes.push(RecordedChange {
+                        change,
+                        resolved_by_act: history.hearing().resolved_by_act(),
+                    });
                 }
             }
         }
