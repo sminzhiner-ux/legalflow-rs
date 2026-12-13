@@ -95,6 +95,25 @@ fn cancellation_replaces_rejected_move_and_late_mail_does_not_resend() {
 }
 
 #[test]
+fn late_move_before_delivery_identifies_the_cancelled_date_in_legal_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = initial(dir);
+    run(dir, "replay", &example("cancel-move"));
+    let plan = run(dir, "replay", &example("recovered"));
+    assert!(plan.contains("заседание отменено"));
+    let report = deliver(dir, &input, "accepted");
+    let message = only(&report);
+    let text = message["text"].as_str().unwrap();
+    let cancelled = "Отменено заседание 28.01.2030 11:00";
+    assert!(text.contains(cancelled), "{text}");
+    assert!(text.contains("25.01.2030 10:00"), "{text}");
+    assert!(message["ics"].is_null());
+    run(dir, "replay", &example("outage"));
+    assert_eq!(deliver(dir, &input, "accepted")["received"], json!([]));
+}
+
+#[test]
 fn retry_uses_current_time_room_and_calendar_without_pdf() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
