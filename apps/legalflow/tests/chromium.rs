@@ -5,6 +5,8 @@ use std::process::Command;
 
 #[path = "chromium/chronology.rs"]
 mod chronology;
+#[path = "chromium/live.rs"]
+mod live;
 
 const FIRST: &str = "https://kad.arbitr.ru/Card/romashka11.first.demo";
 const OTHER: &str = "https://kad.arbitr.ru/Card/romashka11.other.demo";

@@ -1,0 +1,7 @@
+{
+  "name": "legalflow-kad-browser",
+  "private": true,
+  "version": "0.1.0",
+  "engines": { "node": ">=20" },
+  "dependencies": { "playwright-core": "1.66.0" }
+}

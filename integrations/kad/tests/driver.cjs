@@ -1,0 +1,80 @@
+// Только GitHub Actions. Все запросы этого браузера замкнуты на вымышленный сайт.
+const { chromium } = require("playwright-core");
+const id = "00000000-0000-4000-8000-000000000015";
+const section = "00000000-0000-4000-8000-000000000016";
+const prior = "00000000-0000-4000-8000-000000000017";
+const buyer = "00000000-0000-4000-8000-000000000018";
+const seller = "00000000-0000-4000-8000-000000000019";
+
+function page(mode) {
+    const header = (key, date) => `<div class="js-chrono-item-header" data-id="${key}" data-court="demo">
+        <div class="js-collapse" onclick="expand(this.parentElement)"><div class="l-col">
+        <strong>Первая инстанция</strong> ${date}</div>
+        <span class="instantion-name">Учебный суд Москвы</span></div></div>`;
+    return `<!doctype html><meta charset="utf-8">
+    <a href="/PrintCard/${mode === "mismatch" ? prior : id}">Печать</a>
+    <span class="js-case-header-case_num">А00-001/2030</span>
+    <div id="gr_case_partps"><table class="b-case-info"><thead><tr><td>Истцы</td><td>Ответчики</td></tr></thead>
+    <tbody><tr><td><ul><li><span class="js-rollover"><a href="/SideCard/${seller}">ООО «Ромашка»</a></span></li></ul></td>
+    <td><ul><li><span class="js-rollover"><a href="/SideCard/${buyer}">ООО «Учебный покупатель»</a></span></li></ul></td></tr></tbody></table></div>
+    <div class="b-case-chrono-content">${header(section,"10.01.2030")}${header(prior,"01.01.2030")}</div>
+    <script>
+    async function show(container, key, n) {
+        const result = await fetch('/history/' + key + '/' + n);
+        container.innerHTML = await result.text();
+    }
+    function expand(h) {
+        h.classList.add('b-chrono-item-header-expanded');
+        const box = document.createElement('div');
+        box.className = 'js-chrono-items-container';
+        h.after(box);
+        show(box, h.dataset.id, 1);
+    }
+    </script>`;
+}
+
+function history(mode, key, n) {
+    if (n === 2 && mode === "challenge") return '<form id="captcha">Подтвердите, что вы не робот</form>';
+    const instance = n === 2 && mode === "wrong" ? prior : key;
+    const row = (key, date, kind, title, detail = "") => `
+        <div class="b-chrono-item js-chrono-item" data-id="${key}" data-instance_id="${instance}" data-date="${date}">
+        <p class="case-type">${kind}</p><h2><span class="js-case-result-text">${title}</span></h2>
+        <p class="additional-info">${detail}</p></div>`;
+    if (key === prior) return row("", "01.01.2030", "Документ", "Пояснения стороны");
+    const pager = [1, 2].map(i => `<span class="js-chrono-pagination-pager-item ${i === n ? "item--active" : ""}"
+        data-page_num="${i}" onclick="show(this.parentElement, '${key}', ${i})">${i}</span>`).join("");
+    if (n === 1) return row("", "11.01.2030", "Ходатайство", "Об отложении судебного заседания") + pager;
+    const initial = row("00000000-0000-4000-8000-000000000040", "10.01.2030", "Определение",
+        "О назначении судебного заседания", "Дата и время судебного заседания 28.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
+    const move = row("00000000-0000-4000-8000-000000000041", "14.01.2030", "Определение",
+        "Об отложении судебного заседания", "Дата и время судебного заседания 30.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
+    return (mode === "moved" ? move : "") + initial + pager;
+}
+
+module.exports = mode => ({
+    chromium: {
+        async launch(options) {
+            const browser = await chromium.launch({...options, args: ["--host-resolver-rules=MAP * ~NOTFOUND"]});
+            const newContext = browser.newContext.bind(browser);
+            browser.newContext = async options => {
+                const context = await newContext(options);
+                const newPage = context.newPage.bind(context);
+                context.newPage = async () => {
+                    const tab = await newPage();
+                    await tab.route("**/*", route => {
+                        const url = new URL(route.request().url());
+                        if (url.origin !== "https://kad.arbitr.ru") return route.abort();
+                        const [, path, key, n] = url.pathname.split("/");
+                        if (path === "history") return route.fulfill({body: history(mode, key, Number(n))});
+                        if (url.href !== "https://kad.arbitr.ru/Card/" + id &&
+                            url.href !== "https://kad.arbitr.ru/Card?number=A00-001/2030") return route.abort();
+                        return route.fulfill({contentType: "text/html", body: page(mode)});
+                    });
+                    return tab;
+                };
+                return context;
+            };
+            return browser;
+        }
+    }
+});
