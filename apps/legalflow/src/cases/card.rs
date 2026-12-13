@@ -36,6 +36,13 @@ pub(super) struct Profile {
     pub deadlines: Vec<Deadline>,
 }
 
+pub(super) fn valid_number(query: &str) -> bool {
+    query.contains('/')
+        && query
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/'))
+}
+
 pub(super) fn valid_link(query: &str) -> bool {
     let Some(key) = query.strip_prefix(CARD) else {
         return false;
@@ -70,7 +77,7 @@ impl Profile {
                     || !ids.insert(&p.id)
             })
             || self.court.trim().is_empty()
-            || self.number.trim().is_empty()
+            || !valid_number(&self.number)
         {
             return Err("Недостаточно сведений для выбора дела".into());
         }
@@ -78,7 +85,7 @@ impl Profile {
     }
 
     pub fn same_case(&self, other: &Self) -> bool {
-        self.link() == other.link()
+        self.key() == other.key()
             && self.number == other.number
             && self.court == other.court
             && self.parties.iter().collect::<BTreeSet<_>>()

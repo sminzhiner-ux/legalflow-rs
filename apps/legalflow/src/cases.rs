@@ -4,7 +4,7 @@ mod history;
 mod summary;
 
 use crate::notifications::{Chat, source_name};
-use card::{Profile, valid_link};
+use card::{Profile, valid_link, valid_number};
 use chrono::{DateTime, Utc};
 use history::{Page, Stream};
 use legalflow_hearings::Source;
@@ -156,6 +156,9 @@ impl Request {
             }
         };
         let matches = self.lookup(source, calls);
+        if matches.iter().any(|c| c.profile.validate().is_err()) {
+            return Ok(json!({"warning": "Проверьте реквизиты найденных производств."}));
+        }
         let [card] = matches.as_slice() else {
             let choices: Vec<_> = matches
                 .iter()
@@ -173,7 +176,6 @@ impl Request {
             return Ok(json!({"prompt": prompt, "choices": choices}));
         };
         let profile = &card.profile;
-        profile.validate()?;
         let key = profile.link();
         let existing = match saved {
             Some(case) => Some(case),
@@ -229,9 +231,16 @@ impl Request {
     // Учебный источник не открывает URL и не обращается к сети.
     fn lookup(&self, source: Source, calls: &mut Vec<&str>) -> Vec<&Card> {
         calls.push(source_name(source));
+        let by_link = valid_link(&self.query);
         self.cards
             .iter()
-            .filter(|c| c.profile.number == self.query || c.profile.link() == self.query)
+            .filter(|c| {
+                if by_link {
+                    c.profile.link() == self.query
+                } else {
+                    c.profile.number == self.query
+                }
+            })
             .collect()
     }
 }
@@ -278,12 +287,7 @@ pub fn run(path: &OsStr, db: &Path) -> std::result::Result<String, String> {
         .map_err(|_| "Проверьте формат примера дела.")?;
     let mut calls = Vec::new();
     let mut received = Vec::new();
-    let number = req.action == Action::Open
-        && req.query.contains('/')
-        && req
-            .query
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/'));
+    let number = req.action == Action::Open && valid_number(&req.query);
     let mut result = if !req.chat.permitted() {
         json!({"warning": "Нет разрешения на отправку."})
     } else if !number && !valid_link(&req.query) {
