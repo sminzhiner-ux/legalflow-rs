@@ -10,16 +10,17 @@ pub(super) fn align(saved: &mut [Seen], rows: &mut [Event]) -> Result<()> {
     let mut reverse = BTreeMap::new();
     for (seen, row) in saved.iter().zip(rows.iter()) {
         let old = &seen.event;
-        if let (Some(a), Some(b)) = (&old.hearing, &row.hearing) {
-            if old.id != row.id
-                || a.fingerprint.is_none()
-                || a.fingerprint != b.fingerprint
-                || a.order != b.order
-                || keys.insert(b.id.clone(), &a.id).is_some_and(|k| k != &a.id)
-                || reverse.insert(&a.id, &b.id).is_some_and(|k| k != &b.id)
-            {
-                return Err("Требуется сверка связи заседаний КАД".into());
-            }
+        let (Some(a), Some(b)) = (&old.hearing, &row.hearing) else {
+            continue;
+        };
+        if old.id != row.id
+            || a.fingerprint.is_none()
+            || a.fingerprint != b.fingerprint
+            || a.order != b.order
+            || keys.insert(b.id.clone(), &a.id).is_some_and(|k| k != &a.id)
+            || reverse.insert(&a.id, &b.id).is_some_and(|k| k != &b.id)
+        {
+            return Err("Требуется сверка связи заседаний КАД".into());
         }
     }
     for row in rows.iter_mut() {

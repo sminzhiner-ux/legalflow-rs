@@ -195,7 +195,7 @@ fn late_earlier_order_does_not_break_the_import() {
 #[test]
 #[ignore = "Отдельный шаг GitHub Actions с Chromium"]
 fn unknown_first_zone_and_denied_hearing_do_not_confirm_a_date() {
-    for mode in ["mixed", "negative"] {
+    for mode in ["mixed", "negative", "negative_note", "unknown_time"] {
         let tmp = tempfile::tempdir().unwrap();
         let first = read(tmp.path(), &selected(), mode);
         let msg = only(&first);
@@ -214,6 +214,7 @@ fn next_appointment_after_past_hearing_gets_its_own_calendar_entry() {
     let new = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "separate");
     let uid = |v: &Value| {
         file(v)
+            .replace("\r\n ", "")
             .lines()
             .find(|s| s.starts_with("UID:"))
             .unwrap()
@@ -234,6 +235,8 @@ fn live_database_and_restored_session_reject_unrelated_requests() {
     resume["restore"] = paused["paused_since"].clone();
     let restored = read(dir, &resume, "first");
     assert!(restored["paused_since"].is_null());
+    assert_eq!(restored["cases"][0]["kad_count"], 3, "{restored}");
+    assert!(file(&restored).contains("20300128T080000Z"));
     let old = read(dir, &selected(), "limit");
     assert_eq!(old["calls"], json!([]), "{old}");
     let mut fake = selected();
@@ -268,4 +271,16 @@ fn offline_database_cannot_be_reused_for_website_reads() {
     fs::write(&path, schedule("2030-01-15T09:00:00Z").to_string()).unwrap();
     let output = call().arg("--kad-live").output().unwrap();
     assert!(!output.status.success() && output.stdout.is_empty());
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn same_day_cancellation_and_appointment_require_review_in_any_id_order() {
+    for mode in ["cancel_first", "cancel_last"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let answer = read(tmp.path(), &selected(), mode);
+        let message = only(&answer);
+        assert_eq!(message["files"], json!([]), "{mode}");
+        assert!(message["text"].as_str().unwrap().contains("сверки"));
+    }
 }

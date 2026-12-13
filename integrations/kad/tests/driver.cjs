@@ -50,10 +50,18 @@ function history(mode, key, n) {
     const move = row("00000000-0000-4000-8000-000000000041", "14.01.2030", "Определение",
         "Об отложении судебного заседания", "Дата и время судебного заседания 30.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
     const independent = move.replace("Об отложении", "О назначении");
+    if (mode.startsWith("cancel_")) {
+        const order = mode === "cancel_first" ? "039" : "041";
+        return row("00000000-0000-4000-8000-000000000" + order, "10.01.2030",
+            "Определение", "Об отмене судебного заседания") + initial + pager;
+    }
     if (mode === "overlap") return independent + initial + pager;
     if (mode === "later") return independent + pager;
     if (mode === "mixed") return independent + initial.replace(" МСК", "") + pager;
+    if (mode === "unknown_time") return independent + initial.replace("11:00 МСК", "время уточняется") + pager;
     if (mode === "negative") return initial.replace("О назначении судебного заседания", "Судебное заседание не состоится") + pager;
+    if (mode === "negative_note") return initial.replace("</div>",
+        '<p class="additional-info">Судебное заседание не состоится</p></div>') + pager;
     if (mode === "past" || mode === "separate") {
         return (mode === "separate" ? independent : "") + initial.replace("28.01", "11.01") + pager;
     }
