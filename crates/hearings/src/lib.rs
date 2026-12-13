@@ -248,6 +248,15 @@ impl Hearing {
         &self.identity
     }
 
+    /// Предшествующий акт по юридическому порядку может поступить позднее.
+    /// Учитываем все известные к моменту выдачи уточнения этого акта.
+    pub fn before_current_act(&self) -> Status {
+        self.orders
+            .values()
+            .nth_back(1)
+            .map_or(Status::Empty, Evidence::status)
+    }
+
     pub fn status(&self) -> Status {
         self.orders
             .last_key_value()

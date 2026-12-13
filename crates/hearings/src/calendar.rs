@@ -1,4 +1,4 @@
-use crate::{Hearing, Source};
+use crate::{Hearing, Slot, Source};
 use chrono::{DateTime, Utc};
 
 // RFC 5545, 3.1. Предел задан в октетах, включая пробел продолжения.
@@ -27,14 +27,18 @@ impl Hearing {
         self.sequence > crate::MAX_ORDER
     }
 
-    /// Каждый запрос читает текущее состояние. Старый PDF не является
-    /// самостоятельным основанием для выгрузки.
-    pub fn calendar(&self, now: DateTime<Utc>) -> Option<String> {
-        let slot = self.upcoming(now)?;
-        let sequence = self.sequence;
+    pub fn calendar_slot(&self, now: DateTime<Utc>) -> Option<Slot> {
         if self.calendar_limit_reached() {
             return None;
         }
+        self.upcoming(now)
+    }
+
+    /// Каждый запрос читает текущее состояние. Старый PDF не является
+    /// самостоятельным основанием для выгрузки.
+    pub fn calendar(&self, now: DateTime<Utc>) -> Option<String> {
+        let slot = self.calendar_slot(now)?;
+        let sequence = self.sequence;
         let id = self.identity();
         let mut out = String::new();
         let mut add = |s: &str| line(&mut out, s);
