@@ -925,3 +925,27 @@ fn owner_without_case_notifications_still_receives_service_alert_and_processes_m
     assert_eq!(done["received"], json!([]));
     assert_eq!(done["cases"][0]["confirmed"], first["confirmed"]);
 }
+
+#[test]
+fn explicit_choice_on_a_saved_preview_survives_a_challenge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    input["mode"] = Value::Null;
+    let first = run(dir, &input);
+    let other = second_case(&input, "second");
+    run(dir, &other);
+    input["query"] = first["link"].clone();
+    input["mode"] = json!("monitor");
+    input["as_of"] = json!("2030-01-15T09:00:00Z");
+    let mut challenge = input.clone();
+    challenge["cards"][0]["kad"] = json!({"confirmation_required":true});
+    let paused = run(dir, &challenge);
+    only(&paused);
+    let mut resume = sweep(&input, "2030-01-15T10:00:00Z");
+    resume["restore"] = paused["paused_since"].clone();
+    let result = run(dir, &resume);
+    assert_eq!(result["calls"], json!([first["link"]]));
+    assert!(only(&result)["text"].as_str().unwrap().contains("сводка"));
+    assert_eq!(run(dir, &resume)["calls"], json!([]));
+}
