@@ -41,7 +41,11 @@ fn expands_the_selected_live_card_and_recovers_after_wrong_page() {
     let mut open = request();
     open["query"] = json!("А00-001/2030");
     let found = read(dir, &open, "first");
-    assert_eq!(found["choices"].as_array().map(Vec::len), Some(2), "{found}");
+    assert_eq!(
+        found["choices"].as_array().map(Vec::len),
+        Some(2),
+        "{found}"
+    );
     let first = &found["choices"][0];
     assert_ne!(first["link"], found["choices"][1]["link"]);
     assert_ne!(first["title"], found["choices"][1]["title"]);

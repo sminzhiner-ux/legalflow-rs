@@ -54,7 +54,6 @@ fn render(html: &str) -> std::io::Result<String> {
 {script}</script>"#
     );
     fs::write(dir.join("index.html"), page)?;
-    let mut output = tempfile::tempfile()?;
     let mut command = Command::new(executable);
     command.env_clear().env("HOME", dir).env("TMPDIR", dir);
     for key in ["PATH", "SystemRoot", "WINDIR"] {
@@ -62,23 +61,27 @@ fn render(html: &str) -> std::io::Result<String> {
             command.env(key, value);
         }
     }
+    command.current_dir(dir).args([
+        "--headless",
+        "--dump-dom",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-extensions",
+        "--disable-sync",
+        "--no-first-run",
+        "--host-resolver-rules=MAP * ~NOTFOUND",
+        "--user-data-dir=profile",
+        "index.html",
+    ]);
+    run(&mut command, Stdio::null(), 45)
+}
+
+pub(super) fn run(command: &mut Command, input: Stdio, seconds: u64) -> std::io::Result<String> {
+    let mut output = tempfile::tempfile()?;
     let mut child = command
-        .current_dir(dir)
-        .stdin(Stdio::null())
+        .stdin(input)
         .stderr(Stdio::null())
         .stdout(output.try_clone()?)
-        .args([
-            "--headless",
-            "--dump-dom",
-            "--disable-background-networking",
-            "--disable-component-update",
-            "--disable-extensions",
-            "--disable-sync",
-            "--no-first-run",
-            "--host-resolver-rules=MAP * ~NOTFOUND",
-            "--user-data-dir=profile",
-            "index.html",
-        ])
         .spawn()?;
     let start = Instant::now();
     loop {
@@ -88,7 +91,7 @@ fn render(html: &str) -> std::io::Result<String> {
             }
             break;
         }
-        if start.elapsed() > Duration::from_secs(45) {
+        if start.elapsed() > Duration::from_secs(seconds) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(std::io::ErrorKind::TimedOut.into());

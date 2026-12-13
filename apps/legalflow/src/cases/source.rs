@@ -10,7 +10,11 @@ pub(super) type Reply = std::result::Result<Vec<Value>, Failure>;
 
 impl Request {
     pub(super) fn lookup(&self, store: &mut Store, query: &str) -> Result<Reply> {
-        let dir = self.pages.as_deref().ok_or("Не указана папка страниц")?;
+        let dir = match &self.pages {
+            Some(super::Pages::Live) => return Ok(legalflow_kad::live::read(query)),
+            Some(super::Pages::Local(dir)) => dir,
+            None => return Err("Не указан источник КАД".into()),
+        };
         if valid_link(query) || legalflow_kad::public_id(query).is_some() {
             return Ok(legalflow_kad::read_card(dir, query).map(|card| vec![card]));
         }
@@ -217,7 +221,7 @@ mod tests {
         let mut delayed: Request = serde_json::from_str(example)?;
         delayed.query = input.query.clone();
         delayed.action = Action::Monitor;
-        delayed.pages = Some(tmp.path().into());
+        delayed.pages = Some(super::super::Pages::Local(tmp.path().into()));
         delayed.cards = None;
         let mut messages = Vec::new();
         let result = delayed.process(&mut db, &mut vec![], &mut messages, |_| {

@@ -36,6 +36,11 @@ enum Mode {
     Monitor,
 }
 
+pub enum Pages {
+    Local(PathBuf),
+    Live,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -51,7 +56,7 @@ struct Request {
     known_clients: Vec<String>,
     cards: Option<Vec<Value>>,
     #[serde(skip)]
-    pages: Option<PathBuf>,
+    pages: Option<Pages>,
 }
 
 #[derive(Deserialize)]
@@ -383,7 +388,7 @@ impl Case {
     }
 }
 
-pub fn run(path: &OsStr, db: &Path, pages: Option<PathBuf>) -> std::result::Result<String, String> {
+pub fn run(path: &OsStr, db: &Path, pages: Option<Pages>) -> std::result::Result<String, String> {
     let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример дела.")?;
     let mut req: Request = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|_| "Проверьте формат примера дела.")?;
@@ -414,8 +419,11 @@ pub fn run(path: &OsStr, db: &Path, pages: Option<PathBuf>) -> std::result::Resu
     }
     let number = req.action == Action::Open && valid_number(&req.query);
     let public = open_page && legalflow_kad::public_id(&req.query).is_some();
+    let live = matches!(req.pages, Some(Pages::Live));
     let mut result = if !allowed {
         json!({"warning": "Нет разрешения на отправку."})
+    } else if live && !legalflow_kad::live::valid_query(&req.query) {
+        json!({"warning": "Укажите точный номер дела или ссылку КАД."})
     } else if !number && !public && !valid_link(&req.query) {
         json!({"warning": "Проверьте номер или ссылку на карточку КАД."})
     } else {

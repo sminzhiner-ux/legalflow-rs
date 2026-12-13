@@ -66,6 +66,11 @@ impl Request {
         tx.finish()?;
         let mut calls = Vec::new();
         let mut received = Vec::new();
+        let live = matches!(self.pages, Some(super::Pages::Live));
+        let keys: Vec<_> = keys
+            .into_iter()
+            .filter(|link| legalflow_kad::live::selection(link) == live)
+            .collect();
         for link in &keys {
             let mut tx = store.case_session()?;
             if tx.paused_since()?.is_some() {
