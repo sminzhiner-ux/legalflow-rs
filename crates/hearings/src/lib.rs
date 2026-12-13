@@ -36,6 +36,9 @@ pub enum Source {
     Pdf,
 }
 
+/// Верхняя граница SEQUENCE при передаче события в календарь.
+pub const MAX_ORDER: u32 = i32::MAX as u32;
+
 /// Один акт во всех источниках имеет одинаковый order. Порядок задаётся
 /// по юридической последовательности актов, а не по моменту получения.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -47,7 +50,7 @@ pub struct Report {
     pub decision: Decision,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
     Scheduled {
@@ -174,7 +177,6 @@ impl Evidence {
 pub struct Hearing {
     identity: Identity,
     orders: BTreeMap<u32, Evidence>,
-    acts: BTreeMap<String, u32>,
 }
 
 impl Hearing {
@@ -199,7 +201,6 @@ impl Hearing {
         Ok(Self {
             identity,
             orders: BTreeMap::new(),
-            acts: BTreeMap::new(),
         })
     }
 
@@ -239,16 +240,12 @@ impl Hearing {
             source,
             decision,
         } = report;
-        if !valid_text(&act) || order > i32::MAX as u32 {
+        if !valid_text(&act) || order > MAX_ORDER {
             return Err("Проверьте основание и порядок акта");
-        }
-        if self.acts.get(&act).is_some_and(|old| *old != order) {
-            return Err("Один акт получил разные номера порядка");
         }
         let fact = decision.resolve()?;
         let before = self.status();
         let same_order = self.orders.keys().next_back() == Some(&order);
-        self.acts.insert(act.clone(), order);
         self.orders
             .entry(order)
             .or_default()

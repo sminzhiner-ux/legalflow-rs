@@ -1,6 +1,7 @@
 //! Хранение подготовленных сведений о заседании в SQLite.
 
-use legalflow_hearings::{Change, Hearing, Identity, Report};
+use legalflow_hearings::{Change, Identity};
+use legalflow_matching::{Entry, History};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
 
@@ -38,7 +39,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (0x4c464853, 1 | 2) => {}
+            (0x4c464853, 1..=3) => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -65,15 +66,20 @@ impl Store {
             }
             tx.execute_batch(include_str!("positions.sql"))?;
         }
+        if writable && version < 3 {
+            // Старые payload остаются побайтно прежними. Версия защищает
+            // от открытия новых записей программой без сопоставления.
+            tx.pragma_update(None, "user_version", 3)?;
+        }
         tx.commit()?;
         Ok(Self(db))
     }
 
-    pub fn load(&mut self, id: &Identity) -> Result<Hearing> {
+    pub fn load(&mut self, id: &Identity) -> Result<History> {
         let tx = self.0.transaction()?;
-        let (hearing, _) = restore(&tx, id, &id.key())?;
+        let (history, _) = restore(&tx, id, &id.key())?;
         tx.commit()?;
-        Ok(hearing)
+        Ok(history)
     }
 
     /// position - номер записи в подготовленном потоке одного заседания с единицы.
@@ -82,13 +88,13 @@ impl Store {
         &mut self,
         id: &Identity,
         position: u32,
-        report: &Report,
-    ) -> Result<(Hearing, Option<Change>)> {
+        report: &Entry,
+    ) -> Result<(History, Option<Change>)> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = id.key();
-        let (mut hearing, previous) = restore(&tx, id, &key)?;
+        let (mut history, previous) = restore(&tx, id, &key)?;
         let payload = serde_json::to_string(report)?;
         if position == 0 || position > previous.saturating_add(1) {
             return Err("Пропуск в последовательности входных записей".into());
@@ -103,17 +109,17 @@ impl Store {
             if !seen {
                 return Err("Изменились ранее обработанные сведения".into());
             }
-            return Ok((hearing, None));
+            return Ok((history, None));
         }
 
-        let change = hearing.apply(report.clone())?;
+        let change = history.apply(report.clone())?;
         tx.execute(
             "INSERT INTO hearings(key, identity, state, position) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(key) DO UPDATE SET state=excluded.state, position=excluded.position",
             params![
                 key,
                 serde_json::to_string(id)?,
-                serde_json::to_string(&hearing.status())?,
+                serde_json::to_string(&history.hearing().status())?,
                 position
             ],
         )?;
@@ -135,12 +141,12 @@ impl Store {
             tx.execute("INSERT INTO pending(report_id) VALUES (?1)", [report_id])?;
         }
         tx.commit()?;
-        Ok((hearing, change))
+        Ok((history, change))
     }
 }
 
-fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(Hearing, u32)> {
-    let mut hearing = Hearing::new(id.clone())?;
+fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(History, u32)> {
+    let mut history = History::new(id.clone())?;
     let row: Option<(String, String, u32)> = db
         .query_row(
             "SELECT identity, state, position FROM hearings WHERE key=?1",
@@ -149,7 +155,7 @@ fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(Hearing, u32)> 
         )
         .optional()?;
     let Some((identity, state, position)) = row else {
-        return Ok((hearing, 0));
+        return Ok((history, 0));
     };
     if identity != serde_json::to_string(id)? {
         return Err("Не совпали реквизиты заседания".into());
@@ -158,10 +164,10 @@ fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(Hearing, u32)> 
     let mut rows = statement.query([key])?;
     while let Some(row) = rows.next()? {
         let payload: String = row.get(0)?;
-        hearing.apply(serde_json::from_str(&payload)?)?;
+        history.apply(serde_json::from_str(&payload)?)?;
     }
-    if state != serde_json::to_string(&hearing.status())? {
+    if state != serde_json::to_string(&history.hearing().status())? {
         return Err("История расходится с сохранённым состоянием".into());
     }
-    Ok((hearing, position))
+    Ok((history, position))
 }

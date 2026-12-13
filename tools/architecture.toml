@@ -2,14 +2,20 @@
 [legalflow]
 path = "apps/legalflow"
 layer = "app"
-local = ["legalflow-hearings", "legalflow-storage"]
+local = ["legalflow-hearings", "legalflow-matching", "legalflow-storage"]
 external = ["chrono", "serde", "serde_json", "tempfile"]
 
 [legalflow-storage]
 path = "crates/storage"
 layer = "adapter"
-local = ["legalflow-hearings"]
+local = ["legalflow-hearings", "legalflow-matching"]
 external = ["rusqlite", "serde_json", "tempfile"]
+
+[legalflow-matching]
+path = "crates/matching"
+layer = "usecase"
+local = ["legalflow-hearings"]
+external = ["chrono", "serde"]
 
 [legalflow-hearings]
 path = "crates/hearings"

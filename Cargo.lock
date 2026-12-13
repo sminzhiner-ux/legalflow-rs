@@ -90,6 +90,7 @@ version = "0.1.0-dev"
 dependencies = [
  "chrono",
  "legalflow-hearings",
+ "legalflow-matching",
  "legalflow-storage",
  "serde",
  "serde_json",
@@ -106,10 +107,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "legalflow-matching"
+version = "0.1.0-dev"
+dependencies = [
+ "chrono",
+ "legalflow-hearings",
+ "serde",
+]
+
+[[package]]
 name = "legalflow-storage"
 version = "0.1.0-dev"
 dependencies = [
  "legalflow-hearings",
+ "legalflow-matching",
  "rusqlite",
  "serde_json",
  "tempfile",

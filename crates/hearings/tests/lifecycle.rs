@@ -92,17 +92,9 @@ fn lifecycle_move_cancel_late_mail_and_reappointment() {
     }
     assert_eq!(h.status(), Status::Cancelled);
     assert!(h.upcoming(now()).is_none() && h.calendar(now()).is_none());
-    assert!(
-        h.apply(Report {
-            order: 4,
-            ..initial()
-        })
-        .is_err()
-    );
-    assert!(h.calendar(now()).is_none());
+    // Сценарий уже подтвердил новое основание, даже если подпись совпала.
     h.apply(Report {
         order: 4,
-        act: "Новое основание".into(),
         ..initial()
     })
     .unwrap();

@@ -1,4 +1,5 @@
 use legalflow_hearings::{Decision, Identity, Report, Source, Status};
+use legalflow_matching::{Entry, Link};
 use legalflow_storage::Store;
 use rusqlite::Connection;
 use std::path::Path;
@@ -14,8 +15,8 @@ fn identity(proceeding: &str) -> Identity {
     }
 }
 
-fn scheduled(source: Source, order: u32, day: u32) -> Report {
-    Report {
+fn scheduled(source: Source, order: u32, day: u32) -> Entry {
+    Entry::Legacy(Report {
         order,
         act: format!("Определение {order}"),
         source,
@@ -24,16 +25,16 @@ fn scheduled(source: Source, order: u32, day: u32) -> Report {
             zone: "Europe/Moscow".into(),
             room: None,
         },
-    }
+    })
 }
 
-fn cancel() -> Report {
-    Report {
+fn cancel() -> Entry {
+    Entry::Legacy(Report {
         order: 3,
         source: Source::Kad,
         act: "Отмена".into(),
         decision: Decision::Cancelled {},
-    }
+    })
 }
 
 // Число заседаний, подтверждений и заданий, затем позиция учебного потока.
@@ -68,8 +69,8 @@ fn both_source_orders_and_retries_keep_one_event() {
                 .unwrap();
             assert_eq!(change.is_some(), pos == 1);
         }
-        let hearing = Store::read_only(&path).unwrap().load(&id).unwrap();
-        assert_eq!(hearing.current_facts().count(), 2);
+        let history = Store::read_only(&path).unwrap().load(&id).unwrap();
+        assert_eq!(history.hearing().current_facts().count(), 2);
         assert_eq!(saved(&path), (1, 2, 1, 3));
     }
 }
@@ -78,7 +79,9 @@ fn both_source_orders_and_retries_keep_one_event() {
 fn room_confirmation_enriches_the_plan_without_a_second_notification() {
     let kad = scheduled(Source::Kad, 1, 25);
     let mut mail = scheduled(Source::Mail, 1, 25);
-    if let Decision::Scheduled { room, .. } = &mut mail.decision {
+    if let Entry::Legacy(report) = &mut mail
+        && let Decision::Scheduled { room, .. } = &mut report.decision
+    {
         *room = Some("зал 4".into());
     }
     for reports in [[&kad, &mail], [&mail, &kad]] {
@@ -91,8 +94,9 @@ fn room_confirmation_enriches_the_plan_without_a_second_notification() {
         drop(db);
         let h = Store::read_only(&path).unwrap().load(&id).unwrap();
         let now = "2030-12-01T00:00:00Z".parse().unwrap();
-        assert!(h.upcoming(now).unwrap().label().contains("зал 4"));
-        assert!(h.calendar(now).unwrap().contains("зал 4"));
+        let hearing = h.hearing();
+        assert!(hearing.upcoming(now).unwrap().label().contains("зал 4"));
+        assert!(hearing.calendar(now).unwrap().contains("зал 4"));
         assert_eq!(saved(&path), (1, 2, 1, 2));
     }
 }
@@ -114,12 +118,19 @@ fn move_cancel_late_mail_and_independent_proceeding() {
     for id in [&a, &b] {
         record(id, 1, scheduled(Source::Kad, 1, 25));
     }
-    let first = load(&a).calendar(now).unwrap();
-    let other = load(&b).calendar(now).unwrap();
+    let first = load(&a).hearing().calendar(now).unwrap();
+    let other = load(&b).hearing().calendar(now).unwrap();
     record(&a, 2, scheduled(Source::Kad, 2, 28));
     let moved = load(&a);
-    assert!(moved.upcoming(now).unwrap().label().contains("28.12.2030"));
-    let new = moved.calendar(now).unwrap();
+    let hearing = moved.hearing();
+    assert!(
+        hearing
+            .upcoming(now)
+            .unwrap()
+            .label()
+            .contains("28.12.2030")
+    );
+    let new = hearing.calendar(now).unwrap();
     for file in [&first, &new] {
         assert!(file.contains("UID:demo.a.court.session@legalflow.invalid"));
     }
@@ -129,9 +140,10 @@ fn move_cancel_late_mail_and_independent_proceeding() {
     record(&a, 3, cancel());
     assert!(record(&a, 4, scheduled(Source::Mail, 1, 25)).1.is_none());
     let cancelled = load(&a);
-    assert_eq!(cancelled.status(), Status::Cancelled);
-    assert!(cancelled.upcoming(now).is_none() && cancelled.calendar(now).is_none());
-    assert_eq!(load(&b).calendar(now).unwrap(), other);
+    let hearing = cancelled.hearing();
+    assert_eq!(hearing.status(), Status::Cancelled);
+    assert!(hearing.upcoming(now).is_none() && hearing.calendar(now).is_none());
+    assert_eq!(load(&b).hearing().calendar(now).unwrap(), other);
     assert_eq!(saved(&path), (2, 5, 4, 4));
 }
 
@@ -141,7 +153,9 @@ fn conflicting_time_survives_restart_and_blocks_calendar() {
     let path = dir.path().join("demo.db");
     let id = identity("a");
     let mut second = scheduled(Source::Mail, 1, 25);
-    if let Decision::Scheduled { local, .. } = &mut second.decision {
+    if let Entry::Legacy(report) = &mut second
+        && let Decision::Scheduled { local, .. } = &mut report.decision
+    {
         *local = "2030-12-25T11:00:00".parse().unwrap();
     }
     {
@@ -150,6 +164,7 @@ fn conflicting_time_survives_restart_and_blocks_calendar() {
         db.record(&id, 2, &second).unwrap();
     }
     let h = Store::read_only(&path).unwrap().load(&id).unwrap();
+    let h = h.hearing();
     assert_eq!(h.status(), Status::Review);
     assert_eq!(h.current_facts().count(), 2);
     assert!(
@@ -184,8 +199,9 @@ fn interrupted_write_rolls_back_and_committed_retry_is_safe() {
             .is_err()
     );
     assert_eq!(saved(&path), (1, 1, 1, 1));
+    let load = |file| Store::read_only(file).unwrap().load(&id).unwrap();
     assert!(matches!(
-        Store::read_only(&path).unwrap().load(&id).unwrap().status(),
+        load(&path).hearing().status(),
         Status::Scheduled(_)
     ));
     Connection::open(&path)
@@ -199,16 +215,11 @@ fn interrupted_write_rolls_back_and_committed_retry_is_safe() {
             .unwrap();
         assert_eq!(saved(&path), (1, 2, 2, 2));
     }
-    assert_eq!(
-        Store::read_only(&path).unwrap().load(&id).unwrap().status(),
-        Status::Cancelled
-    );
+    assert_eq!(load(&path).hearing().status(), Status::Cancelled);
     let restored = dir.path().join("restored.db");
     std::fs::copy(copy, &restored).unwrap();
-    assert!(matches!(
-        Store::open(&restored).unwrap().load(&id).unwrap().status(),
-        Status::Scheduled(_)
-    ));
+    let history = Store::open(&restored).unwrap().load(&id).unwrap();
+    assert!(matches!(history.hearing().status(), Status::Scheduled(_)));
     assert_eq!(saved(&restored), (1, 1, 1, 1));
 }
 
@@ -271,7 +282,7 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
     assert!(db.record(&id, 2, &cancel()).unwrap().1.is_none());
     assert_eq!(saved(&path), (1, 2, 2, 2));
     let restored = Store::read_only(&copy).unwrap().load(&id).unwrap();
-    assert_eq!(restored.status(), Status::Cancelled);
+    assert_eq!(restored.hearing().status(), Status::Cancelled);
     // Раньше повторы увеличивали позицию, но оставляли один экземпляр сведений.
     Connection::open(&copy)
         .unwrap()
@@ -285,18 +296,149 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 3] {
+    for version in [0, 4] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=3"
+            "PRAGMA user_version=4"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
         assert!(Store::open(&path).is_err());
         assert!(Store::read_only(&path).is_err());
         assert_eq!(before, std::fs::read(&path).unwrap());
+    }
+}
+
+fn acts() -> Vec<Entry> {
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/acts.json")).unwrap();
+    serde_json::from_value(data["reports"].take()).unwrap()
+}
+
+#[test]
+fn matching_survives_retries_and_reversed_sources() {
+    for positions in [[0, 1, 2, 3, 4, 2, 4], [0, 2, 1, 3, 4, 2, 4]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("acts.db");
+        let id = identity("a");
+        let entries = acts();
+        for (index, entry) in positions.into_iter().enumerate() {
+            let pos = index as u32 + 1;
+            let mut db = Store::open(&path).unwrap();
+            let (_, change) = db.record(&id, pos, &entries[entry]).unwrap();
+            assert_eq!(change.is_some(), pos <= 2);
+            assert!(db.record(&id, pos, &entries[entry]).unwrap().1.is_none());
+        }
+        let history = Store::read_only(&path).unwrap().load(&id).unwrap();
+        assert_eq!(saved(&path), (1, 5, 2, 7));
+        let matched: Vec<_> = history
+            .records()
+            .filter(|(_, link)| matches!(link, Link::Confirmed { .. }))
+            .collect();
+        assert_eq!(matched.len(), 4);
+        for key in ["a1", "a2"] {
+            let records = matched
+                .iter()
+                .filter(|(r, _)| r.act_id.as_deref() == Some(key));
+            assert_eq!(records.count(), 2);
+        }
+        let (record, _) = history
+            .records()
+            .find(|(_, link)| matches!(link, Link::Unconfirmed(_)))
+            .unwrap();
+        assert_eq!(record.record_id, "m3");
+        let h = history.hearing();
+        assert_eq!(h.current_facts().count(), 2);
+        let file = h.calendar("2030-01-20T00:00:00Z".parse().unwrap()).unwrap();
+        assert!(file.contains("DTSTART:20300128T070000Z"));
+        assert!(file.contains("SEQUENCE:2"));
+    }
+}
+
+#[test]
+fn uncertain_keys_never_supply_a_new_order_or_merge_acts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("acts.db");
+    let id = identity("a");
+    let entries = acts();
+    let mut db = Store::open(&path).unwrap();
+    db.record(&id, 1, &entries[0]).unwrap();
+    let Entry::Sourced(second) = &entries[1] else {
+        unreachable!()
+    };
+    for (pos, key, order) in [
+        (2, Some("a1"), Some(2)),
+        (3, Some("a2"), Some(1)),
+        (4, Some("a2"), None),
+        (5, None, Some(1)),
+        (6, Some("a2"), Some(2)),
+    ] {
+        let mut record = second.clone();
+        record.record_id = if pos == 6 {
+            "k1".into()
+        } else {
+            format!("r{pos}")
+        };
+        record.act_id = key.map(str::to_owned);
+        record.order = order;
+        let (_, change) = db.record(&id, pos, &Entry::Sourced(record)).unwrap();
+        assert!(change.is_none());
+    }
+    drop(db);
+    let history = Store::read_only(&path).unwrap().load(&id).unwrap();
+    let unconfirmed = history
+        .records()
+        .filter(|(_, link)| matches!(link, Link::Unconfirmed(_)));
+    assert_eq!(unconfirmed.count(), 5);
+    assert_eq!(history.hearing().current_facts().count(), 1);
+    assert_eq!(saved(&path), (1, 6, 1, 6));
+}
+
+#[test]
+fn version_two_preserves_payload_positions_and_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("version2.db");
+    let copy = dir.path().join("copy.db");
+    let id = identity("a");
+    let first = scheduled(Source::Kad, 1, 25);
+    let mut db = Store::open(&path).unwrap();
+    db.record(&id, 1, &first).unwrap();
+    db.record(&id, 2, &first).unwrap();
+    drop(db);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA user_version=2").unwrap();
+    let payload: String = conn
+        .query_row("SELECT payload FROM reports", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        payload,
+        r#"{"order":1,"act":"Определение 1","source":"kad","decision":{"kind":"scheduled","local":"2030-12-25T10:00:00","zone":"Europe/Moscow","room":null}}"#
+    );
+    drop(conn);
+    std::fs::copy(&path, &copy).unwrap();
+    let mut db = Store::open(&path).unwrap();
+    assert!(db.record(&id, 2, &first).unwrap().1.is_none());
+    let mut wrong = scheduled(Source::Mail, 2, 28);
+    if let Entry::Legacy(report) = &mut wrong {
+        report.act = "Определение 1".into();
+    }
+    assert!(db.record(&id, 3, &wrong).is_err());
+    db.record(&id, 3, &acts()[1]).unwrap();
+    drop(db);
+    let restored = Store::read_only(&copy).unwrap().load(&id).unwrap();
+    let updated = Store::read_only(&path).unwrap().load(&id).unwrap();
+    assert_eq!(restored.records().count(), 0);
+    assert_eq!(updated.records().count(), 1);
+    assert_eq!(saved(&copy), (1, 1, 1, 2));
+    assert_eq!(saved(&path), (1, 2, 2, 3));
+    for (file, expected) in [(&copy, 2), (&path, 3)] {
+        let version: i64 = Connection::open(file)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, expected);
     }
 }
