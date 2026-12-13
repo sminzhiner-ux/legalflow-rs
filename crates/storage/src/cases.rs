@@ -119,7 +119,6 @@ impl CaseSession<'_> {
     }
 }
 
-#[derive(serde::Serialize)]
 pub struct Pause {
     pub started: String,
     pub text: String,

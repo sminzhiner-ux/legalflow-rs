@@ -248,7 +248,8 @@ impl Request {
                 Err(_) if self.action == Action::Schedule => continue,
                 Err(e) => return Err(e.into()),
             };
-            if (by_link && card.profile.link() == query) || (!by_link && card.profile.number == query)
+            if (by_link && card.profile.link() == query)
+                || (!by_link && card.profile.number == query)
             {
                 matches.push(card);
             }

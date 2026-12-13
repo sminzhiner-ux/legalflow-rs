@@ -106,9 +106,14 @@ impl Request {
                 cases.push(view);
             }
         }
+        let alerts: Vec<_> = tx
+            .pauses()?
+            .into_iter()
+            .map(|p| json!({"started": p.started, "text": p.text, "resumed": p.resumed}))
+            .collect();
         Ok(json!({
             "round": round, "calls": calls, "received": received, "cases": cases,
-            "paused_since": paused, "alerts": tx.pauses()?,
+            "paused_since": paused, "alerts": alerts,
         }))
     }
 }
