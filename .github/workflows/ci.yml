@@ -48,9 +48,12 @@ jobs:
         env:
           CHROME_DEVEL_SANDBOX: /opt/google/chrome/chrome-sandbox
         run: |
-          export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
+          # Chromium учитывает CHROME_DEVEL_SANDBOX только для копии текущего пользователя.
+          browser="$(readlink -f "$(command -v chromium || command -v chromium-browser)")"
+          cp -R "$(dirname "$browser")" "$RUNNER_TEMP/kad-chromium"
+          export LEGALFLOW_CHROMIUM="$RUNNER_TEMP/kad-chromium/$(basename "$browser")"
+          test -x "$CHROME_DEVEL_SANDBOX"
           "$LEGALFLOW_CHROMIUM" --version
-          readlink -f "$LEGALFLOW_CHROMIUM"
           scratch="$(mktemp -d)"
           (cd "$scratch" && env -i PATH="$PATH" HOME="$scratch" TMPDIR="$scratch" CHROME_DEVEL_SANDBOX="$CHROME_DEVEL_SANDBOX" \
             "$LEGALFLOW_CHROMIUM" --headless --dump-dom --disable-background-networking \
