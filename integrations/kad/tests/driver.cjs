@@ -35,6 +35,7 @@ function page(mode) {
 
 function history(mode, key, n) {
     if (n === 2 && mode === "challenge") return '<form id="captcha">Подтвердите, что вы не робот</form>';
+    if (n === 2 && mode === "busy") return '<form id="captcha"><img src="/ok" onerror="fetch(\'/wait\')">Подтвердите, что вы не робот</form>';
     const instance = n === 2 && mode === "wrong" ? prior : key;
     const row = (key, date, kind, title, detail = "") => `
         <div class="b-chrono-item js-chrono-item" data-id="${key}" data-instance_id="${instance}" data-date="${date}">
@@ -48,7 +49,14 @@ function history(mode, key, n) {
         "О назначении судебного заседания", "Дата и время судебного заседания 28.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
     const move = row("00000000-0000-4000-8000-000000000041", "14.01.2030", "Определение",
         "Об отложении судебного заседания", "Дата и время судебного заседания 30.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
-    if (mode === "overlap") return move.replace("Об отложении", "О назначении") + initial + pager;
+    const independent = move.replace("Об отложении", "О назначении");
+    if (mode === "overlap") return independent + initial + pager;
+    if (mode === "later") return independent + pager;
+    if (mode === "mixed") return independent + initial.replace(" МСК", "") + pager;
+    if (mode === "negative") return initial.replace("О назначении судебного заседания", "Судебное заседание не состоится") + pager;
+    if (mode === "past" || mode === "separate") {
+        return (mode === "separate" ? independent : "") + initial.replace("28.01", "11.01") + pager;
+    }
     if (mode === "nozone") return initial.replace(" МСК", "").replace("</div>",
         '<p hidden class="js-case-publish_info">Дата публикации: 11.01.2030 г. 12:30:00 МСК</p></div>') + pager;
     return (mode === "moved" ? move : "") + initial + pager;
@@ -71,6 +79,8 @@ module.exports = mode => ({
                         const url = new URL(route.request().url());
                         if (url.origin !== "https://kad.arbitr.ru" || options.maxRedirects !== 0) throw Error();
                         const [, path, key, n] = url.pathname.split("/");
+                        if (path === "wait") return new Promise(() => {});
+                        if (path === "ok") return {status: () => 200, dispose: async () => {}, payload: {body: "x"}};
                         if (path === "history") {
                             const status = n === "2" && mode === "limit" ? 429 : 200;
                             return {status: () => status, dispose: async () => {},

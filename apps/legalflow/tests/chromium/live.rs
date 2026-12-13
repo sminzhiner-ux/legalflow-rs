@@ -141,3 +141,101 @@ fn rate_limit_during_loading_pauses_following_requests() {
     assert_eq!(only(&answer)["files"], json!([]));
     assert_eq!(read(tmp.path(), &selected(), "first")["calls"], json!([]));
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn confirmed_profile_survives_a_failed_first_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = read(tmp.path(), &selected(), "wrong");
+    assert_eq!(first["mode"], "monitor", "{first}");
+    assert_eq!(first["kad_count"], 0);
+    let retry = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "first");
+    assert!(file(&retry).contains("20300128T080000Z"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn two_selections_send_the_transfer_only_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut other = selected();
+    other["query"] = json!(other["query"].as_str().unwrap().replace("16.", "17."));
+    assert_eq!(read(tmp.path(), &other, "first")["kad_count"], 3);
+    assert_eq!(read(tmp.path(), &selected(), "first")["kad_count"], 3);
+    let noon = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "moved");
+    assert_eq!(noon["cases"][1]["kad_count"], 4);
+    assert!(file(&noon).contains("20300130T080000Z"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn late_earlier_order_does_not_break_the_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = read(tmp.path(), &selected(), "later");
+    assert!(file(&first).contains("20300130T080000Z"));
+    let noon = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "overlap");
+    assert_eq!(noon["cases"][0]["kad_count"], 4, "{noon}");
+    let msg = only(&noon);
+    assert_eq!(msg["files"], json!([]));
+    let text = msg["text"].as_str().unwrap();
+    assert!(text.contains("28.01.2030") && text.contains("30.01.2030"));
+    let next = read(tmp.path(), &schedule("2030-01-15T15:00:00Z"), "overlap");
+    assert_eq!(next["received"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn unknown_first_zone_and_denied_hearing_do_not_confirm_a_date() {
+    for mode in ["mixed", "negative"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = read(tmp.path(), &selected(), mode);
+        let msg = only(&first);
+        assert_eq!(msg["files"], json!([]), "{mode}");
+        assert!(msg["text"].as_str().unwrap().contains("28.01.2030"));
+    }
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn next_appointment_after_past_hearing_gets_its_own_calendar_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut early = selected();
+    early["as_of"] = json!("2030-01-10T12:00:00Z");
+    let past = read(tmp.path(), &early, "past");
+    let new = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "separate");
+    let uid = |v: &Value| {
+        file(v)
+            .lines()
+            .find(|s| s.starts_with("UID:"))
+            .unwrap()
+            .to_string()
+    };
+    assert_ne!(uid(&past), uid(&new));
+    assert!(!only(&new)["text"].as_str().unwrap().contains("перенесено"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn live_database_and_restored_session_reject_unrelated_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let paused = read(dir, &selected(), "busy");
+    assert!(paused["paused_since"].is_string(), "{paused}");
+    let mut resume = schedule("2030-01-15T09:00:00Z");
+    resume["restore"] = paused["paused_since"].clone();
+    let restored = read(dir, &resume, "first");
+    assert!(restored["paused_since"].is_null());
+    let old = read(dir, &selected(), "limit");
+    assert_eq!(old["calls"], json!([]), "{old}");
+    let mut fake = selected();
+    fake["cards"] = json!([]);
+    let path = dir.join("fake.json");
+    fs::write(&path, fake.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+        .arg("case")
+        .arg(path)
+        .arg("--db")
+        .arg(dir.join("db"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+}
