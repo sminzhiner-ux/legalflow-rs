@@ -1,6 +1,9 @@
 //! Единое состояние заседания для плана, уведомлений и календаря.
 //! Сопоставление актов разных источников выполняется до передачи сюда.
 mod calendar;
+mod review;
+
+pub use review::{Action, Edit, Revision};
 
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
@@ -138,7 +141,7 @@ pub enum Status {
     Review,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Change {
     pub before: Status,
     pub after: Status,
@@ -148,13 +151,25 @@ pub struct Change {
 struct Evidence {
     // Сохраняем происхождение даже при одинаковых решениях.
     facts: BTreeMap<Fact, BTreeSet<(String, Source)>>,
+    choices: Vec<review::Choice>,
 }
 
 impl Evidence {
     fn status(&self) -> Status {
+        self.combined(self.choices.last())
+    }
+
+    fn combined(&self, choice: Option<&review::Choice>) -> Status {
         let mut result = Status::Empty;
         for fact in self.facts.keys() {
-            match (&mut result, fact) {
+            let mut fact = fact.clone();
+            if let (Some(choice), Fact::Scheduled(slot)) = (choice, &mut fact) {
+                if !choice.accepts(slot) {
+                    return Status::Review;
+                }
+                slot.start = choice.start;
+            }
+            match (&mut result, &fact) {
                 (Status::Empty, Fact::Cancelled) => result = Status::Cancelled,
                 (Status::Empty, Fact::Scheduled(slot)) => result = Status::Scheduled(slot.clone()),
                 (Status::Scheduled(a), Fact::Scheduled(b))
@@ -177,6 +192,8 @@ impl Evidence {
 pub struct Hearing {
     identity: Identity,
     orders: BTreeMap<u32, Evidence>,
+    revisions: Vec<Revision>,
+    sequence: u32,
 }
 
 impl Hearing {
@@ -201,6 +218,8 @@ impl Hearing {
         Ok(Self {
             identity,
             orders: BTreeMap::new(),
+            revisions: Vec::new(),
+            sequence: 0,
         })
     }
 
@@ -245,7 +264,12 @@ impl Hearing {
         }
         let fact = decision.resolve()?;
         let before = self.status();
-        let same_order = self.orders.keys().next_back() == Some(&order);
+        let current = self.orders.keys().next_back().copied();
+        if current.is_none() {
+            self.sequence = order;
+        } else if current < Some(order) {
+            self.sequence = order.max(self.sequence.saturating_add(1));
+        }
         self.orders
             .entry(order)
             .or_default()
@@ -256,7 +280,7 @@ impl Hearing {
         let after = self.status();
         // Для одного акта совместимые сведения могут лишь дополнить зал.
         // Расхождение по времени или залу уже переведёт заседание на сверку.
-        if same_order
+        if current == Some(order)
             && matches!(&before, Status::Scheduled(_))
             && matches!(&after, Status::Scheduled(_))
         {

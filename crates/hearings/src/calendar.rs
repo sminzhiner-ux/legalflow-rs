@@ -27,7 +27,10 @@ impl Hearing {
     /// самостоятельным основанием для выгрузки.
     pub fn calendar(&self, now: DateTime<Utc>) -> Option<String> {
         let slot = self.upcoming(now)?;
-        let (sequence, _) = self.orders.last_key_value()?;
+        let sequence = self.sequence;
+        if sequence > crate::MAX_ORDER {
+            return None;
+        }
         let id = self.identity();
         let mut out = String::new();
         let mut add = |s: &str| line(&mut out, s);
@@ -48,6 +51,9 @@ impl Hearing {
         }
         add(&format!("LOCATION:{}", text(&location)));
         let mut description = format!("Начало: {}\nДля календаря отведено 30 минут.", slot.label());
+        if !self.orders.last_key_value()?.1.choices.is_empty() {
+            description.push_str("\nВремя подтверждено юристом.");
+        }
         for (_, act, source) in self.current_facts() {
             let label = match source {
                 Source::Kad => "По данным КАД",

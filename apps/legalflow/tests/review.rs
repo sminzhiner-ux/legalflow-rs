@@ -22,6 +22,69 @@ fn success(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+fn edit(data: &mut Value, hour: u8, action: Value) {
+    data["reports"].as_array_mut().unwrap().push(json!({
+        "act_id":"a2", "author":"Юрист Б",
+        "edited_at":format!("2030-01-11T{hour}:00:00Z"), "action":action
+    }));
+}
+
+#[test]
+fn manual_date_undo_and_automatic_mode_retain_the_audit_trail() {
+    let dir = tempfile::tempdir().unwrap();
+    let replay = |d: &Value| success(run(dir.path(), d, "replay", true));
+    let calendar = |d: &Value| run(dir.path(), d, "calendar", true);
+    let mut data = example();
+    edit(
+        &mut data,
+        13,
+        json!({"kind":"manual", "local":"2030-01-29T12:30:00"}),
+    );
+    replay(&data);
+    let plan = replay(&data);
+    assert!(plan.lines().last().unwrap().contains("29.01.2030 12:30"));
+    assert!(plan.lines().any(|line| {
+        line.contains("Юрист Б")
+            && line.contains("2030-01-11 13:00:00 UTC")
+            && line.contains("28.01.2030 11:00")
+            && line.contains("29.01.2030 12:30")
+    }));
+    assert!(success(calendar(&data)).contains("DTSTART:20300129T093000Z"));
+    edit(&mut data, 14, json!({"kind":"undo"}));
+    assert!(replay(&data).lines().last().unwrap().contains("11:00"));
+    assert!(success(calendar(&data)).contains("SEQUENCE:5\r\n"));
+    edit(&mut data, 15, json!({"kind":"automatic"}));
+    assert!(replay(&data).lines().last().unwrap().contains("сверка"));
+    assert!(!calendar(&data).status.success());
+    edit(&mut data, 16, json!({"kind":"select", "source":"kad"}));
+    assert!(replay(&data).lines().last().unwrap().contains("10:00"));
+    assert!(success(calendar(&data)).contains("DTSTART:20300128T070000Z"));
+}
+
+#[test]
+fn an_edit_cannot_hide_another_conflict_or_override_a_later_act() {
+    let dir = tempfile::tempdir().unwrap();
+    let rejected = |d: &Value| assert!(!run(dir.path(), d, "replay", false).status.success());
+    let mut data = example();
+    data["reports"][3]["act_id"] = "a1".into();
+    rejected(&data);
+    let mut data = example();
+    data["reports"][3]["action"]["source"] = "pdf".into();
+    rejected(&data);
+    for zone in ["unknown", "Asia/Yekaterinburg"] {
+        let mut data = example();
+        data["reports"][2]["decision"]["zone"] = zone.into();
+        rejected(&data);
+    }
+    let mut data = example();
+    let mut third = data["reports"][2].clone();
+    third["decision"]["local"] = "2030-01-28T12:00:00".into();
+    data["reports"].as_array_mut().unwrap().push(third);
+    let plan = success(run(dir.path(), &data, "replay", false));
+    assert!(plan.contains("12:00") && plan.contains("Юрист А"));
+    assert!(!run(dir.path(), &data, "calendar", false).status.success());
+}
+
 #[test]
 fn verified_mail_time_in_plan_and_calendar_survives_replay() {
     for save in [false, true] {

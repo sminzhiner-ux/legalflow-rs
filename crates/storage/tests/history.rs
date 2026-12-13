@@ -296,13 +296,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 4] {
+    for version in [0, 5] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=4"
+            "PRAGMA user_version=5"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -316,6 +316,55 @@ fn acts() -> Vec<Entry> {
     let mut data: serde_json::Value =
         serde_json::from_str(include_str!("../../../examples/acts.json")).unwrap();
     serde_json::from_value(data["reports"].take()).unwrap()
+}
+
+#[test]
+fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("review.db");
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/review.json")).unwrap();
+    let reports = data["reports"].as_array_mut().unwrap();
+    let edit = reports.pop().unwrap();
+    let entries: Vec<Entry> = serde_json::from_value(data["reports"].take()).unwrap();
+    let a = identity("a");
+    let b = identity("b");
+    let mut db = Store::open(&path).unwrap();
+    for id in [&a, &b] {
+        for (i, entry) in entries.iter().enumerate() {
+            db.record(id, i as u32 + 1, entry).unwrap();
+        }
+    }
+    drop(db);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version=3;
+         CREATE TRIGGER interrupt BEFORE INSERT ON pending BEGIN
+         SELECT RAISE(ABORT,'stop'); END;",
+    )
+    .unwrap();
+    let load = |id| Store::read_only(&path).unwrap().load(id).unwrap();
+    assert_eq!(load(&a).hearing().status(), Status::Review);
+    let mut db = Store::open(&path).unwrap();
+    let choice: Entry = serde_json::from_value(edit).unwrap();
+    assert!(db.record(&a, 4, &choice).is_err());
+    assert_eq!(saved(&path), (2, 6, 6, 3));
+    assert_eq!(load(&a).hearing().status(), Status::Review);
+    conn.execute_batch("DROP TRIGGER interrupt").unwrap();
+    assert!(db.record(&a, 4, &choice).unwrap().1.is_some());
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    for (pos, entry) in [(4, &choice), (5, &entries[2]), (6, &choice)] {
+        assert!(db.record(&a, pos, entry).unwrap().1.is_none());
+    }
+    assert_eq!(saved(&path), (2, 7, 7, 6));
+    assert_eq!(load(&b).hearing().status(), Status::Review);
+    let now = "2030-01-20T00:00:00Z".parse().unwrap();
+    let file = load(&a).hearing().calendar(now).unwrap();
+    assert!(file.contains("SEQUENCE:3") && file.contains("DTSTART:20300128T080000Z"));
+    db.record(&a, 7, &scheduled(Source::Kad, 3, 29)).unwrap();
+    let moved = load(&a).hearing().calendar(now).unwrap();
+    assert!(moved.contains("SEQUENCE:4") && moved.contains("DTSTART:20301229"));
 }
 
 #[test]
@@ -434,7 +483,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 3)] {
+    for (file, expected) in [(&copy, 2), (&path, 4)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
