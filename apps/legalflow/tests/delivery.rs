@@ -41,10 +41,7 @@ fn only(report: &Value) -> &Value {
 }
 
 fn initial(dir: &Path) -> Value {
-    let mut first = example("outage");
-    first["checks"][2]["at"] = json!("2030-01-10T09:00:00Z");
-    first["checks"][2]["reports"].as_array_mut().unwrap().pop();
-    run(dir, "replay", &first);
+    run(dir, "replay", &example("initial"));
     let input = example("telegram");
     let report = deliver(dir, &input, "accepted");
     let file = only(&report)["ics"].as_str().unwrap();
@@ -194,4 +191,28 @@ fn disputed_date_stops_the_file_and_manual_choice_restores_it() {
     let file = only(&report)["ics"].as_str().unwrap();
     assert!(file.contains("DTSTART:20300128T080000Z"));
     assert!(file.contains("SEQUENCE:3"));
+}
+
+#[test]
+fn automatic_resolution_explains_both_times_and_expired_dates_have_no_invitation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let data = example("automatic");
+    let mut input = example("telegram");
+    input["hearing"] = data["hearing"].clone();
+    run(dir, "replay", &data);
+    let report = deliver(dir, &input, "accepted");
+    let message = only(&report);
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("28.01.2030 10:00"));
+    assert!(text.contains("28.01.2030 11:00"));
+    assert!(text.contains("по тексту определения"));
+    assert!(message["ics"].as_str().unwrap().contains("20300128T080000Z"));
+
+    let mut expired = example("telegram");
+    expired["as_of"] = json!("2030-01-28T08:00:00Z");
+    run(dir, "replay", &example("outage"));
+    let report = deliver(dir, &expired, "accepted");
+    assert_eq!(report["received"], json!([]));
+    assert_eq!(report["waiting"], 0);
 }

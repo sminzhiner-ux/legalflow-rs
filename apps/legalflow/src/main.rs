@@ -1,4 +1,6 @@
+mod notifications;
 mod replay;
+mod telegram;
 
 use std::env;
 use std::io::{self, Write};
@@ -10,13 +12,17 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
-        (Some(command @ ("replay" | "calendar")), [path, options @ ..]) => {
+        (Some(command @ ("replay" | "calendar" | "deliver")), [path, options @ ..]) => {
             let db = match options {
-                [] => None,
+                [] if command != "deliver" => None,
                 [flag, file] if flag == "--db" => Some(std::path::Path::new(file)),
                 _ => return usage_error(),
             };
-            let result = match replay::run(path, command == "calendar", db) {
+            let output = match (command, db) {
+                ("deliver", Some(file)) => telegram::run(path, file),
+                _ => replay::run(path, command == "calendar", db),
+            };
+            let result = match output {
                 Ok(output) => output,
                 Err(message) => {
                     eprintln!("{message}");
@@ -38,7 +44,7 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!(
-                "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  --version                   Показать версию и платформу"
+                "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  deliver ФАЙЛ --db БАЗА      Передать итог в имитацию Telegram\n  --version                   Показать версию и платформу"
             );
         }
         _ => return usage_error(),

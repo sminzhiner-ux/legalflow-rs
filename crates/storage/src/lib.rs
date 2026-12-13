@@ -1,4 +1,7 @@
 //! Хранение подготовленных сведений о заседании в SQLite.
+mod delivery;
+
+pub use delivery::{Attempt, Delivery, Outcome};
 
 use legalflow_hearings::{Change, Identity, Source};
 use legalflow_matching::{Check, Entry, History, Progress};
@@ -44,7 +47,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (0x4c464853, 1..=5) => {}
+            (0x4c464853, 1..=6) => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -73,6 +76,9 @@ impl Store {
         }
         if writable && version < 5 {
             tx.execute_batch(include_str!("checks.sql"))?;
+        }
+        if writable && version < 6 {
+            tx.execute_batch(include_str!("delivery.sql"))?;
         }
         tx.commit()?;
         Ok(Self(db))
@@ -256,6 +262,15 @@ fn save(
 }
 
 fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(History, u32)> {
+    restore_with(db, id, key, |_, _| {})
+}
+
+fn restore_with(
+    db: &Connection,
+    id: &Identity,
+    key: &str,
+    mut observe: impl FnMut(i64, Change),
+) -> Result<(History, u32)> {
     let mut history = History::new(id.clone())?;
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version >= 5 {
@@ -281,11 +296,13 @@ fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(History, u32)> 
     if identity != serde_json::to_string(id)? {
         return Err("Не совпали реквизиты заседания".into());
     }
-    let mut statement = db.prepare("SELECT payload FROM reports WHERE hearing=?1 ORDER BY id")?;
+    let mut statement = db.prepare("SELECT id, payload FROM reports WHERE hearing=?1 ORDER BY id")?;
     let mut rows = statement.query([key])?;
     while let Some(row) = rows.next()? {
-        let payload: String = row.get(0)?;
-        history.apply(serde_json::from_str(&payload)?)?;
+        let payload: String = row.get(1)?;
+        if let Some(change) = history.apply(serde_json::from_str(&payload)?)? {
+            observe(row.get(0)?, change);
+        }
     }
     if state != serde_json::to_string(&history.hearing().status())? {
         return Err("История расходится с сохранённым состоянием".into());

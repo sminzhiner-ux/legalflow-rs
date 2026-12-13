@@ -1,6 +1,7 @@
 //! Локальная проверка одной истории без сети и рабочей базы.
 use chrono::{DateTime, Utc};
-use legalflow_hearings::{Action, Change, Decision, Fact, Hearing, Identity, Slot, Source, Status};
+use crate::notifications::{describe, review_details, source_name};
+use legalflow_hearings::{Action, Decision, Hearing, Identity, Slot, Source, Status};
 use legalflow_matching::{Check, Entry, History, Link};
 use legalflow_storage::{RecordedChange, Store};
 use serde::Deserialize;
@@ -20,57 +21,12 @@ struct Scenario {
     checks: Vec<Check>,
 }
 
-fn source_name(source: Source) -> &'static str {
-    match source {
-        Source::Kad => "КАД",
-        Source::Mail => "Почта",
-        Source::Pdf => "PDF",
-        Source::ActText => "Время по тексту определения",
-    }
-}
-
-fn describe(change: Change) -> String {
-    match (change.before, change.after) {
-        (Status::Scheduled(old), Status::Scheduled(new)) => {
-            let title = if old.start == new.start {
-                "Изменились сведения о заседании"
-            } else {
-                "Заседание перенесено"
-            };
-            format!(
-                "{title}. Было {}. Стало {}. Проверьте календарь.",
-                old.label(),
-                new.label()
-            )
-        }
-        (_, Status::Scheduled(slot)) => format!("Назначено заседание. {}", slot.label()),
-        (Status::Scheduled(old), Status::Cancelled) => {
-            format!("Отменено заседание {}. Проверьте календарь.", old.label())
-        }
-        (_, Status::Cancelled) => "Заседание отменено. Проверьте календарь.".into(),
-        (_, Status::Review) => "Требуется сверка. Проверьте календарь.".into(),
-        (_, Status::Empty) => unreachable!("у обработанного заседания есть основание"),
-    }
-}
-
 fn show_change(output: &mut String, source: Source, event: RecordedChange) {
     if !event.resolved_by_act {
         let name = source_name(source);
-        writeln!(output, "{name} · {}", describe(event.change)).unwrap();
-    }
-}
-
-fn review_details(history: &mut String, hearing: &Hearing) {
-    if let Some(slot) = hearing.selected() {
-        writeln!(history, "   Выбор юриста до сверки · {}", slot.label()).unwrap();
-    }
-    for (fact, act, source) in hearing.current_facts() {
-        let detail = match fact {
-            Fact::Scheduled(slot) => slot.label(),
-            Fact::Cancelled => "отмена".to_string(),
-            Fact::Unclear => "данных недостаточно".to_string(),
-        };
-        writeln!(history, "   {} · {act} · {detail}", source_name(source)).unwrap();
+        let change = event.change;
+        let text = describe(&change.before, &change.after);
+        writeln!(output, "{name} · {text}").unwrap();
     }
 }
 
