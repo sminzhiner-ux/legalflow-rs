@@ -96,12 +96,15 @@ fn search_then_read_the_selected_proceeding_and_detect_a_move() {
     assert_eq!(preview["kad_history"][0]["event"]["title"], "Пояснения № 1");
     let noon = schedule("2030-01-15T09:00:00Z");
     assert_eq!(run(dir, &noon)["calls"], json!([]));
+    verify_move(dir, &noon);
+}
 
+fn verify_move(dir: &Path, noon: &Value) {
     let initial = control(dir, FIRST);
     assert_eq!(initial["kad_count"], 40, "{initial}");
     assert!(file(&initial).contains("DTSTART:20300128T080000Z"));
     fs::write(dir.join(CARD), moved()).unwrap();
-    let result = run(dir, &noon);
+    let result = run(dir, noon);
     assert_eq!(result["calls"], json!([FIRST]));
     let text = only(&result)["text"].as_str().unwrap();
     for detail in [
@@ -120,7 +123,7 @@ fn search_then_read_the_selected_proceeding_and_detect_a_move() {
     let uid = "UID:romashka11.first.demo.session@legalflow.invalid";
     assert!(calendar.contains(uid) && file(&initial).contains(uid));
     assert!(calendar.contains("SEQUENCE:2"));
-    assert_eq!(run(dir, &noon)["calls"], json!([]));
+    assert_eq!(run(dir, noon)["calls"], json!([]));
     let again = run(dir, &schedule("2030-01-15T15:00:00Z"));
     assert_eq!(again["received"], json!([]));
     let saved = &again["cases"][0];
@@ -176,6 +179,7 @@ fn broken_history_is_a_gap_for_one_case_then_mail_and_cancellation_do_not_repeat
         ("01", "<main>Ошибка</main>".to_string()),
         ("02", moved().replace("first.demo", "other.demo")),
         ("03", moved().replace("id=\"a41\"", "id=\"a40\"")),
+        ("04", INITIAL.replace("</ol>", "</ol><ol><li>Акт</li></ol>")),
     ] {
         fs::write(dir.join(CARD), html).unwrap();
         let broken = run(dir, &schedule(&format!("2030-01-15T09:{minute}:00Z")));
@@ -186,7 +190,7 @@ fn broken_history_is_a_gap_for_one_case_then_mail_and_cancellation_do_not_repeat
         assert!(broken["cases"][0]["warning"].is_string());
     }
     fs::write(dir.join(CARD), moved()).unwrap();
-    let recovered = run(dir, &schedule("2030-01-15T09:04:00Z"));
+    let recovered = run(dir, &schedule("2030-01-15T09:05:00Z"));
     assert!(file(&recovered).contains("DTSTART:20300130T080000Z"));
     assert_eq!(run(dir, &letter())["received"], json!([]));
     let cancel = r#"<li id="a42" class="hearing">
@@ -316,4 +320,31 @@ fn saved_client_can_start_control_even_if_the_page_is_unreadable() {
     fs::write(dir.join(CARD), INITIAL).unwrap();
     let retry = run(dir, &schedule("2030-01-15T09:00:00Z"));
     assert!(only(&retry)["text"].as_str().unwrap().contains("сводка"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn mail_only_preview_shows_the_page_and_monitor_keeps_its_saved_deadline() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let mut old: Value = serde_json::from_str(include_str!("../../../examples/case.json")).unwrap();
+    old["mode"] = json!("mail_only");
+    let first = run(dir, &old);
+    let mut open = request();
+    open["query"] = json!(FIRST);
+    assert_eq!(run(dir, &open)["kad_history"].as_array().unwrap().len(), 40);
+    fs::write(dir.join(CARD), moved()).unwrap();
+    open["as_of"] = json!("2030-01-15T09:00:00Z");
+    let view = run(dir, &open);
+    assert_eq!(view["kad_history"][40]["event"]["id"], "a41");
+    assert!(view["kad_success"].is_null());
+    assert_eq!(view["mode"], "mail_only");
+    let evening = schedule("2030-01-15T15:00:00Z");
+    assert_eq!(run(dir, &evening)["calls"], json!([]));
+    open["action"] = json!("monitor");
+    let summary = run(dir, &open);
+    let text = only(&summary)["text"].as_str().unwrap();
+    assert!(text.contains("Представить расчёт") && text.contains("22.01.2030"));
+    let saved = run(dir, &evening);
+    assert_eq!(saved["cases"][0]["deadlines"], first["deadlines"]);
 }

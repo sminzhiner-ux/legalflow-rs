@@ -49,6 +49,11 @@ jobs:
         run: |
           export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
           "$LEGALFLOW_CHROMIUM" --version
+          readlink -f "$LEGALFLOW_CHROMIUM"
+          scratch="$(mktemp -d)"
+          (cd "$scratch" && env -i PATH="$PATH" HOME="$scratch" TMPDIR="$scratch" \
+            "$LEGALFLOW_CHROMIUM" --headless --dump-dom --disable-background-networking \
+            --user-data-dir=profile about:blank)
           cargo +stable test --locked -p legalflow --test chromium -- --ignored --test-threads=1
       - run: cargo +stable test --locked -p legalflow-storage --test history measure_restore -- --ignored --nocapture
       - run: cargo +stable build --release --locked -p legalflow
