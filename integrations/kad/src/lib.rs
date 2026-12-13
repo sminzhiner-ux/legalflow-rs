@@ -43,7 +43,10 @@ fn identify(card: &mut Value) -> Result<String, Failure> {
         .ok_or(UNKNOWN)?;
     let link = link.as_str().ok_or(UNKNOWN)?.to_owned();
     let ids = key(&link).ok_or(UNKNOWN)?.split('.');
-    for (name, value) in ["case_id", "proceeding_id", "court_id"].into_iter().zip(ids) {
+    for (name, value) in ["case_id", "proceeding_id", "court_id"]
+        .into_iter()
+        .zip(ids)
+    {
         card[name] = Value::from(value);
     }
     Ok(link)

@@ -323,11 +323,7 @@ impl Case {
     }
 }
 
-pub fn run(
-    path: &OsStr,
-    db: &Path,
-    pages: Option<PathBuf>,
-) -> std::result::Result<String, String> {
+pub fn run(path: &OsStr, db: &Path, pages: Option<PathBuf>) -> std::result::Result<String, String> {
     let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример дела.")?;
     let mut req: Request = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|_| "Проверьте формат примера дела.")?;

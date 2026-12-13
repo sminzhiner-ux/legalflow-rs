@@ -32,7 +32,7 @@ fn run(dir: &Path, input: &Value) -> Value {
     fs::write(&path, input.to_string()).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_legalflow"));
     cmd.arg("case").arg(path).arg("--db").arg(dir.join("db"));
-    if input["action"] != "mail" {
+    if input.get("cards").is_none() {
         cmd.arg("--kad-pages").arg(dir);
     }
     let output = cmd.output().unwrap();
@@ -135,7 +135,8 @@ fn search_then_read_the_selected_proceeding_and_detect_a_move() {
 }
 
 fn letter() -> Value {
-    let mut mail: Value = serde_json::from_str(include_str!("../../../examples/case.json")).unwrap();
+    let mut mail: Value =
+        serde_json::from_str(include_str!("../../../examples/case.json")).unwrap();
     mail["action"] = json!("mail");
     mail["query"] = json!(FIRST);
     mail["as_of"] = json!("2030-01-15T10:00:00Z");
@@ -155,7 +156,11 @@ fn broken_history_is_a_gap_for_one_case_then_mail_and_cancellation_do_not_repeat
     let dir = tmp.path();
     let initial = control(dir, FIRST);
     control(dir, OTHER);
-    fs::write(dir.join(CARD), INITIAL.replace("total=\"40\"", "total=\"41\"")).unwrap();
+    fs::write(
+        dir.join(CARD),
+        INITIAL.replace("total=\"40\"", "total=\"41\""),
+    )
+    .unwrap();
     let noon = schedule("2030-01-15T09:00:00Z");
     let gap = run(dir, &noon);
     assert_eq!(gap["calls"], json!([FIRST, OTHER]));
@@ -230,4 +235,85 @@ fn confirmation_blocks_every_page_until_restore_while_mail_continues() {
     assert_eq!(done["cases"][0]["kad_count"], 41);
     assert_eq!(done["cases"][0]["confirmed"].as_array().unwrap().len(), 2);
     assert_eq!(done["alerts"][0]["resumed"], next["as_of"]);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn exact_number_loads_its_card_and_wrong_links_cannot_select_a_case() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let search = dir.join("search.html");
+    let index = fs::read_to_string(&search).unwrap();
+    let single = index.replace("other.demo\">Д-011", "other.demo\">Д-012");
+    fs::write(&search, &single).unwrap();
+    let mut input = request();
+    input["client"] = json!("seller");
+    input["mode"] = json!("monitor");
+    let html = INITIAL.replace("Ромашка", "Ромашка &amp; партнёры");
+    fs::write(dir.join(CARD), html).unwrap();
+    let mismatch = run(dir, &input);
+    assert!(mismatch["warning"].is_string());
+    assert_eq!(mismatch["received"], json!([]));
+    fs::write(dir.join(CARD), INITIAL).unwrap();
+    let saved = run(dir, &input);
+    assert_eq!(saved["link"], FIRST);
+    assert_eq!(saved["kad_count"], 40);
+    only(&saved);
+    input["query"] = json!(format!("{FIRST}/../other"));
+    assert_eq!(run(dir, &input)["calls"], json!([]));
+    input["query"] = json!(FIRST);
+    input["chat"]["access"] = json!(false);
+    assert_eq!(run(dir, &input)["calls"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn reading_html_enriches_legacy_history_without_losing_deadlines() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let mut old: Value = serde_json::from_str(include_str!("../../../examples/case.json")).unwrap();
+    old["as_of"] = json!("2030-01-15T03:00:00Z");
+    old["cards"][0]["kad"]["events"] = json!([
+        {"id":"a1", "date":"2029-12-01", "title":"Пояснения № 1"}
+    ]);
+    let first = run(dir, &old);
+    let tick = run(dir, &schedule("2030-01-15T03:30:00Z"));
+    let saved = &tick["cases"][0];
+    assert_eq!(saved["kad_count"], 40);
+    assert_eq!(saved["deadlines"], first["deadlines"]);
+    let entry = &saved["kad_history"][0];
+    assert_eq!(entry["event"]["published"], "2029-12-02");
+    assert_eq!(entry["received_at"], old["as_of"]);
+    let mut poll = request();
+    poll["action"] = json!("poll");
+    poll["query"] = json!(FIRST);
+    poll["as_of"] = json!("2030-01-15T09:00:00Z");
+    let wrong = moved().replace("2029-12-02", "2029-12-03");
+    fs::write(dir.join(CARD), wrong).unwrap();
+    let rejected = run(dir, &poll);
+    assert_eq!(rejected["received"], json!([]));
+    assert_eq!(rejected["kad_history"], saved["kad_history"]);
+    assert_eq!(rejected["gap"]["from"], saved["kad_success"]);
+    assert_eq!(rejected["gap"]["to"], poll["as_of"]);
+    fs::write(dir.join(CARD), moved()).unwrap();
+    let retry = run(dir, &schedule("2030-01-15T09:01:00Z"));
+    assert!(file(&retry).contains("DTSTART:20300130T080000Z"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn saved_client_can_start_control_even_if_the_page_is_unreadable() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let mut open = request();
+    open["query"] = json!(FIRST);
+    open["client"] = json!("seller");
+    assert!(run(dir, &open)["mode"].is_null());
+    fs::write(dir.join(CARD), "<p>Страница временно недоступна</p>").unwrap();
+    let failure = control(dir, FIRST);
+    assert_eq!(failure["mode"], "monitor");
+    assert!(failure["warning"].is_string());
+    fs::write(dir.join(CARD), INITIAL).unwrap();
+    let retry = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert!(only(&retry)["text"].as_str().unwrap().contains("сводка"));
 }

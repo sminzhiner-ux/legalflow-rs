@@ -27,7 +27,8 @@ pub(super) fn extract(dir: &Path, name: &str) -> Result<Value, Failure> {
     let html = File::open(path)
         .and_then(|file| read_limited(file, LIMIT))
         .map_err(|_| missing)?;
-    let dump = render(&html).map_err(|_| Unavailable("не удалось прочитать страницу в Chromium"))?;
+    let dump =
+        render(&html).map_err(|_| Unavailable("не удалось прочитать страницу в Chromium"))?;
     let (_, result) = dump.split_once("<pre>").ok_or(super::UNKNOWN)?;
     let (json, _) = result.split_once("</pre>").ok_or(super::UNKNOWN)?;
     serde_json::from_str(json).map_err(|_| super::UNKNOWN)
