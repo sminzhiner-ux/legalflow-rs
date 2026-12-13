@@ -2,6 +2,7 @@
 mod card;
 mod history;
 mod schedule;
+mod source;
 mod summary;
 
 use crate::notifications::{Chat, source_name};
@@ -9,11 +10,12 @@ use card::{Profile, valid_link, valid_number};
 use chrono::{DateTime, Utc};
 use history::{Page, Stream};
 use legalflow_hearings::Source;
+use legalflow_kad::Failure;
 use legalflow_storage::{CaseSession, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -47,7 +49,9 @@ struct Request {
     chat: Chat,
     #[serde(default)]
     known_clients: Vec<String>,
-    cards: Vec<Value>,
+    cards: Option<Vec<Value>>,
+    #[serde(skip)]
+    pages: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +104,7 @@ impl Case {
         let mut view = json!({
             "link": self.profile.link(), "card": self.heading(),
             "client": self.client, "mode": self.mode,
+            "kad_history": self.kad.history(),
             "kad_count": self.kad.len(), "mail_count": self.mail.len(),
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
@@ -140,43 +145,56 @@ impl Request {
         calls: &mut Vec<&str>,
         received: &mut Vec<Receipt>,
     ) -> Result<Value> {
-        let tx = store.case_session()?;
-        let (source, saved) = match self.action {
-            Action::Open => (Source::Kad, None),
-            action => {
-                let Some(case) = Case::read(&tx, &self.query)? else {
-                    return Ok(json!({"warning": "Сначала выберите дело и клиента."}));
-                };
-                let controlled = case.mode == Some(Mode::Monitor);
-                if (action == Action::Poll && !controlled)
-                    || (action == Action::Monitor && controlled && case.kad.success().is_some())
-                    || (action == Action::Mail && case.mode.is_none())
-                {
-                    return Ok(case.view());
+        let mut reply = None;
+        let (tx, source, saved, raw) = loop {
+            let tx = store.case_session()?;
+            let (source, saved) = match self.action {
+                Action::Open => (Source::Kad, None),
+                action => {
+                    let Some(case) = Case::read(&tx, &self.query)? else {
+                        return Ok(json!({"warning": "Сначала выберите дело и клиента."}));
+                    };
+                    let controlled = case.mode == Some(Mode::Monitor);
+                    if (action == Action::Poll && !controlled)
+                        || (action == Action::Monitor && controlled && case.kad.success().is_some())
+                        || (action == Action::Mail && case.mode.is_none())
+                    {
+                        return Ok(case.view());
+                    }
+                    let source = if action == Action::Mail {
+                        Source::Mail
+                    } else {
+                        Source::Kad
+                    };
+                    (source, Some(case))
                 }
-                let source = if action == Action::Mail {
-                    Source::Mail
-                } else {
-                    Source::Kad
-                };
-                (source, Some(case))
-            }
-        };
-        if source == Source::Kad && tx.paused_since()?.is_some() {
-            return self.paused_view(tx, saved);
-        }
-        calls.push(source_name(source));
-        let raw = self.lookup(&self.query);
-        if source == Source::Kad && challenge(&raw) {
-            if self.pause(&tx, received)? {
+            };
+            if source == Source::Kad && tx.paused_since()?.is_some() {
                 return self.paused_view(tx, saved);
             }
-            return Ok(json!({"warning": "Доступ уже восстановлен."}));
-        }
-        let matches = raw
-            .into_iter()
-            .map(Card::deserialize)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+            if let Some(raw) = reply {
+                break (tx, source, saved, raw);
+            }
+            calls.push(source_name(source));
+            if self.pages.is_none() {
+                break (tx, source, saved, self.supplied(&self.query, source));
+            }
+            tx.finish()?;
+            reply = Some(self.lookup(store, &self.query)?);
+        };
+        let matches = match raw {
+            Err(Failure::Confirmation) => {
+                if self.pause(&tx, received)? {
+                    return self.paused_view(tx, saved);
+                }
+                return Ok(json!({"warning": "Доступ уже восстановлен."}));
+            }
+            Err(Failure::Unavailable(reason)) => return self.failed(tx, saved, reason),
+            Ok(rows) => rows
+                .into_iter()
+                .map(Card::deserialize)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+        };
         if matches.iter().any(|c| c.profile.validate().is_err()) {
             return Ok(json!({"warning": "Проверьте реквизиты найденных производств."}));
         }
@@ -220,10 +238,10 @@ impl Request {
             }
             None => {
                 let Some(client) = self.client.as_ref() else {
-                    return Ok(self.choose(profile));
+                    return Ok(self.preview(card, self.choose(profile)));
                 };
                 if !profile.parties.iter().any(|p| p.id == *client) {
-                    return Ok(self.choose(profile));
+                    return Ok(self.preview(card, self.choose(profile)));
                 }
                 Case {
                     confirmed: Vec::new(),
@@ -239,22 +257,12 @@ impl Request {
             case.process_page(&tx, self, card, source, received)?;
         }
         case.save(tx, self, received)?;
-        Ok(case.view())
+        let view = case.view();
+        if case.mode != Some(Mode::Monitor) {
+            return Ok(self.preview(card, view));
+        }
+        Ok(view)
     }
-
-    // Учебный источник не открывает URL и не обращается к сети.
-    fn lookup(&self, query: &str) -> Vec<&Value> {
-        self.cards
-            .iter()
-            .filter(|raw| card::matches(raw, query))
-            .collect()
-    }
-}
-
-fn challenge(matches: &[&Value]) -> bool {
-    matches
-        .iter()
-        .any(|raw| raw["kad"]["confirmation_required"] == true)
 }
 
 impl Case {
@@ -283,7 +291,11 @@ impl Case {
         } else {
             (&card.mail, &mut self.mail)
         };
-        let page = Page::deserialize(raw)?;
+        let page = match Page::deserialize(raw) {
+            Ok(page) => page,
+            Err(_) if req.pages.is_some() => Page::failure("история не распознана"),
+            Err(error) => return Err(error.into()),
+        };
         let name = source_name(source);
         if !stream.advance(&page, source, req.as_of)? {
             return Ok(());
@@ -311,10 +323,18 @@ impl Case {
     }
 }
 
-pub fn run(path: &OsStr, db: &Path) -> std::result::Result<String, String> {
+pub fn run(
+    path: &OsStr,
+    db: &Path,
+    pages: Option<PathBuf>,
+) -> std::result::Result<String, String> {
     let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример дела.")?;
-    let req: Request = serde_json::from_reader(std::io::BufReader::new(file))
+    let mut req: Request = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|_| "Проверьте формат примера дела.")?;
+    if pages.is_some() == req.cards.is_some() || (pages.is_some() && req.action == Action::Mail) {
+        return Err("Укажите один источник. Для почты нужен учебный JSON.".into());
+    }
+    req.pages = pages;
     let allowed = match req.action {
         Action::Schedule | Action::Mail => req.chat.owner_channel(),
         _ => req.chat.permitted(),

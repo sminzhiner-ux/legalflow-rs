@@ -20,6 +20,8 @@ pub(super) struct Page {
 pub(super) struct Event {
     id: String,
     pub date: NaiveDate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<NaiveDate>,
     pub title: String,
     hearing: Option<Session>,
 }
@@ -33,7 +35,7 @@ struct Session {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Seen {
+pub(super) struct Seen {
     event: Event,
     received_at: DateTime<Utc>,
 }
@@ -47,6 +49,10 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    pub fn history(&self) -> &[Seen] {
+        &self.entries
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -230,6 +236,7 @@ impl Case {
                     id: key.clone(),
                     title,
                     date: record.act_date,
+                    published: None,
                     hearing: None,
                 });
             }

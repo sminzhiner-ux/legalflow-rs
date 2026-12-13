@@ -1,5 +1,5 @@
-//! Один шаг учебных часов. Решение о чтении принимаем под блокировкой дела.
-use super::{Action, Card, Case, Mode, Page, Receipt, Request, Result, challenge};
+//! Один шаг учебных часов. До и после чтения сверяем состояние дела.
+use super::{Action, Card, Case, Failure, Mode, Page, Receipt, Request, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use legalflow_hearings::Source;
 use legalflow_storage::{CaseSession, Store};
@@ -76,7 +76,7 @@ impl Request {
         let mut calls = Vec::new();
         let mut received = Vec::new();
         for link in &keys {
-            let tx = store.case_session()?;
+            let mut tx = store.case_session()?;
             if tx.paused_since()?.is_some() {
                 break;
             }
@@ -87,14 +87,41 @@ impl Request {
                 continue;
             }
             calls.push(link);
-            let matches = self.lookup(link);
-            if challenge(&matches) {
+            let raw = if self.pages.is_some() {
+                tx.finish()?;
+                let reply = self.lookup(store, link)?;
+                tx = store.case_session()?;
+                if tx.paused_since()?.is_some() {
+                    break;
+                }
+                reply
+            } else {
+                self.supplied(link, Source::Kad)
+            };
+            if let Err(Failure::Confirmation) = raw {
                 if self.pause(&tx, &mut received)? {
                     tx.finish()?;
                     break;
                 }
                 continue;
             }
+            if self.pages.is_some() {
+                let Some(current) = Case::read(&tx, link)? else {
+                    continue;
+                };
+                if !current.behind(round) || current.kad.attempted() == Some(self.as_of) {
+                    continue;
+                }
+                case = current;
+            }
+            let matches = match raw {
+                Ok(rows) => rows,
+                Err(Failure::Unavailable(reason)) => {
+                    self.failed(tx, Some(case), reason)?;
+                    continue;
+                }
+                Err(Failure::Confirmation) => unreachable!(),
+            };
             let mut messages = Vec::new();
             match case.read_card(&tx, self, &matches, &mut messages) {
                 Ok(()) => {
@@ -110,11 +137,7 @@ impl Request {
                         && saved.behind(round)
                         && saved.kad.attempted() < Some(self.as_of)
                     {
-                        let failure = Page {
-                            complete: false,
-                            events: Vec::new(),
-                            error: Some("карточка не принята, требуется сверка".into()),
-                        };
+                        let failure = Page::failure("карточка не принята, требуется сверка");
                         saved.kad.advance(&failure, Source::Kad, self.as_of)?;
                         saved.save(tx, self, &[])?;
                     }
@@ -161,13 +184,13 @@ impl Case {
         &mut self,
         tx: &CaseSession<'_>,
         req: &Request,
-        matches: &[&Value],
+        matches: &[Value],
         messages: &mut Vec<Receipt>,
     ) -> Result<()> {
         let [raw] = matches else {
             return Err("Нет однозначного ответа по карточке".into());
         };
-        let card = Card::deserialize(*raw)?;
+        let card = Card::deserialize(raw)?;
         card.profile.validate()?;
         if !self.profile.same_case(&card.profile) {
             return Err("Реквизиты карточки требуют сверки".into());

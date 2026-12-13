@@ -90,6 +90,7 @@ version = "0.1.0-dev"
 dependencies = [
  "chrono",
  "legalflow-hearings",
+ "legalflow-kad",
  "legalflow-matching",
  "legalflow-storage",
  "serde",
@@ -104,6 +105,14 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "serde",
+]
+
+[[package]]
+name = "legalflow-kad"
+version = "0.1.0-dev"
+dependencies = [
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,79 @@
+//! Чтение изолированных HTML-страниц КАД. Ссылки служат ключами, сетевого перехода нет.
+mod browser;
+
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+pub const CARD: &str = "https://kad.arbitr.ru/Card/";
+
+#[derive(Clone, Copy, Debug)]
+pub enum Failure {
+    Confirmation,
+    Unavailable(&'static str),
+}
+
+const UNKNOWN: Failure = Failure::Unavailable("страница КАД не распознана");
+
+pub fn key(link: &str) -> Option<&str> {
+    let key = link.strip_prefix(CARD)?;
+    let mut parts = key.split('.');
+    let valid = parts.clone().count() == 3
+        && parts.all(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+    valid.then_some(key)
+}
+
+fn page(dir: &Path, name: &str) -> Result<Value, Failure> {
+    let result = browser::extract(dir, name)?;
+    if result["challenge"] == true {
+        return Err(Failure::Confirmation);
+    }
+    Ok(result)
+}
+
+fn identify(card: &mut Value) -> Result<String, Failure> {
+    let link = card
+        .as_object_mut()
+        .and_then(|p| p.remove("link"))
+        .ok_or(UNKNOWN)?;
+    let link = link.as_str().ok_or(UNKNOWN)?.to_owned();
+    let ids = key(&link).ok_or(UNKNOWN)?.split('.');
+    for (name, value) in ["case_id", "proceeding_id", "court_id"].into_iter().zip(ids) {
+        card[name] = Value::from(value);
+    }
+    Ok(link)
+}
+
+pub fn read_card(dir: &Path, link: &str) -> Result<Value, Failure> {
+    let name = format!("{}.html", key(link).ok_or(UNKNOWN)?);
+    let mut result = page(dir, &name)?;
+    let mut card = result.get_mut("card").ok_or(UNKNOWN)?.take();
+    if !card.is_object() || identify(&mut card)? != link {
+        return Err(UNKNOWN);
+    }
+    Ok(card)
+}
+
+pub fn search(dir: &Path, number: &str) -> Result<Vec<Value>, Failure> {
+    let mut result = page(dir, "search.html")?;
+    let rows = result
+        .get_mut("results")
+        .and_then(Value::as_array_mut)
+        .ok_or(UNKNOWN)?;
+    let mut matches = Vec::new();
+    let mut links = BTreeSet::new();
+    for card in rows {
+        if !links.insert(identify(card)?) {
+            return Err(UNKNOWN);
+        }
+        if card["number"] == number {
+            matches.push(card.take());
+        }
+    }
+    Ok(matches)
+}

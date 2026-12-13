@@ -1,10 +1,9 @@
 //! Реквизиты производства и выбор представляемой стороны.
 use super::{Case, Result};
 use legalflow_hearings::Identity;
+use legalflow_kad::CARD;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-const CARD: &str = "https://kad.arbitr.ru/Card/";
 
 // Запрос подтверждения может прийти вместо реквизитов производства.
 pub(super) fn matches(raw: &serde_json::Value, query: &str) -> bool {
@@ -55,17 +54,7 @@ pub(super) fn valid_number(query: &str) -> bool {
 }
 
 pub(super) fn valid_link(query: &str) -> bool {
-    let Some(key) = query.strip_prefix(CARD) else {
-        return false;
-    };
-    let mut parts = key.split('.');
-    parts.clone().count() == 3
-        && parts.all(|id| {
-            !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
+    legalflow_kad::key(query).is_some()
 }
 
 impl Profile {

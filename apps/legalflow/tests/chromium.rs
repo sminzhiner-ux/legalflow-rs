@@ -7,7 +7,7 @@ const FIRST: &str = "https://kad.arbitr.ru/Card/romashka11.first.demo";
 const OTHER: &str = "https://kad.arbitr.ru/Card/romashka11.other.demo";
 const CARD: &str = "romashka11.first.demo.html";
 const INITIAL: &str = include_str!("../../../examples/kad/romashka11.first.demo.html");
-const MOVE: &str = r#"<li id="a41">
+const MOVE: &str = r#"<li id="a41" class="hearing">
   <time>2030-01-14</time> <b>Отложение по ходатайству истца</b> <em>2030-01-15</em>
   <section data-session="session" data-order="2">
     <strong>Перенесено</strong> <time>2030-01-30 11:00</time> <span>Europe/Moscow</span> <i>зал 7</i>
@@ -132,4 +132,102 @@ fn search_then_read_the_selected_proceeding_and_detect_a_move() {
     assert_eq!(entry["event"]["date"], "2030-01-14");
     assert_eq!(entry["event"]["published"], "2030-01-15");
     assert_eq!(entry["received_at"], "2030-01-15T09:00:00Z");
+}
+
+fn letter() -> Value {
+    let mut mail: Value = serde_json::from_str(include_str!("../../../examples/case.json")).unwrap();
+    mail["action"] = json!("mail");
+    mail["query"] = json!(FIRST);
+    mail["as_of"] = json!("2030-01-15T10:00:00Z");
+    let card = &mut mail["cards"][0];
+    card.as_object_mut().unwrap().remove("kad");
+    let event = &mut card["mail"]["events"][0];
+    event["id"] = json!("a41");
+    event["date"] = json!("2030-01-14");
+    event["hearing"]["decision"]["local"] = json!("2030-01-30T11:00:00");
+    mail
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn broken_history_is_a_gap_for_one_case_then_mail_and_cancellation_do_not_repeat() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let initial = control(dir, FIRST);
+    control(dir, OTHER);
+    fs::write(dir.join(CARD), INITIAL.replace("total=\"40\"", "total=\"41\"")).unwrap();
+    let noon = schedule("2030-01-15T09:00:00Z");
+    let gap = run(dir, &noon);
+    assert_eq!(gap["calls"], json!([FIRST, OTHER]));
+    let case = &gap["cases"][0];
+    assert_eq!(case["kad_history"], initial["kad_history"]);
+    assert_eq!(case["gap"]["from"], "2030-01-15T03:30:00Z");
+    assert_eq!(case["gap"]["to"], noon["as_of"]);
+    assert!(case["warning"].as_str().unwrap().contains("не полностью"));
+    assert_eq!(gap["cases"][1]["kad_success"], noon["as_of"]);
+    assert_eq!(gap["received"], json!([]));
+
+    for (minute, html) in [
+        ("01", "<main>Ошибка</main>".to_string()),
+        ("02", moved().replace("first.demo", "other.demo")),
+        ("03", moved().replace("id=\"a41\"", "id=\"a40\"")),
+    ] {
+        fs::write(dir.join(CARD), html).unwrap();
+        let broken = run(dir, &schedule(&format!("2030-01-15T09:{minute}:00Z")));
+        assert_eq!(broken["calls"], json!([FIRST]));
+        assert_eq!(broken["received"], json!([]));
+        assert_eq!(broken["cases"][0]["kad_count"], 40);
+        assert_eq!(broken["cases"][0]["kad_success"], initial["kad_success"]);
+        assert!(broken["cases"][0]["warning"].is_string());
+    }
+    fs::write(dir.join(CARD), moved()).unwrap();
+    let recovered = run(dir, &schedule("2030-01-15T09:04:00Z"));
+    assert!(file(&recovered).contains("DTSTART:20300130T080000Z"));
+    assert_eq!(run(dir, &letter())["received"], json!([]));
+    let cancel = r#"<li id="a42" class="hearing">
+      <time>2030-01-15</time> <b>Отмена заседания</b> <em>2030-01-15</em>
+      <section data-session="session" data-order="3"><strong>Отменено</strong></section>
+    </li>"#;
+    let cancelled = moved()
+        .replace("total=\"41\"", "total=\"42\"")
+        .replace("</ol>", &format!("{cancel}</ol>"));
+    fs::write(dir.join(CARD), cancelled).unwrap();
+    let result = run(dir, &schedule("2030-01-15T15:00:00Z"));
+    assert_eq!(only(&result)["files"], json!([]));
+    assert!(only(&result)["text"].as_str().unwrap().contains("Отменено"));
+    let next = run(dir, &schedule("2030-01-16T03:30:00Z"));
+    assert_eq!(next["received"], json!([]));
+    let case = &next["cases"][0];
+    assert_eq!(case["confirmed"].as_array().unwrap().len(), 3);
+    assert_eq!(case["mail_count"], 1);
+    assert_eq!(case["kad_count"], 42);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn confirmation_blocks_every_page_until_restore_while_mail_continues() {
+    let tmp = pages();
+    let dir = tmp.path();
+    control(dir, FIRST);
+    control(dir, OTHER);
+    let challenge = r#"<form id="confirm">Подтвердите доступ</form>"#;
+    fs::write(dir.join(CARD), format!("{INITIAL}{challenge}")).unwrap();
+    let paused = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert_eq!(paused["calls"], json!([FIRST]));
+    assert!(only(&paused)["text"].as_str().unwrap().contains("КАД"));
+    fs::write(dir.join(CARD), moved()).unwrap();
+    assert_eq!(run(dir, &request())["calls"], json!([]));
+    assert_eq!(run(dir, &letter())["calls"], json!(["Почта"]));
+    let mut next = schedule("2030-01-15T15:00:00Z");
+    let still = run(dir, &next);
+    assert_eq!(still["calls"], json!([]));
+    assert_eq!(still["received"], json!([]));
+    assert_eq!(still["alerts"].as_array().unwrap().len(), 1);
+    next["restore"] = paused["paused_since"].clone();
+    let done = run(dir, &next);
+    assert_eq!(done["calls"], json!([FIRST, OTHER]));
+    assert_eq!(done["received"], json!([]));
+    assert_eq!(done["cases"][0]["kad_count"], 41);
+    assert_eq!(done["cases"][0]["confirmed"].as_array().unwrap().len(), 2);
+    assert_eq!(done["alerts"][0]["resumed"], next["as_of"]);
 }

@@ -1,0 +1,107 @@
+//! До запуска Chromium и перед записью сценарий заново проверяет состояние дела.
+use super::{Action, Card, Case, Mode, Page, Request, Result, card, valid_link};
+use legalflow_hearings::Source;
+use legalflow_kad::Failure;
+use legalflow_storage::{CaseSession, Store};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub(super) type Reply = std::result::Result<Vec<Value>, Failure>;
+
+impl Request {
+    pub(super) fn lookup(&self, store: &mut Store, query: &str) -> Result<Reply> {
+        let dir = self.pages.as_deref().ok_or("Не указана папка страниц")?;
+        if valid_link(query) {
+            return Ok(legalflow_kad::read_card(dir, query).map(|card| vec![card]));
+        }
+        let results = match legalflow_kad::search(dir, query) {
+            Ok(results) => results,
+            Err(error) => return Ok(Err(error)),
+        };
+        let [row] = results.as_slice() else {
+            return Ok(Ok(results));
+        };
+        let mismatch = Failure::Unavailable("результаты поиска и карточка различаются");
+        let Ok(found) = Card::deserialize(row) else {
+            return Ok(Err(mismatch));
+        };
+        let tx = store.case_session()?;
+        if tx.paused_since()?.is_some() {
+            return Ok(Err(Failure::Confirmation));
+        }
+        tx.finish()?;
+        let card = match legalflow_kad::read_card(dir, &found.profile.link()) {
+            Ok(card) => card,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !Card::deserialize(&card).is_ok_and(|c| found.profile.same_case(&c.profile)) {
+            return Ok(Err(mismatch));
+        }
+        Ok(Ok(vec![card]))
+    }
+
+    pub(super) fn supplied(&self, query: &str, source: Source) -> Reply {
+        let matches: Vec<_> = self
+            .cards
+            .iter()
+            .flatten()
+            .filter(|raw| card::matches(raw, query))
+            .cloned()
+            .collect();
+        if source == Source::Kad
+            && matches
+                .iter()
+                .any(|raw| raw["kad"]["confirmation_required"] == true)
+        {
+            return Err(Failure::Confirmation);
+        }
+        Ok(matches)
+    }
+
+    pub(super) fn failed(
+        &self,
+        tx: CaseSession<'_>,
+        saved: Option<Case>,
+        reason: &str,
+    ) -> Result<Value> {
+        let Some(mut case) = saved else {
+            return Ok(json!({"warning": format!("КАД - {reason}.")}));
+        };
+        if self.action == Action::Monitor {
+            case.mode = Some(Mode::Monitor);
+        }
+        if case.mode == Some(Mode::Monitor) {
+            case.kad
+                .advance(&Page::failure(reason), Source::Kad, self.as_of)?;
+            case.save(tx, self, &[])?;
+        }
+        Ok(case.view())
+    }
+
+    pub(super) fn preview(&self, card: &Card, mut view: Value) -> Value {
+        if self.pages.is_some() {
+            match Page::deserialize(&card.kad) {
+                Ok(page) if page.complete => {
+                    let history: Vec<_> = page
+                        .events
+                        .iter()
+                        .map(|event| json!({"event":event, "received_at":self.as_of}))
+                        .collect();
+                    view["kad_history"] = json!(history);
+                }
+                _ => view["warning"] = json!("КАД - история прочитана не полностью."),
+            }
+        }
+        view
+    }
+}
+
+impl Page {
+    pub(super) fn failure(reason: &str) -> Self {
+        Self {
+            complete: false,
+            events: Vec::new(),
+            error: Some(reason.into()),
+        }
+    }
+}
