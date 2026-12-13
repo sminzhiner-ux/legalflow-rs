@@ -223,9 +223,9 @@ impl Request {
             let tx = store.case_session()?;
             // Подтверждение относится ко всему источнику. Параллельное
             // успешное включение контроля не отменяет уже полученную форму.
-            if matches!(reply, Some(Err(Failure::Confirmation))) {
+            if let Some(Err(Failure::Confirmation(profile))) = &reply {
                 let saved = Case::read(&tx, &self.query)?;
-                return self.confirmation(tx, saved, received);
+                return self.confirmation(tx, saved, profile.as_deref(), received);
             }
             let (source, saved) = match self.action {
                 Action::Open => (Source::Kad, None),
@@ -262,7 +262,9 @@ impl Request {
             reply = Some(read(store)?);
         };
         let matches = match raw {
-            Err(Failure::Confirmation) => return self.confirmation(tx, saved, received),
+            Err(Failure::Confirmation(profile)) => {
+                return self.confirmation(tx, saved, profile.as_deref(), received);
+            }
             Err(Failure::Unavailable(reason)) => return self.failed(tx, saved, reason),
             Ok(rows) => rows
                 .into_iter()

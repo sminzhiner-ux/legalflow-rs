@@ -9,9 +9,9 @@ use std::path::Path;
 pub const CARD: &str = "https://kad.arbitr.ru/Card/";
 pub const BY_NUMBER: &str = "https://kad.arbitr.ru/Card?number=";
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Failure {
-    Confirmation,
+    Confirmation(Option<Box<Value>>),
     Unavailable(&'static str),
 }
 
@@ -42,7 +42,7 @@ pub fn key(link: &str) -> Option<&str> {
 fn page(dir: &Path, name: &str) -> Result<Value, Failure> {
     let result = browser::extract(dir, name)?;
     if result["challenge"] == true {
-        return Err(Failure::Confirmation);
+        return Err(Failure::Confirmation(None));
     }
     Ok(result)
 }

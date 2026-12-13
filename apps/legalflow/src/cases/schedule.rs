@@ -89,7 +89,7 @@ impl Request {
             } else {
                 self.supplied(link, Source::Kad)
             };
-            if let Err(Failure::Confirmation) = raw {
+            if let Err(Failure::Confirmation(_)) = raw {
                 if self.pause(&tx, &mut received)? {
                     tx.finish()?;
                     break;
@@ -111,7 +111,7 @@ impl Request {
                     self.failed(tx, Some(case), reason)?;
                     continue;
                 }
-                Err(Failure::Confirmation) => unreachable!(),
+                Err(Failure::Confirmation(_)) => unreachable!(),
             };
             let mut messages = Vec::new();
             match case.read_card(&tx, self, &matches, &mut messages) {

@@ -87,7 +87,14 @@ pub fn read(query: &str) -> Result<Vec<Value>, Failure> {
     })?;
     let mut response: Value = serde_json::from_str(&output).map_err(|_| UNKNOWN)?;
     match response["status"].as_str() {
-        Some("confirmation") => return Err(Failure::Confirmation),
+        Some("confirmation") => {
+            // Даже если сверка реквизитов не удалась, источник на паузе.
+            let card = verified(&mut response, query, &address)
+                .ok()
+                .filter(|cards| cards.len() == 1)
+                .and_then(|mut cards| cards.pop());
+            return Err(Failure::Confirmation(card.map(Box::new)));
+        }
         Some("network") => return Err(Failure::Unavailable("сайт КАД недоступен")),
         Some("incomplete") => {
             return Err(Failure::Unavailable("не удалось проверить всю историю КАД"));
@@ -95,6 +102,11 @@ pub fn read(query: &str) -> Result<Vec<Value>, Failure> {
         Some("ok") => (),
         _ => return Err(UNKNOWN),
     }
+    verified(&mut response, query, &address)
+}
+
+fn verified(response: &mut Value, query: &str, address: &str) -> Result<Vec<Value>, Failure> {
+    let choice = selected(query);
     let rows = response["cards"].as_array_mut().ok_or(UNKNOWN)?;
     let mut links = BTreeSet::new();
     if rows.is_empty() || (choice.is_some() && rows.len() != 1) {

@@ -177,7 +177,8 @@ async function main() {
             checkedCard.kad = {complete: false, events: [], error};
             response = {status: "ok", cards: [checkedCard]};
         } else {
-            response = {status: blocked ? "confirmation" : network ? "network" : "incomplete"};
+            response = blocked ? {status: "confirmation", cards: checkedCard ? [checkedCard] : []}
+                : {status: network ? "network" : "incomplete"};
         }
     } finally {
         clearTimeout(timer);

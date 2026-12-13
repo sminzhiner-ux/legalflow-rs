@@ -31,7 +31,7 @@ impl Request {
         };
         let tx = store.case_session()?;
         if tx.paused_since()?.is_some() {
-            return Ok(Err(Failure::Confirmation));
+            return Ok(Err(Failure::Confirmation(None)));
         }
         tx.finish()?;
         let card = match legalflow_kad::read_card(dir, &found.profile.link()) {
@@ -57,7 +57,7 @@ impl Request {
                 .iter()
                 .any(|raw| raw["kad"]["confirmation_required"] == true)
         {
-            return Err(Failure::Confirmation);
+            return Err(Failure::Confirmation(None));
         }
         Ok(matches)
     }
@@ -66,9 +66,27 @@ impl Request {
         &self,
         tx: CaseSession<'_>,
         saved: Option<Case>,
+        checked: Option<&Value>,
         received: &mut Vec<Receipt>,
     ) -> Result<Value> {
         if tx.paused_since()?.is_some() || self.pause(&tx, received)? {
+            if self.action == Action::Open
+                && self.mode == Some(Mode::Monitor)
+                && let Some(client) = &self.client
+                && let Some(raw) = checked
+                && let Ok(card) = Card::deserialize(raw)
+                && card.profile.validate().is_ok()
+                && card.profile.parties.iter().any(|p| p.id == *client)
+                && Case::read(&tx, &card.profile.link())?.is_none()
+            {
+                let mut case = Case::initial(&card.profile, client.clone(), self.mode);
+                case.kad.start(self.as_of);
+                let mut view = case.view(self.as_of, true);
+                view["paused_since"] = json!(tx.paused_since()?);
+                view["warning"] = json!(super::schedule::PAUSED);
+                case.save(tx, self, &[])?;
+                return Ok(view);
+            }
             return self.paused_view(tx, saved);
         }
         Ok(json!({"warning": "Доступ уже восстановлен."}))
@@ -229,7 +247,7 @@ mod tests {
             let mut summary = Vec::new();
             input.process(&mut other, &mut vec![], &mut summary, |_| unreachable!())?;
             assert_eq!(summary.len(), 1);
-            Ok(Err(Failure::Confirmation))
+            Ok(Err(Failure::Confirmation(None)))
         })?;
         assert!(result["paused_since"].is_string());
         assert_eq!(messages.len(), 1);

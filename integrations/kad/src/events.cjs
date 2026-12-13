@@ -18,11 +18,14 @@ function appointment(row, courtZone, event) {
     const scheduled = /^О назначении судебного заседания/i.test(row.title);
     if (!lines.length && !cancel && !move && !scheduled && row.kind !== "Судебное заседание") return;
     const unclear = {kind: "unclear"};
+    // Не теряем известную дату, когда часы или пояс ещё требуют сверки.
+    const days = lines.flatMap(t => t.match(/\d\d\.\d\d\.\d{4}/g) || []).map(iso).sort();
+    if (days.length) event.slot = {local: days.at(-1), zone: "время требует сверки"};
     if (!/^(Определение|Судебное заседание|Решение|Постановление)$/i.test(row.kind)) return unclear;
-    const contrary = row.details.some(t => /отмен|уточня|перенос|отложен/i.test(t));
+    const denial = /отмен|отказ|без удовлетворения|не состо|не назнач|уточня|не будет|не провод/i;
+    const contrary = row.details.some(t => denial.test(t) || /перенос|отложен/i.test(t));
     if (cancel) return lines.length || contrary ? unclear : {kind: "cancelled"};
-    if (contrary) return unclear;
-    if (lines.length !== 1 || /отмен|отказ|без удовлетворения|не состо|не назнач/i.test(row.title)) return unclear;
+    if (contrary || lines.length !== 1 || denial.test(row.title)) return unclear;
     if (!scheduled && !move && !/^(Судебное заседание|О принятии.*(?:производств|назначени)|Перерыв в заседании)/i.test(row.title)) return unclear;
     const match = /^Дата и время судебного заседания:?\s+(\d\d\.\d\d\.\d{4}),?\s+([01]\d|2[0-3]):([0-5]\d)(?:\s+(МСК))?(?:,\s*(зал(?: судебных заседаний)?\s*(?:№\s*)?[\dа-яa-z.-]+))?$/i.exec(lines[0]);
     if (!match) return unclear;
@@ -72,6 +75,7 @@ function linkAppointments(history) {
         a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     let pending = [];
     let key;
+    let previous;
     for (const event of rows) {
         const {transfer: move, slot, note, hearing} = event;
         delete event.transfer;
@@ -80,13 +84,15 @@ function linkAppointments(history) {
         const decision = hearing.decision;
         pending = pending.filter(d => d.local.slice(0, 10) >= event.date);
         if (pending.length > 32) throw Error();
-        if (!key || (!pending.length && slot && !move)) key = hearing.id;
+        // Два акта за день не ранжируем по ключу сайта. Порядок проверит History.
+        if (!key || (!pending.length && slot && !move && event.date !== previous)) key = hearing.id;
+        previous = event.date;
         hearing.id = key;
         if (note) hearing.note = note;
         if (pending.length > 1 || (slot && !move &&
             pending.some(d => d.local !== slot.local || d.zone !== slot.zone))) {
-            const dates = pending.map(d => d.local.slice(0, 10).split("-").reverse().join(".") +
-                " " + d.local.slice(11, 16) + " " + d.zone);
+            const dates = pending.map(d => [d.local.slice(0, 10).split("-").reverse().join("."),
+                d.local.slice(11, 16), d.zone].filter(Boolean).join(" "));
             hearing.note = [note, "Связь с назначением " + dates.join(", ") + " требует сверки"]
                 .filter(Boolean).join(" · ");
             hearing.decision = {kind: "unclear"};
