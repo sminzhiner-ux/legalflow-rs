@@ -185,7 +185,9 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
     }
     origins(&mut history, &timeline);
     revisions(&mut history, hearing);
-    if hearing.selected().is_some() {
+    if hearing.selected().is_some()
+        || (hearing.status() == Status::Review && !hearing.revisions().is_empty())
+    {
         writeln!(history, "Проверьте прежнюю запись в календаре.").unwrap();
     }
     if hearing.calendar_limit_reached() && hearing.upcoming(input.as_of).is_some() {
