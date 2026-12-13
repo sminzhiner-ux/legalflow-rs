@@ -655,3 +655,123 @@ fn catch_up_once_after_shutdown_and_keep_the_next_round() {
     assert_eq!(next["calls"], json!([link]));
     assert_eq!(next["received"], json!([]));
 }
+
+#[test]
+fn rounds_follow_moscow_time_across_midnight_and_many_missed_days() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = example();
+    let first = run(dir, &input);
+    let link = &first["link"];
+    for (time, due) in [
+        ("2030-01-15T11:59:59+03:00", false),
+        ("2030-01-15T12:00:00+03:00", true),
+        ("2030-01-15T12:00:01+03:00", false),
+        ("2030-01-15T18:00:00+03:00", true),
+        ("2030-01-16T00:00:00+03:00", false),
+        ("2030-01-16T03:29:59Z", false),
+        ("2030-01-16T03:30:00Z", true),
+        ("2030-01-16T06:30:01+03:00", false),
+        ("2030-01-19T00:01:00+03:00", true),
+        ("2030-01-19T06:29:59+03:00", false),
+    ] {
+        let tick = run(dir, &sweep(&input, time));
+        let expected = if due { json!([link]) } else { json!([]) };
+        assert_eq!(tick["calls"], expected, "{time}");
+        assert_eq!(tick["received"], json!([]));
+    }
+}
+
+fn second_case(input: &Value, key: &str) -> Value {
+    let mut other = input.clone();
+    other["cards"][0]["proceeding_id"] = json!(key);
+    other
+}
+
+#[test]
+fn failure_survives_reopen_and_only_outstanding_cases_are_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = example();
+    let first = run(dir, &input);
+    let other = second_case(&input, "second");
+    let second = run(dir, &other);
+    let mut view = second_case(&input, "view");
+    view["mode"] = Value::Null;
+    run(dir, &view);
+    let mut mail = second_case(&input, "mail");
+    mail["mode"] = json!("mail_only");
+    let saved = run(dir, &mail);
+    let mut tick = sweep(&input, "2030-01-15T12:00:00+03:00");
+    tick["cards"] = json!([other["cards"][0], input["cards"][0]]);
+    tick["cards"][1]["kad"]["error"] = json!("нет ответа");
+    let result = run(dir, &tick);
+    assert_eq!(result["calls"], json!([first["link"], second["link"]]));
+    assert_eq!(result["cases"].as_array().unwrap().len(), 2);
+    let failed = &result["cases"][0];
+    assert_eq!(failed["kad_success"], first["kad_success"]);
+    assert_eq!(failed["gap"]["from"], first["kad_success"]);
+    assert_eq!(failed["gap"]["to"], "2030-01-15T09:00:00Z");
+    assert!(failed["warning"].as_str().unwrap().contains("нет ответа"));
+    assert!(result["cases"][1]["gap"].is_null());
+    let retry = run(dir, &tick);
+    assert_eq!(retry["calls"], json!([]));
+    assert_eq!(retry["cases"][0], *failed);
+    let letter = run(dir, &action(&mail, "mail", &saved["link"]));
+    assert_eq!(letter["calls"], json!(["Почта"]));
+    only(&letter);
+    let next = run(dir, &sweep(&input, "2030-01-15T16:00:00+03:00"));
+    assert_eq!(next["calls"], json!([first["link"]]));
+    assert!(next["cases"][0]["gap"].is_null());
+    assert!(next["cases"][0]["warning"].is_null());
+}
+
+#[test]
+fn pause_is_global_mail_continues_and_recovery_does_not_repeat_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    let first = run(dir, &input);
+    let other = second_case(&input, "second");
+    let second = run(dir, &other);
+    postpone(&mut input);
+    let mut tick = sweep(&input, "2030-01-15T09:00:00Z");
+    tick["cards"][0]["kad"] = json!({"confirmation_required": true});
+    let pause = run(dir, &tick);
+    assert_eq!(pause["calls"], json!([first["link"]]));
+    assert_eq!(pause["paused_since"], tick["as_of"]);
+    let alert = only(&pause);
+    assert!(alert["text"].as_str().unwrap().contains("подтверждение"));
+    assert_eq!(alert["files"], json!([]));
+    tick["as_of"] = json!("2030-01-15T15:00:00Z");
+    let again = run(dir, &tick);
+    assert_eq!(again["calls"], json!([]));
+    assert_eq!(again["received"], json!([]));
+    assert!(again["cases"][1]["gap"].is_object());
+    assert_eq!(again["alerts"].as_array().unwrap().len(), 1);
+    input["as_of"] = tick["as_of"].clone();
+    for name in ["poll", "monitor", "open"] {
+        let denied = run(dir, &action(&input, name, &first["link"]));
+        assert_eq!(denied["calls"], json!([]));
+        assert_eq!(denied["received"], json!([]));
+    }
+    let letter = run(dir, &action(&input, "mail", &first["link"]));
+    assert_eq!(only(&letter)["files"].as_array().unwrap().len(), 1);
+    let mut resume = sweep(&input, "2030-01-15T15:01:00Z");
+    resume["restore"] = pause["paused_since"].clone();
+    resume["cards"] = json!([input["cards"][0], other["cards"][0]]);
+    let mut denied = resume.clone();
+    denied["chat"]["access"] = json!(false);
+    assert_eq!(run(dir, &denied)["calls"], json!([]));
+    assert_eq!(run(dir, &tick)["paused_since"], pause["paused_since"]);
+    let done = run(dir, &resume);
+    assert!(done["paused_since"].is_null());
+    assert_eq!(done["calls"], json!([first["link"], second["link"]]));
+    assert_eq!(done["received"], json!([]));
+    assert_eq!(run(dir, &resume)["calls"], json!([]));
+    tick["as_of"] = json!("2030-01-16T03:30:00Z");
+    let next = run(dir, &tick);
+    only(&next);
+    assert_eq!(next["alerts"].as_array().unwrap().len(), 2);
+    assert_eq!(run(dir, &resume)["paused_since"], tick["as_of"]);
+}

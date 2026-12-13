@@ -275,7 +275,7 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE cases; DROP TABLE attempts; DROP TABLE positions; DROP TABLE source_positions; DROP TABLE checks;
+            "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE positions; DROP TABLE source_positions; DROP TABLE checks;
              PRAGMA user_version=1",
         )
         .unwrap();
@@ -299,13 +299,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 8] {
+    for version in [0, 9] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=8"
+            "PRAGMA user_version=9"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -366,7 +366,7 @@ fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
     drop(db);
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=3;
+        "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=3;
          CREATE TRIGGER interrupt BEFORE INSERT ON pending BEGIN
          SELECT RAISE(ABORT,'stop'); END;",
     )
@@ -504,7 +504,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     db.record(&id, 2, &first).unwrap();
     drop(db);
     let conn = Connection::open(&path).unwrap();
-    let downgrade = "DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
+    let downgrade = "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
     conn.execute_batch(downgrade).unwrap();
     let payload: String = conn
         .query_row("SELECT payload FROM reports", [], |r| r.get(0))
@@ -530,7 +530,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 7)] {
+    for (file, expected) in [(&copy, 2), (&path, 8)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -617,7 +617,7 @@ fn version_four_copy_and_manual_choice_survive_independent_checks() {
         db.record(&id, i as u32 + 1, entry).unwrap();
     }
     drop(db);
-    let downgrade = "DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
+    let downgrade = "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(downgrade).unwrap();
     drop(conn);
@@ -747,7 +747,9 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
     drop(db);
     Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE cases; DROP TABLE attempts; PRAGMA user_version=5")
+        .execute_batch(
+            "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; PRAGMA user_version=5",
+        )
         .unwrap();
     std::fs::copy(&path, &copy).unwrap();
     let before = std::fs::read(&copy).unwrap();
@@ -801,7 +803,7 @@ fn version_six_and_interrupted_summary_keep_the_mail_queue_and_copy() {
     drop(db);
     Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE cases; PRAGMA user_version=6")
+        .execute_batch("DROP TABLE kad_pauses; DROP TABLE cases; PRAGMA user_version=6")
         .unwrap();
     std::fs::copy(&path, &copy).unwrap();
     let original = std::fs::read(&copy).unwrap();
@@ -865,4 +867,46 @@ fn failed_delivery_rolls_back_the_entire_mixed_case_update_and_can_be_retried() 
     let batch = db.delivery(&id).unwrap();
     assert_eq!(batch.attempts().len(), 1);
     assert!(batch.pending().is_empty());
+}
+
+#[test]
+fn version_seven_case_and_pause_receipt_survive_reopen_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cases.db");
+    let copy = dir.path().join("before.db");
+    let mut db = Store::open(&path).unwrap();
+    db.case_session().unwrap().save("demo", "[1]").unwrap();
+    drop(db);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE kad_pauses; PRAGMA user_version=7")
+        .unwrap();
+    std::fs::copy(&path, &copy).unwrap();
+    let original = std::fs::read(&copy).unwrap();
+    let mut db = Store::open(&path).unwrap();
+    let start = "2030-01-15T09:00:00Z";
+    {
+        let tx = db.case_session().unwrap();
+        assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
+        tx.pause(start, "Пауза").unwrap();
+    }
+    let tx = db.case_session().unwrap();
+    assert!(tx.pauses().unwrap().is_empty());
+    tx.pause(start, "Пауза").unwrap();
+    tx.finish().unwrap();
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.pauses().unwrap()[0].text, "Пауза");
+    tx.resume(start, "2030-01-15T09:01:00Z").unwrap();
+    drop(tx);
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.paused_since().unwrap().as_deref(), Some(start));
+    assert_eq!(tx.keys().unwrap(), ["demo"]);
+    assert_eq!(std::fs::read(&copy).unwrap(), original);
+    let old = Connection::open(&copy).unwrap();
+    let version: i64 = old
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 7);
 }

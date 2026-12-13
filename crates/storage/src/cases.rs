@@ -110,7 +110,67 @@ impl CaseSession<'_> {
              ON CONFLICT(key) DO UPDATE SET payload=excluded.payload",
             params![key, payload],
         )?;
+        self.finish()
+    }
+
+    pub fn finish(self) -> Result<()> {
         self.0.commit()?;
+        Ok(())
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct Pause {
+    pub started: String,
+    pub text: String,
+    pub resumed: Option<String>,
+}
+
+impl CaseSession<'_> {
+    pub fn keys(&self) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare("SELECT key FROM cases ORDER BY key")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn paused_since(&self) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT started FROM kad_pauses WHERE resumed IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn pauses(&self) -> Result<Vec<Pause>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT started, text, resumed FROM kad_pauses ORDER BY rowid")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Pause {
+                started: row.get(0)?,
+                text: row.get(1)?,
+                resumed: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn pause(&self, started: &str, text: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO kad_pauses(started, text) VALUES (?1, ?2)",
+            params![started, text],
+        )?;
+        Ok(())
+    }
+
+    pub fn resume(&self, started: &str, resumed: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE kad_pauses SET resumed=?2 WHERE started=?1 AND resumed IS NULL",
+            params![started, resumed],
+        )?;
         Ok(())
     }
 }
