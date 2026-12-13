@@ -51,8 +51,9 @@ function history(mode, key, n) {
         "Об отложении судебного заседания", "Дата и время судебного заседания 30.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
     const independent = move.replace("Об отложении", "О назначении");
     if (mode.startsWith("cancel_")) {
-        const order = mode === "cancel_first" ? "039" : "041";
-        return row("00000000-0000-4000-8000-000000000" + order, "10.01.2030",
+        const order = mode.startsWith("cancel_first") ? "039" : "041";
+        const next = mode.endsWith("_new") ? independent.replace("000041", "000042") : "";
+        return next + row("00000000-0000-4000-8000-000000000" + order, "10.01.2030",
             "Определение", "Об отмене судебного заседания") + initial + pager;
     }
     if (mode === "overlap") return independent + initial + pager;

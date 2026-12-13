@@ -276,11 +276,20 @@ fn offline_database_cannot_be_reused_for_website_reads() {
 #[test]
 #[ignore = "Отдельный шаг GitHub Actions с Chromium"]
 fn same_day_cancellation_and_appointment_require_review_in_any_id_order() {
-    for mode in ["cancel_first", "cancel_last"] {
+    for mode in [
+        "cancel_first",
+        "cancel_last",
+        "cancel_first_new",
+        "cancel_last_new",
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let answer = read(tmp.path(), &selected(), mode);
         let message = only(&answer);
         assert_eq!(message["files"], json!([]), "{mode}");
         assert!(message["text"].as_str().unwrap().contains("сверки"));
+        if mode.ends_with("_new") {
+            let text = message["text"].as_str().unwrap();
+            assert!(text.contains("28.01.2030") && text.contains("30.01.2030"));
+        }
     }
 }
