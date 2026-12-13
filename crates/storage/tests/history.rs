@@ -772,7 +772,8 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
         .unwrap();
     let mut db = Store::open(&path).unwrap();
     let batch = db.delivery(&id).unwrap();
-    assert!(batch.finish(attempt, Outcome::Accepted).is_err());
+    let result = batch.finish(attempt, Outcome::Accepted, "Выбор времени", Some(&label));
+    assert!(result.is_err());
     drop(db);
     let mut db = Store::open(&path).unwrap();
     let restored = db.delivery(&id).unwrap();

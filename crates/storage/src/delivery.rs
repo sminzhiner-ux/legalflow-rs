@@ -129,7 +129,13 @@ impl Delivery<'_> {
     }
 
     /// Граница фиксации ответа. При потере транзакции остаётся неизвестный исход.
-    pub fn finish(self, id: i64, outcome: Outcome) -> Result<()> {
+    pub fn finish(
+        self,
+        id: i64,
+        outcome: Outcome,
+        summary: &str,
+        calendar_label: Option<&str>,
+    ) -> Result<()> {
         let attempt = self
             .attempts
             .last()
@@ -142,11 +148,11 @@ impl Delivery<'_> {
                     .execute("INSERT INTO pending(report_id) VALUES (?1)", [attempt.job])?;
                 "rejected"
             }
-            Outcome::Unknown => return Ok(()),
+            Outcome::Unknown => "unknown",
         };
         self.tx.execute(
-            "UPDATE attempts SET outcome=?2 WHERE id=?1",
-            params![id, value],
+            "UPDATE attempts SET outcome=?2, summary=?3, calendar_label=?4 WHERE id=?1",
+            params![id, value, summary, calendar_label],
         )?;
         self.tx.commit()?;
         Ok(())

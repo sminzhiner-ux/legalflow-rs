@@ -1,7 +1,7 @@
 //! Одно актуальное сообщение владельцу из очереди одного заседания.
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Fact, Hearing, Identity, Source, Status};
-use legalflow_storage::{Attempt, Outcome, Store};
+use legalflow_storage::{Attempt, Delivery, Outcome, Store};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
@@ -117,21 +117,27 @@ fn previous_calendars(attempts: &[Attempt], job: i64) -> Vec<&str> {
     dates
 }
 
-fn summary(hearing: &Hearing, previous: &[&str], expired: bool) -> String {
+fn details(batch: &Delivery<'_>, job: i64, now: DateTime<Utc>) -> Option<(String, Option<String>)> {
+    let hearing = batch.history().hearing();
+    let previous = previous_calendars(batch.attempts(), job);
     let before = hearing.before_current_act();
     let current = hearing.status();
-    let mut text = describe(&before, &current, previous);
+    let mut text = describe(&before, &current, &previous);
     if let Status::Scheduled(_) = current {
         if hearing.selected().is_some() {
             text.push_str(" Время подтверждено юристом.");
         } else if hearing.resolved_by_act() {
             text.push_str(" Время выбрано по тексту определения.");
         }
-        if expired {
+        if hearing.upcoming(now).is_none() {
+            if previous.is_empty() {
+                return None;
+            }
             text.push_str(" Указанное время уже прошло. Новый файл не выдаётся.");
         }
     }
-    text
+    let date = hearing.calendar_slot(now).map(|s| s.label());
+    Some((text, date))
 }
 
 fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
@@ -178,21 +184,17 @@ pub fn deliver(
     let Some(&job) = batch.pending().last() else {
         return Ok(());
     };
-    let hearing = batch.history().hearing();
-    let previous = previous_calendars(batch.attempts(), job);
-    let expired = matches!(hearing.status(), Status::Scheduled(_))
-        && hearing.upcoming(context.as_of).is_none();
-    if (expired && previous.is_empty())
-        || batch
-            .attempts()
-            .iter()
-            .any(|a| a.job == job && a.outcome != Outcome::Rejected)
+    if batch
+        .attempts()
+        .iter()
+        .any(|a| a.job == job && a.outcome != Outcome::Rejected)
     {
         return batch.retire();
     }
-    let title = summary(hearing, &previous, expired);
+    let Some((title, date)) = details(&batch, job, context.as_of) else {
+        return batch.retire();
+    };
     let at = context.as_of.to_rfc3339();
-    let date = hearing.calendar_slot(context.as_of).map(|s| s.label());
     let attempt = batch.start(job, &context.recipient, &at, &title, date.as_deref())?;
     transmit(store, context, attempt, send)
 }
@@ -209,17 +211,19 @@ fn transmit(
     let Some(last) = current.attempts().last() else {
         return Ok(());
     };
-    if !context.permitted() || !current.pending().is_empty() || last.id != attempt {
+    if !context.permitted()
+        || !current.pending().is_empty()
+        || last.id != attempt
+        || last.outcome != Outcome::Unknown
+    {
         return Ok(());
     }
-    let hearing = current.history().hearing();
-    let expired = matches!(hearing.status(), Status::Scheduled(_))
-        && hearing.upcoming(context.as_of).is_none();
-    let previous = previous_calendars(current.attempts(), last.job);
-    let title = summary(hearing, &previous, expired);
-    let notice = message(context, hearing, &title);
+    let Some((title, date)) = details(&current, last.job, context.as_of) else {
+        return Ok(());
+    };
+    let notice = message(context, current.history().hearing(), &title);
     if let Some(outcome) = send(notice) {
-        current.finish(attempt, outcome)?;
+        current.finish(attempt, outcome, &title, date.as_deref())?;
     }
     Ok(())
 }
@@ -251,9 +255,9 @@ mod tests {
         let cancel: Entry = serde_json::from_value(data["reports"][0].take())?;
         db.record(id, 1, &cancel)?;
         let batch = db.delivery(id)?;
-        let title = summary(batch.history().hearing(), &[], false);
-        assert!(title.contains("25.01.2030"));
         let job = *batch.pending().last().unwrap();
+        let (title, _) = details(&batch, job, context.as_of).unwrap();
+        assert!(title.contains("25.01.2030"));
         let at = context.as_of.to_rfc3339();
         let attempt = batch.start(job, "owner", &at, &title, None)?;
         let mail = check(include_str!("../../../examples/recovered.json"))?;
