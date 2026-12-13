@@ -71,6 +71,38 @@ fn court_text_sets_time_without_confirmation_in_either_order() {
 }
 
 #[test]
+fn earlier_source_times_remain_visible_after_automatic_choice_and_cancellation() {
+    for reverse in [false, true] {
+        check_cancelled_history(reverse);
+    }
+}
+
+fn check_cancelled_history(reverse: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = automatic();
+    let mut cancel = data["reports"][1].clone();
+    cancel["act_id"] = "a3".into();
+    cancel["record_id"] = "k3".into();
+    cancel["act"] = "Отмена заседания".into();
+    cancel["order"] = 3.into();
+    cancel["decision"] = json!({"kind":"cancelled"});
+    if reverse {
+        data["reports"].as_array_mut().unwrap().swap(1, 2);
+    }
+    data["reports"].as_array_mut().unwrap().push(cancel);
+    success(run(dir.path(), &data, "replay", true));
+    data["reports"] = json!([]);
+    let plan = success(run(dir.path(), &data, "replay", true));
+    assert!(plan.lines().last().unwrap().contains("отменено"));
+    let times = [("КАД k2", "28.01.2030 10:00"), ("text-2", "28.01.2030 11:00")];
+    for (source, time) in times {
+        assert!(plan.lines().any(|s| s.contains(source) && s.contains(time)));
+    }
+    assert!(plan.contains("по тексту определения"));
+    assert!(!run(dir.path(), &data, "calendar", true).status.success());
+}
+
+#[test]
 fn contradictory_act_texts_or_unclear_zone_do_not_supply_a_time() {
     let dir = tempfile::tempdir().unwrap();
     for zone in ["Europe/Moscow", "unknown", "Asia/Yekaterinburg"] {
@@ -117,6 +149,15 @@ fn automatic_time_can_be_corrected_even_without_a_disagreement() {
             line.contains("Отмена правки") && line.contains("12:30") && line.contains("10:00")
         }));
         assert!(calendar(&data).contains("SEQUENCE:4\r\n"));
+        assert!(replay(&data).contains("Проверьте прежнюю запись в календаре"));
+        edit(
+            &mut data,
+            15,
+            json!({"kind":"manual","local":"2030-01-28T12:30:00"}),
+        );
+        replay(&data);
+        edit(&mut data, 16, json!({"kind":"automatic"}));
+        assert!(replay(&data).contains("Проверьте прежнюю запись в календаре"));
     }
 }
 

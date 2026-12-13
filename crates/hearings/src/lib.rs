@@ -272,9 +272,9 @@ impl Hearing {
             return false;
         };
         self.selected().is_none()
-            && self.current_facts().any(|(fact, _, _)| {
-                matches!(fact, Fact::Scheduled(slot) if slot.start != current.start)
-            })
+            && self.current_facts().any(
+                |(fact, _, _)| matches!(fact, Fact::Scheduled(slot) if slot.start != current.start),
+            )
     }
 
     pub fn upcoming(&self, now: DateTime<Utc>) -> Option<Slot> {
