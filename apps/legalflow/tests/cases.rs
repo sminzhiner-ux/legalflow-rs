@@ -897,3 +897,31 @@ fn old_payload_without_first_attempt_keeps_its_receipt_and_mode() {
     assert_eq!(result["cases"][0]["mode"], "monitor");
     assert_eq!(result["received"], json!([]));
 }
+
+#[test]
+fn owner_without_case_notifications_still_receives_service_alert_and_processes_mail() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    let first = run(dir, &input);
+    postpone(&mut input);
+    input["chat"]["subscribed"] = json!(false);
+    let mut tick = sweep(&input, "2030-01-15T09:00:00Z");
+    tick["cards"][0]["kad"] = json!({"confirmation_required":true});
+    let paused = run(dir, &tick);
+    assert_eq!(only(&paused)["files"], json!([]));
+    let mut mail = action(&input, "mail", &first["link"]);
+    mail["as_of"] = json!("2030-01-15T10:00:00Z");
+    let result = run(dir, &mail);
+    assert_eq!(result["calls"], json!(["Почта"]));
+    assert_eq!(result["mail_success"], mail["as_of"]);
+    assert_eq!(result["mail_count"], 2);
+    assert_eq!(result["received"], json!([]));
+    assert_eq!(result["confirmed"], first["confirmed"]);
+    let mut resume = sweep(&input, "2030-01-15T11:00:00Z");
+    resume["restore"] = paused["paused_since"].clone();
+    resume["chat"]["subscribed"] = json!(true);
+    let done = run(dir, &resume);
+    assert_eq!(done["received"], json!([]));
+    assert_eq!(done["cases"][0]["confirmed"], first["confirmed"]);
+}

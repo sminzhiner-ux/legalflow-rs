@@ -123,8 +123,9 @@ impl Request {
                 && case.mode == Some(Mode::Monitor)
             {
                 let mut view = case.view();
-                if case.behind(round) {
-                    view["gap"] = json!({"from": case.kad.gap_start(), "to": self.as_of});
+                if case.behind(round) || case.kad.warning().is_some() {
+                    let end = case.kad.attempted().unwrap_or(self.as_of).max(self.as_of);
+                    view["gap"] = json!({"from": case.kad.gap_start(), "to": end});
                     if paused.is_some() {
                         view["pause"] = json!(PAUSED);
                     }
