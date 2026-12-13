@@ -73,11 +73,13 @@ module.exports = mode => ({
                         const [, path, key, n] = url.pathname.split("/");
                         if (path === "history") {
                             const status = n === "2" && mode === "limit" ? 429 : 200;
-                            return {status: () => status, payload: {status, body: history(mode, key, Number(n))}};
+                            return {status: () => status, dispose: async () => {},
+                                payload: {status, body: history(mode, key, Number(n))}};
                         }
                         if (url.href !== "https://kad.arbitr.ru/Card/" + id &&
                             url.href !== "https://kad.arbitr.ru/Card?number=A00-001/2030") throw Error();
-                        return {status: () => 200, payload: {contentType: "text/html", body: page(mode)}};
+                        return {status: () => 200, dispose: async () => {},
+                            payload: {contentType: "text/html", body: page(mode)}};
                     }
                 }));
                 return context;

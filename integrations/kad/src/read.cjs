@@ -4,7 +4,7 @@ const { readFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const inspect = require("./page.cjs");
-const { events } = require("./events.cjs");
+const { events, linkAppointments } = require("./events.cjs");
 const input = JSON.parse(readFileSync(0, "utf8"));
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const hash = fields => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
@@ -13,6 +13,7 @@ const origin = "https://kad.arbitr.ru";
 let browser;
 let blocked = false;
 let network = false;
+let loading = 0;
 
 async function connect() {
     browser = await chromium.launch({
@@ -32,11 +33,15 @@ async function connect() {
         const read = ["xhr", "fetch"].includes(type);
         const asset = ["stylesheet", "script", "image", "font"].includes(type);
         if (blocked || url.origin !== origin || url.username || url.password ||
-            !(top || read || asset) || !(request.method() === "GET" || (read && request.method() === "POST")) ||
-            /\/(?:PdfDocument|PrintCard|Download)\//i.test(url.pathname)) return route.abort();
+            !(top || read || asset) || request.method() !== "GET" ||
+            /\/(?:PdfDocument|PrintCard|Download)\//i.test(url.pathname)) {
+            return route.abort().catch(() => {});
+        }
+        if (read) loading++;
+        let response;
         try {
             // Запрещаем следование редиректам ещё до запроса по новому адресу.
-            const response = await route.fetch({maxRedirects: 0, timeout: 18000});
+            response = await route.fetch({maxRedirects: 0, timeout: 18000});
             const status = response.status();
             if ([401, 403, 429].includes(status)) blocked = true;
             if (status >= 300 && !asset) network = true;
@@ -45,6 +50,9 @@ async function connect() {
         } catch {
             if (!asset) network = true;
             await route.abort().catch(() => {});
+        } finally {
+            if (read) loading--;
+            if (response) await response.dispose().catch(() => {});
         }
     });
     const page = await context.newPage();
@@ -62,11 +70,21 @@ async function connect() {
 async function snapshot(page, expected, section, target, action) {
     const end = Date.now() + 13000;
     do {
-        requireValid(!blocked && !network && page.url() === input.address);
-        const result = await page.evaluate(inspect, {section, target, action});
+        requireValid(!blocked && page.url() === input.address);
+        if (network) {
+            const check = await page.evaluate(inspect, {});
+            if (check.status === "confirmation") blocked = true;
+            throw Error();
+        }
+        if (loading) {
+            await delay(220);
+            continue;
+        }
+        const result = await page.evaluate(inspect, {section, target, action, expected});
         if (result.status === "confirmation") blocked = true;
         if (result.status !== "pending") {
-            requireValid(result.status === "ok" && (!expected || hash(result.profile) === expected));
+            requireValid(result.status === "ok" && page.url() === input.address &&
+                (!expected || JSON.stringify(result.profile) === expected));
             return result;
         }
         await delay(220);
@@ -101,7 +119,9 @@ function profiles(profile) {
 
 async function load(page) {
     const {profile} = await snapshot(page);
-    const expected = hash(profile);
+    const expected = JSON.stringify(profile);
+    await delay(300);
+    await snapshot(page, expected);
     const options = profiles(profile);
     const groups = profile.groups;
     if (!input.selected && groups.length > 1) return options;
@@ -134,6 +154,7 @@ async function load(page) {
     }
     await snapshot(page, expected);
     requireValid(!blocked && !network);
+    linkAppointments(history);
     card.kad = {complete: true, events: history};
     return [card];
 }

@@ -1,6 +1,6 @@
 // Выполняется в странице. Вызов получает только ключ раздела и номер страницы.
 // Возвращаем обычные поля, без HTML, ссылок на документы и реквизитов доступа.
-module.exports = function inspect({ section, target, action }) {
+module.exports = function inspect({ section, target, action, expected }) {
     const all = (parent, selector) => Array.from(parent.querySelectorAll(selector));
     const visible = node => node.getClientRects().length && node.checkVisibility({
         opacityProperty: true, visibilityProperty: true
@@ -18,8 +18,9 @@ module.exports = function inspect({ section, target, action }) {
         return {status: "confirmation"};
     }
     if (document.readyState !== "complete") return loading;
-    const headers = shown(document, ".js-chrono-item-header");
+    const headers = all(document, ".js-chrono-item-header");
     if (!headers.length) return loading;
+    if (!headers.every(visible)) return fail;
     const caseNos = shown(document, ".js-case-header-case_num").map(text)
         .filter(s => /^[АA]\d{1,3}-\d{1,10}\/\d{4}$/i.test(s));
     const sameHost = link => link.origin === "https://kad.arbitr.ru";
@@ -49,6 +50,7 @@ module.exports = function inspect({ section, target, action }) {
     }
     if (!parties.length) return fail;
     const profile = {card, number: caseNos[0], groups, parties};
+    if (expected && JSON.stringify(profile) !== expected) return fail;
     const snapshot = {status: "ok", profile};
     if (!section) return snapshot;
     const index = groups.findIndex(g => g.id === section);
