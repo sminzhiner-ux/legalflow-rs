@@ -243,6 +243,8 @@ fn automatic_resolution_explains_both_times_and_expired_dates_have_no_invitation
     let report = deliver(dir, &input, "accepted");
     let message = only(&report);
     let text = message["text"].as_str().unwrap();
+    assert!(text.contains("25.01.2030 10:00"), "{text}");
+    assert!(text.contains("перенесено"), "{text}");
     assert!(text.contains("28.01.2030 10:00"));
     assert!(text.contains("28.01.2030 11:00"));
     assert!(text.contains("по тексту определения"));
@@ -255,4 +257,19 @@ fn automatic_resolution_explains_both_times_and_expired_dates_have_no_invitation
     let report = deliver(dir, &expired, "accepted");
     assert_eq!(report["received"], json!([]));
     assert_eq!(report["waiting"], 0);
+}
+
+#[test]
+fn manual_time_keeps_both_dates_of_an_unsent_move() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let data = example("review");
+    let mut input = example("telegram");
+    input["hearing"] = data["hearing"].clone();
+    run(dir, "replay", &data);
+    let report = deliver(dir, &input, "accepted");
+    let text = only(&report)["text"].as_str().unwrap();
+    assert!(text.contains("25.01.2030 10:00"), "{text}");
+    assert!(text.contains("28.01.2030 11:00"), "{text}");
+    assert!(text.contains("перенесено") && text.contains("юристом"));
 }
