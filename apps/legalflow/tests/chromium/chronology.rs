@@ -258,3 +258,51 @@ fn public_link_keeps_control_on_a_verified_choice_after_rollback() {
     let retry = run(dir, &schedule("2030-01-15T09:00:00Z"));
     assert!(file(&retry).contains("DTSTART:20300128T080000Z"));
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn motion_type_stays_visible_when_its_title_only_names_the_requested_action() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, SOURCE).unwrap();
+    assert_eq!(control(dir, PUBLIC)["kad_count"], 40);
+    let motion = CHANGE.replace("Определение", "Ходатайство");
+    fs::write(path, changed().replace(CHANGE, &motion)).unwrap();
+    let result = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    let text = only(&result)["text"].as_str().unwrap();
+    assert!(text.contains("Ходатайство · Об отложении судебного заседания"));
+    assert_eq!(only(&result)["files"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn cancellation_with_a_conflicting_date_blocks_both_kinds_of_entry() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, SOURCE).unwrap();
+    let initial = control(dir, PUBLIC);
+    assert_eq!(initial["kad_count"], 40);
+    let cancel = CHANGE.replace("Об отложении", "Об отмене");
+    for (kind, at) in [
+        ("Определение", "2030-01-15T09:00:00Z"),
+        ("Судебное заседание", "2030-01-15T09:05:00Z"),
+    ] {
+        let row = cancel.replace("Определение", kind);
+        fs::write(&path, changed().replace(CHANGE, &row)).unwrap();
+        let result = run(dir, &schedule(at));
+        assert_eq!(result["received"], json!([]), "{kind}");
+        let case = &result["cases"][0];
+        assert_eq!(case["kad_success"], initial["kad_success"]);
+        assert!(case["warning"].is_string());
+    }
+    let clear = cancel.replace(
+        "Судебное заседание 30.01.2030 в 11:00, зал 7",
+        "Судебное заседание отменено",
+    );
+    fs::write(path, changed().replace(CHANGE, &clear)).unwrap();
+    let result = run(dir, &schedule("2030-01-15T09:10:00Z"));
+    assert_eq!(only(&result)["files"], json!([]));
+    assert!(only(&result)["text"].as_str().unwrap().contains("Отменено"));
+}
