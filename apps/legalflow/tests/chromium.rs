@@ -348,3 +348,36 @@ fn mail_only_preview_shows_the_page_and_monitor_keeps_its_saved_deadline() {
     let saved = run(dir, &evening);
     assert_eq!(saved["cases"][0]["deadlines"], first["deadlines"]);
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn rejected_session_on_first_read_keeps_only_the_choice_until_recovery() {
+    let tmp = pages();
+    let dir = tmp.path();
+    // Второе заседание не пройдёт проверку после записи первого в транзакции.
+    let broken = moved().replace(MOVE, &MOVE.replace("session\"", "z.invalid\""));
+    fs::write(dir.join(CARD), broken).unwrap();
+    let failed = control(dir, FIRST);
+    assert_eq!(failed["mode"], "monitor", "{failed}");
+    assert_eq!(failed["client"], "seller");
+    assert_eq!(failed["kad_count"], 0);
+    assert!(failed["kad_success"].is_null());
+    assert!(failed["warning"].is_string());
+    assert_eq!(failed["gap"]["from"], "2030-01-15T03:30:00Z");
+    assert_eq!(failed["received"], json!([]));
+    assert_eq!(failed["confirmed"], json!([]));
+    {
+        let mut db = legalflow_storage::Store::open(&dir.join("db")).unwrap();
+        let tx = db.case_session().unwrap();
+        let ids = tx.identities("romashka11.first.demo.").unwrap();
+        assert!(ids.is_empty());
+    }
+    fs::write(dir.join(CARD), INITIAL).unwrap();
+    let retry = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert_eq!(retry["calls"], json!([FIRST]));
+    assert_eq!(retry["cases"][0]["kad_count"], 40);
+    assert!(only(&retry)["text"].as_str().unwrap().contains("сводка"));
+    assert!(file(&retry).contains("DTSTART:20300128T080000Z"));
+    let again = run(dir, &schedule("2030-01-15T15:00:00Z"));
+    assert_eq!(again["received"], json!([]));
+}
