@@ -319,6 +319,31 @@ fn acts() -> Vec<Entry> {
 }
 
 #[test]
+fn one_warning_for_act_time_and_no_duplicate_after_reopen() {
+    for positions in [[0, 1, 2, 2, 1], [0, 2, 1, 1, 2]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automatic.db");
+        let id = identity("a");
+        let mut data: serde_json::Value =
+            serde_json::from_str(include_str!("../../../examples/automatic.json")).unwrap();
+        let entries: Vec<Entry> = serde_json::from_value(data["reports"].take()).unwrap();
+        for (index, entry) in positions.into_iter().enumerate() {
+            let mut db = Store::open(&path).unwrap();
+            let (_, change) = db.record(&id, index as u32 + 1, &entries[entry]).unwrap();
+            assert_eq!(change.is_some(), index < 3);
+        }
+        let history = Store::read_only(&path).unwrap().load(&id).unwrap();
+        let now = "2030-01-20T00:00:00Z".parse().unwrap();
+        let file = history.hearing().calendar(now).unwrap();
+        assert!(file.contains("DTSTART:20300128T080000Z"));
+        assert_eq!(saved(&path), (1, 3, 3, 5));
+        let mut db = Store::open(&path).unwrap();
+        db.record(&id, 6, &cancel()).unwrap();
+        assert!(db.load(&id).unwrap().hearing().calendar(now).is_none());
+    }
+}
+
+#[test]
 fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("review.db");

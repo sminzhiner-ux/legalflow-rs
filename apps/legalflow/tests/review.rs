@@ -6,6 +6,10 @@ fn example() -> Value {
     serde_json::from_str(include_str!("../../../examples/review.json")).unwrap()
 }
 
+fn automatic() -> Value {
+    serde_json::from_str(include_str!("../../../examples/automatic.json")).unwrap()
+}
+
 fn run(dir: &Path, data: &Value, command: &str, save: bool) -> Output {
     let path = dir.join("review.json");
     std::fs::write(&path, data.to_string()).unwrap();
@@ -27,6 +31,59 @@ fn edit(data: &mut Value, hour: u8, action: Value) {
         "act_id":"a2", "author":"Юрист Б",
         "edited_at":format!("2030-01-11T{hour}:00:00Z"), "action":action
     }));
+}
+
+#[test]
+fn court_text_sets_time_without_confirmation_in_either_order() {
+    for reverse in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let replay = |d: &Value| success(run(dir.path(), d, "replay", true));
+        let file = |d: &Value| success(run(dir.path(), d, "calendar", true));
+        let mut data = automatic();
+        if reverse {
+            data["reports"].as_array_mut().unwrap().swap(1, 2);
+        }
+        replay(&data);
+        let plan = replay(&data);
+        assert!(plan.contains("Расхождение") && plan.contains("10:00"));
+        assert!(plan.contains("по тексту определения"));
+        assert!(plan.lines().last().unwrap().contains("28.01.2030 11:00"));
+        assert!(!plan.contains("Требуется сверка"));
+        let calendar = file(&data);
+        assert!(calendar.contains("DTSTART:20300128T080000Z"));
+        let unfolded = calendar.replace("\r\n ", "");
+        assert!(unfolded.contains("по тексту определения"));
+        assert_eq!(calendar, success(run(dir.path(), &data, "calendar", false)));
+        if !reverse {
+            assert!(calendar.contains("SEQUENCE:3\r\n"));
+        }
+        edit(
+            &mut data,
+            13,
+            json!({"kind":"manual","local":"2030-01-28T12:30:00"}),
+        );
+        replay(&data);
+        assert!(file(&data).contains("DTSTART:20300128T093000Z"));
+        edit(&mut data, 14, json!({"kind":"automatic"}));
+        assert!(replay(&data).lines().last().unwrap().contains("11:00"));
+        assert!(file(&data).contains("DTSTART:20300128T080000Z"));
+    }
+}
+
+#[test]
+fn contradictory_act_texts_or_unclear_zone_do_not_supply_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    for zone in ["Europe/Moscow", "unknown", "Asia/Yekaterinburg"] {
+        let mut data = automatic();
+        let mut text = data["reports"][2].clone();
+        text["record_id"] = "other".into();
+        text["decision"]["local"] = "2030-01-28T12:00:00".into();
+        text["decision"]["zone"] = zone.into();
+        data["reports"].as_array_mut().unwrap().push(text);
+        let plan = success(run(dir.path(), &data, "replay", false));
+        assert!(plan.contains("нужна сверка"));
+        assert!(!run(dir.path(), &data, "calendar", false).status.success());
+    }
 }
 
 #[test]
