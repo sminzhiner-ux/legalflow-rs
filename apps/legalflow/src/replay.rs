@@ -1,6 +1,6 @@
 //! Локальная проверка одной истории без сети и рабочей базы.
 use chrono::{DateTime, Utc};
-use legalflow_hearings::{Action, Change, Fact, Hearing, Identity, Slot, Source, Status};
+use legalflow_hearings::{Action, Change, Decision, Fact, Hearing, Identity, Slot, Source, Status};
 use legalflow_matching::{Entry, History, Link};
 use legalflow_storage::Store;
 use serde::Deserialize;
@@ -23,7 +23,7 @@ fn source_name(source: Source) -> &'static str {
         Source::Kad => "КАД",
         Source::Mail => "Почта",
         Source::Pdf => "PDF",
-        Source::ActText => "Текст определения",
+        Source::ActText => "Время по тексту определения",
     }
 }
 
@@ -78,9 +78,16 @@ fn origins(output: &mut String, history: &History) {
                 }
             }
         };
+        let detail = match &record.decision {
+            Some(Decision::Scheduled { local, .. }) => {
+                format!(" · в источнике указано {}", local.format("%d.%m.%Y %H:%M"))
+            }
+            Some(Decision::Cancelled {}) => " · отмена заседания".to_string(),
+            _ => String::new(),
+        };
         writeln!(
             output,
-            "{label} · {source} {} · {} · дата акта {} · получено {}",
+            "{label} · {source} {} · {} · дата акта {} · получено {}{detail}",
             record.record_id,
             record.act,
             record.act_date.format("%d.%m.%Y"),
@@ -193,11 +200,7 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
             "Расхождение. Время выбрано по тексту определения. Проверьте прежнюю запись в календаре."
         )
         .unwrap();
-        review_details(&mut history, hearing);
-    }
-    if hearing.selected().is_some()
-        || (hearing.status() == Status::Review && !hearing.revisions().is_empty())
-    {
+    } else if !hearing.revisions().is_empty() {
         writeln!(history, "Проверьте прежнюю запись в календаре.").unwrap();
     }
     if hearing.calendar_limit_reached() && hearing.upcoming(input.as_of).is_some() {

@@ -94,7 +94,10 @@ fn check_cancelled_history(reverse: bool) {
     data["reports"] = json!([]);
     let plan = success(run(dir.path(), &data, "replay", true));
     assert!(plan.lines().last().unwrap().contains("отменено"));
-    let times = [("КАД k2", "28.01.2030 10:00"), ("text-2", "28.01.2030 11:00")];
+    let times = [
+        ("КАД k2", "28.01.2030 10:00"),
+        ("text-2", "28.01.2030 11:00"),
+    ];
     for (source, time) in times {
         assert!(plan.lines().any(|s| s.contains(source) && s.contains(time)));
     }
