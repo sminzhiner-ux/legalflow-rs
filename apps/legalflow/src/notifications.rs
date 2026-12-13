@@ -1,7 +1,7 @@
 //! Одно актуальное сообщение владельцу из очереди одного заседания.
 use chrono::{DateTime, Utc};
-use legalflow_hearings::{Fact, Hearing, Identity, Slot, Source, Status};
-use legalflow_storage::{Delivery, Outcome, Store};
+use legalflow_hearings::{Fact, Hearing, Identity, Source, Status};
+use legalflow_storage::{Attempt, Outcome, Store};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
@@ -47,28 +47,39 @@ pub fn source_name(source: Source) -> &'static str {
     }
 }
 
-pub fn describe(before: &Status, after: &Status) -> String {
-    match (before, after) {
+pub fn describe(before: &Status, after: &Status, previous: &[&str]) -> String {
+    let mut text = match (before, after) {
         (Status::Scheduled(old), Status::Scheduled(new)) => {
             let title = if old.start == new.start {
                 "Изменились сведения о заседании"
             } else {
                 "Заседание перенесено"
             };
-            format!(
-                "{title}. Было {}. Стало {}. Проверьте календарь.",
-                old.label(),
-                new.label()
-            )
+            format!("{title}. Было {}. Стало {}.", old.label(), new.label())
         }
         (_, Status::Scheduled(slot)) => format!("Назначено заседание. {}", slot.label()),
         (Status::Scheduled(old), Status::Cancelled) => {
-            format!("Отменено заседание {}. Проверьте календарь.", old.label())
+            format!("Отменено заседание {}.", old.label())
         }
-        (_, Status::Cancelled) => "Заседание отменено. Проверьте календарь.".into(),
-        (_, Status::Review) => "Требуется сверка. Проверьте календарь.".into(),
+        (_, Status::Cancelled) => "Заседание отменено.".into(),
+        (_, Status::Review) => "Требуется сверка.".into(),
         (_, Status::Empty) => unreachable!("у обработанного заседания есть основание"),
+    };
+    let mentioned = match (before, after) {
+        (Status::Scheduled(old), Status::Cancelled | Status::Scheduled(_)) => Some(old.label()),
+        _ => None,
+    };
+    let mut added = false;
+    for &label in previous {
+        if mentioned.as_deref() != Some(label) {
+            write!(text, " Проверьте запись в календаре на {label}.").unwrap();
+            added = true;
+        }
     }
+    if !added && (mentioned.is_some() || !matches!(after, Status::Scheduled(_))) {
+        text.push_str(" Проверьте календарь.");
+    }
+    text
 }
 
 pub fn review_details(history: &mut String, hearing: &Hearing) {
@@ -85,51 +96,42 @@ pub fn review_details(history: &mut String, hearing: &Hearing) {
     }
 }
 
-fn previous_calendar<'a>(batch: &'a Delivery<'_>, job: i64) -> Option<&'a Slot> {
-    batch
-        .attempts
-        .iter()
-        .rev()
-        .filter(|a| a.job < job && a.outcome != Outcome::Rejected)
-        .find_map(|a| {
-            let (_, change) = batch.changes.iter().find(|(id, _)| *id == a.job)?;
-            match &change.after {
-                Status::Scheduled(slot) => Some(slot),
-                _ => None,
-            }
-        })
+// Для неизвестных исходов сохраняем и возможную запись, и последнюю
+// подтверждённую. Явный отказ не мог оставить файл у получателя.
+fn previous_calendars(attempts: &[Attempt], job: i64) -> Vec<&str> {
+    let mut dates = Vec::new();
+    for attempt in attempts.iter().rev() {
+        if attempt.job >= job || attempt.outcome == Outcome::Rejected {
+            continue;
+        }
+        let Some(label) = attempt.calendar_label.as_deref() else {
+            continue;
+        };
+        if !dates.contains(&label) {
+            dates.push(label);
+        }
+        if attempt.outcome == Outcome::Accepted {
+            break;
+        }
+    }
+    dates
 }
 
-fn summary(batch: &Delivery<'_>, job: i64) -> Result<String> {
-    let hearing = batch.history.hearing();
-    let (last, change) = batch.changes.last().ok_or("Нет изменения для отправки")?;
-    if job != *last {
-        return Err("Задание расходится с историей".into());
-    }
+fn summary(hearing: &Hearing, previous: &[&str], expired: bool) -> String {
+    let before = hearing.before_current_act();
     let current = hearing.status();
-    let previous = previous_calendar(batch, job);
-    let mut text = match &current {
-        Status::Cancelled if previous.is_some() => match &change.before {
-            Status::Scheduled(old) => format!("Отменено заседание {}.", old.label()),
-            _ => "Заседание отменено.".into(),
-        },
-        Status::Scheduled(slot) if hearing.selected().is_some() => {
-            format!("Время подтверждено юристом. {}.", slot.label())
+    let mut text = describe(before, &current, previous);
+    if let Status::Scheduled(_) = current {
+        if hearing.selected().is_some() {
+            text.push_str(" Время подтверждено юристом.");
+        } else if hearing.resolved_by_act() {
+            text.push_str(" Время выбрано по тексту определения.");
         }
-        Status::Scheduled(slot) if hearing.resolved_by_act() => {
-            format!("Время выбрано по тексту определения. {}.", slot.label())
+        if expired {
+            text.push_str(" Указанное время уже прошло. Новый файл не выдаётся.");
         }
-        _ => describe(&change.before, &current),
-    };
-    if let Some(old) = previous
-        && (current == Status::Cancelled
-            || !matches!(&change.before, Status::Scheduled(slot) if old == slot)
-            || hearing.selected().is_some())
-    {
-        let label = old.label();
-        write!(text, " Проверьте прежнюю запись в календаре - {label}.")?;
     }
-    Ok(text)
+    text
 }
 
 fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
@@ -140,9 +142,7 @@ fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
     );
     if hearing.resolved_by_act() || hearing.status() == Status::Review {
         if hearing.resolved_by_act() {
-            text.push_str(
-                "Сведения источников расходятся. Проверьте прежнюю запись в календаре.\n",
-            );
+            text.push_str("Сведения источников расходятся.\n");
         } else {
             text.push_str("Сведения неполны или противоречат друг другу. Файл приостановлен.\n");
         }
@@ -175,35 +175,39 @@ pub fn deliver(
         return Ok(());
     }
     let batch = store.delivery(&context.hearing)?;
-    let Some(&job) = batch.pending.last() else {
+    let Some(&job) = batch.pending().last() else {
         return Ok(());
     };
-    let hearing = batch.history.hearing();
+    let hearing = batch.history().hearing();
+    let previous = previous_calendars(batch.attempts(), job);
     let expired = matches!(hearing.status(), Status::Scheduled(_))
         && hearing.upcoming(context.as_of).is_none();
-    if expired
+    if (expired && previous.is_empty())
         || batch
-            .attempts
+            .attempts()
             .iter()
             .any(|a| a.job == job && a.outcome != Outcome::Rejected)
     {
         return batch.retire();
     }
-    let title = summary(&batch, job)?;
+    let title = summary(hearing, &previous, expired);
     let at = context.as_of.to_rfc3339();
-    let attempt = batch.start(job, &context.recipient, &at, &title)?;
+    let date = hearing.calendar_slot(context.as_of).map(|s| s.label());
+    let attempt = batch.start(job, &context.recipient, &at, &title, date.as_deref())?;
 
     // После фиксации попытки другой процесс мог принять новый акт.
     // Вторую блокировку держим только на время синхронной имитации без сети.
     let current = store.delivery(&context.hearing)?;
     if !context.permitted()
-        || !current.pending.is_empty()
-        || current.attempts.last().map(|a| a.id) != Some(attempt)
+        || !current.pending().is_empty()
+        || current.attempts().last().map(|a| a.id) != Some(attempt)
     {
         return Ok(());
     }
-    let title = summary(&current, job)?;
-    let notice = message(context, current.history.hearing(), &title);
+    let hearing = current.history().hearing();
+    let previous = previous_calendars(current.attempts(), job);
+    let title = summary(hearing, &previous, expired);
+    let notice = message(context, hearing, &title);
     if let Some(outcome) = send(notice) {
         current.finish(attempt, outcome)?;
     }

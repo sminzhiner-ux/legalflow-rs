@@ -262,15 +262,6 @@ fn save(
 }
 
 fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(History, u32)> {
-    restore_with(db, id, key, |_, _| {})
-}
-
-fn restore_with(
-    db: &Connection,
-    id: &Identity,
-    key: &str,
-    mut observe: impl FnMut(i64, Change),
-) -> Result<(History, u32)> {
     let mut history = History::new(id.clone())?;
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version >= 5 {
@@ -296,14 +287,11 @@ fn restore_with(
     if identity != serde_json::to_string(id)? {
         return Err("Не совпали реквизиты заседания".into());
     }
-    let mut statement =
-        db.prepare("SELECT id, payload FROM reports WHERE hearing=?1 ORDER BY id")?;
+    let mut statement = db.prepare("SELECT payload FROM reports WHERE hearing=?1 ORDER BY id")?;
     let mut rows = statement.query([key])?;
     while let Some(row) = rows.next()? {
-        let payload: String = row.get(1)?;
-        if let Some(change) = history.apply(serde_json::from_str(&payload)?)? {
-            observe(row.get(0)?, change);
-        }
+        let payload: String = row.get(0)?;
+        history.apply(serde_json::from_str(&payload)?)?;
     }
     if state != serde_json::to_string(&history.hearing().status())? {
         return Err("История расходится с сохранённым состоянием".into());

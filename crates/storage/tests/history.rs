@@ -728,11 +728,14 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
     let before = std::fs::read(&copy).unwrap();
     let mut db = Store::open(&path).unwrap();
     let batch = db.delivery(&id).unwrap();
-    assert_eq!(batch.pending, [1, 2, 3, 4]);
-    assert!(batch.attempts.is_empty());
-    assert_eq!(batch.history.hearing().revisions().len(), 1);
+    assert_eq!(batch.pending(), [1, 2, 3, 4]);
+    assert!(batch.attempts().is_empty());
+    assert_eq!(batch.history().hearing().revisions().len(), 1);
     let at = "2030-01-15T06:00:00Z";
-    let attempt = batch.start(4, "owner", at, "Выбор времени").unwrap();
+    let label = batch.history().hearing().selected().unwrap().label();
+    let attempt = batch
+        .start(4, "owner", at, "Выбор времени", Some(&label))
+        .unwrap();
     drop(db);
     assert_eq!(saved(&path), (1, 4, 0, 4));
     Connection::open(&path)
@@ -748,11 +751,12 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
     drop(db);
     let mut db = Store::open(&path).unwrap();
     let restored = db.delivery(&id).unwrap();
-    assert!(restored.pending.is_empty());
-    assert_eq!(restored.attempts[0].outcome, Outcome::Unknown);
+    assert!(restored.pending().is_empty());
+    assert_eq!(restored.attempts()[0].outcome, Outcome::Unknown);
+    assert_eq!(restored.attempts()[0].calendar_label, Some(label));
     let original = Store::read_only(&copy).unwrap().load(&id).unwrap();
     let calendar = |h: &legalflow_matching::History| h.hearing().calendar(at.parse().unwrap());
-    assert_eq!(calendar(&restored.history), calendar(&original));
+    assert_eq!(calendar(restored.history()), calendar(&original));
     let file = calendar(&original).unwrap();
     assert!(file.contains("DTSTART:20300128T080000Z"));
     assert_eq!(saved(&copy), (1, 4, 4, 4));

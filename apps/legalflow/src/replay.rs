@@ -25,7 +25,7 @@ fn show_change(output: &mut String, source: Source, event: RecordedChange) {
     if !event.resolved_by_act {
         let name = source_name(source);
         let change = event.change;
-        let text = describe(&change.before, &change.after);
+        let text = describe(&change.before, &change.after, &[]);
         writeln!(output, "{name} · {text}").unwrap();
     }
 }

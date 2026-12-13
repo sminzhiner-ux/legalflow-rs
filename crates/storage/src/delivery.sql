@@ -4,6 +4,7 @@ CREATE TABLE attempts (
     recipient TEXT NOT NULL,
     attempted_at TEXT NOT NULL,
     summary TEXT NOT NULL,
+    calendar_label TEXT,
     outcome TEXT NOT NULL CHECK (outcome IN ('unknown', 'accepted', 'rejected'))
 ) STRICT;
 

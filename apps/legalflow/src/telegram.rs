@@ -58,7 +58,7 @@ pub fn run(path: &OsStr, db: &Path) -> Result<String, String> {
         .delivery(&context.hearing)
         .map_err(|_| "Не удалось прочитать историю попыток.")?;
     let attempts: Vec<_> = batch
-        .attempts
+        .attempts()
         .iter()
         .map(|a| {
             let result = match a.outcome {
@@ -74,7 +74,7 @@ pub fn run(path: &OsStr, db: &Path) -> Result<String, String> {
         .collect();
     let report = json!({
         "attempts": attempts,
-        "waiting": batch.pending.len(),
+        "waiting": batch.pending().len(),
         "received": chat.received
     });
     serde_json::to_string_pretty(&report).map_err(|_| "Не удалось вывести отчёт.".into())

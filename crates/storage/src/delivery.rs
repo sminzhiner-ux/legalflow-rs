@@ -1,6 +1,6 @@
 //! Очередь и попытки одного заседания. Состав сообщения выбирает вызывающий сценарий.
-use super::{Result, Store, restore_with};
-use legalflow_hearings::{Change, Identity};
+use super::{Result, Store, restore};
+use legalflow_hearings::Identity;
 use legalflow_matching::History;
 use rusqlite::{Transaction, TransactionBehavior, params};
 
@@ -17,16 +17,16 @@ pub struct Attempt {
     pub recipient: String,
     pub at: String,
     pub summary: String,
+    pub calendar_label: Option<String>,
     pub outcome: Outcome,
 }
 
 /// Одна согласованная выборка под блокировкой записи.
 pub struct Delivery<'a> {
     tx: Transaction<'a>,
-    pub history: History,
-    pub changes: Vec<(i64, Change)>,
-    pub pending: Vec<i64>,
-    pub attempts: Vec<Attempt>,
+    history: History,
+    pending: Vec<i64>,
+    attempts: Vec<Attempt>,
 }
 
 impl Store {
@@ -35,8 +35,7 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = id.key();
-        let mut changes = Vec::new();
-        let (history, _) = restore_with(&tx, id, &key, |job, change| changes.push((job, change)))?;
+        let (history, _) = restore(&tx, id, &key)?;
         let pending = tx
             .prepare(
                 "SELECT p.report_id FROM pending p JOIN reports r ON r.id=p.report_id
@@ -47,7 +46,8 @@ impl Store {
         let mut attempts = Vec::new();
         {
             let mut statement = tx.prepare(
-                "SELECT a.id, a.report_id, a.recipient, a.attempted_at, a.summary, a.outcome
+                "SELECT a.id, a.report_id, a.recipient, a.attempted_at, a.summary,
+                        a.calendar_label, a.outcome
                  FROM attempts a JOIN reports r ON r.id=a.report_id
                  WHERE r.hearing=?1 ORDER BY a.id",
             )?;
@@ -59,7 +59,8 @@ impl Store {
                     recipient: row.get(2)?,
                     at: row.get(3)?,
                     summary: row.get(4)?,
-                    outcome: match row.get::<_, String>(5)?.as_str() {
+                    calendar_label: row.get(5)?,
+                    outcome: match row.get::<_, String>(6)?.as_str() {
                         "accepted" => Outcome::Accepted,
                         "rejected" => Outcome::Rejected,
                         "unknown" => Outcome::Unknown,
@@ -71,7 +72,6 @@ impl Store {
         Ok(Delivery {
             tx,
             history,
-            changes,
             pending,
             attempts,
         })
@@ -79,6 +79,18 @@ impl Store {
 }
 
 impl Delivery<'_> {
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    pub fn pending(&self) -> &[i64] {
+        &self.pending
+    }
+
+    pub fn attempts(&self) -> &[Attempt] {
+        &self.attempts
+    }
+
     fn remove_pending(&self) -> Result<()> {
         self.tx.execute(
             "DELETE FROM pending WHERE report_id IN (SELECT id FROM reports WHERE hearing=?1)",
@@ -94,15 +106,22 @@ impl Delivery<'_> {
     }
 
     /// Заменить выбранную очередь одной попыткой до обращения к каналу.
-    pub fn start(self, job: i64, recipient: &str, at: &str, summary: &str) -> Result<i64> {
+    pub fn start(
+        self,
+        job: i64,
+        recipient: &str,
+        at: &str,
+        summary: &str,
+        calendar_label: Option<&str>,
+    ) -> Result<i64> {
         if !self.pending.contains(&job) {
             return Err("Задание отсутствует в очереди заседания".into());
         }
         self.remove_pending()?;
         self.tx.execute(
-            "INSERT INTO attempts(report_id, recipient, attempted_at, summary, outcome)
-             VALUES (?1, ?2, ?3, ?4, 'unknown')",
-            params![job, recipient, at, summary],
+            "INSERT INTO attempts(report_id, recipient, attempted_at, summary, calendar_label, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'unknown')",
+            params![job, recipient, at, summary, calendar_label],
         )?;
         let attempt = self.tx.last_insert_rowid();
         self.tx.commit()?;

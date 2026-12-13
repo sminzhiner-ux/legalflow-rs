@@ -206,9 +206,8 @@ fn current_permission_required_even_after_a_temporary_failure() {
             json!(false)
         };
         let report = deliver(dir, &input, "accepted");
-        assert_eq!(report["received"], json!([]));
-        assert!(!report.to_string().contains("Ромашка"));
-        assert!(!report.to_string().contains("VCALENDAR"));
+        let denied = json!({"status": "Нет разрешения на отправку", "received": []});
+        assert_eq!(report, denied);
     }
 }
 
