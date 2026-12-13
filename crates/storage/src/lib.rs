@@ -164,7 +164,7 @@ impl Store {
                 tx.execute(
                     "INSERT INTO source_positions(hearing, source, position, report_id)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![key, source, i + 1, report_id],
+                    params![key, source, u32::try_from(i + 1)?, report_id],
                 )?;
                 if let Some(change) = change
                     && !history.hearing().resolved_by_act()
@@ -199,7 +199,7 @@ fn verify_prefix(db: &Connection, key: &str, source: &str, entries: &[Entry]) ->
     let mut count = 0;
     while let Some(row) = rows.next()? {
         let entry = entries.get(count).ok_or("Неполная история источника")?;
-        if row.get::<_, usize>(0)? != count + 1
+        if row.get::<_, u32>(0)? != u32::try_from(count + 1)?
             || row.get::<_, String>(1)? != serde_json::to_string(entry)?
         {
             return Err("Изменились ранее обработанные сведения".into());
