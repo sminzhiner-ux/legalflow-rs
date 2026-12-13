@@ -302,14 +302,20 @@ fn restore(db: &Connection, id: &Identity, key: &str) -> Result<(History, u32)> 
     if identity != serde_json::to_string(id)? {
         return Err("Не совпали реквизиты заседания".into());
     }
-    let mut statement = db.prepare("SELECT payload FROM reports WHERE hearing=?1 ORDER BY id")?;
-    let mut rows = statement.query([key])?;
-    while let Some(row) = rows.next()? {
-        let payload: String = row.get(0)?;
-        history.apply(serde_json::from_str(&payload)?)?;
-    }
+    replay_reports(db, key, &mut history, i64::MAX)?;
     if state != serde_json::to_string(&history.hearing().status())? {
         return Err("История расходится с сохранённым состоянием".into());
     }
     Ok((history, position))
+}
+
+fn replay_reports(db: &Connection, key: &str, history: &mut History, through: i64) -> Result<()> {
+    let mut statement =
+        db.prepare("SELECT payload FROM reports WHERE hearing=?1 AND id<=?2 ORDER BY id")?;
+    let mut rows = statement.query(params![key, through])?;
+    while let Some(row) = rows.next()? {
+        let payload: String = row.get(0)?;
+        history.apply(serde_json::from_str(&payload)?)?;
+    }
+    Ok(())
 }

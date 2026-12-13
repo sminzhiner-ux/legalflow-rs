@@ -215,6 +215,7 @@ pub struct Hearing {
     orders: BTreeMap<u32, Evidence>,
     revisions: Vec<Revision>,
     sequence: u32,
+    disputed_order: Option<(u32, &'static str)>,
 }
 
 impl Hearing {
@@ -241,6 +242,7 @@ impl Hearing {
             orders: BTreeMap::new(),
             revisions: Vec::new(),
             sequence: 0,
+            disputed_order: None,
         })
     }
 
@@ -255,6 +257,26 @@ impl Hearing {
             .values()
             .nth_back(1)
             .map_or(Status::Empty, Evidence::status)
+    }
+
+    /// Противоречивая запись не меняет подтверждённые факты. До более нового
+    /// акта её порядок не позволяет считать текущее приглашение достоверным.
+    pub fn dispute_order(&mut self, order: u32, reason: &'static str) {
+        if self.disputed_order.is_none_or(|(old, _)| old < order) {
+            self.disputed_order = Some((order, reason));
+        }
+    }
+
+    pub fn order_warning(&self) -> Option<&'static str> {
+        let (order, reason) = self.disputed_order?;
+        (self.current_order() <= Some(order)).then_some(reason)
+    }
+
+    pub fn cancelled_after(&self, order: Option<u32>) -> bool {
+        self.orders
+            .iter()
+            .rev()
+            .any(|(&n, evidence)| Some(n) > order && evidence.status() == Status::Cancelled)
     }
 
     pub fn current_order(&self) -> Option<u32> {
@@ -310,6 +332,7 @@ impl Hearing {
         let fact = decision.resolve()?;
         let before = self.status();
         let was_resolved = self.resolved_by_act();
+        let disputed = self.order_warning().is_some();
         let current = self.current_order();
         if current.is_none() {
             self.sequence = order;
@@ -339,6 +362,7 @@ impl Hearing {
         if current == Some(order) && before == Status::Review && self.resolved_by_act() {
             self.sequence = self.sequence.saturating_add(1);
         }
-        Ok((before != after).then_some(Change { before, after }))
+        let cleared = disputed && self.order_warning().is_none();
+        Ok((before != after || cleared).then_some(Change { before, after }))
     }
 }

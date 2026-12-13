@@ -59,6 +59,12 @@ impl CaseSession<'_> {
         delivery::pending(&self.0, &id.key())
     }
 
+    pub fn history_at(&self, id: &Identity, job: i64) -> Result<History> {
+        let mut history = History::new(id.clone())?;
+        super::replay_reports(&self.0, &id.key(), &mut history, job)?;
+        Ok(history)
+    }
+
     pub fn hearing(&self, id: &Identity) -> Result<(History, Vec<Attempt>)> {
         let key = id.key();
         let (history, _) = restore(&self.0, id, &key)?;

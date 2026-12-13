@@ -154,6 +154,13 @@ fn details(
     now: DateTime<Utc>,
 ) -> Option<(String, Option<String>)> {
     let previous = previous_calendars(attempts, job);
+    if let Some(reason) = hearing.order_warning() {
+        let mut text = format!("Требуется сверка - {reason}. Файл приостановлен.");
+        for label in previous {
+            write!(text, " Проверьте запись в календаре на {label}.").unwrap();
+        }
+        return Some((text, None));
+    }
     let before = hearing.before_current_act();
     let current = hearing.status();
     let mut text = describe(&before, &current, &previous);
@@ -193,7 +200,9 @@ pub fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
 }
 
 pub fn explain(text: &mut String, hearing: &Hearing, now: DateTime<Utc>) {
-    if hearing.resolved_by_act() || hearing.status() == Status::Review {
+    if hearing.order_warning().is_some() {
+        review_details(text, hearing);
+    } else if hearing.resolved_by_act() || hearing.status() == Status::Review {
         if hearing.resolved_by_act() {
             text.push_str("Сведения источников расходятся.\n");
         } else {

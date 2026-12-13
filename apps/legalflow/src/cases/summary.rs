@@ -44,16 +44,18 @@ impl Case {
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
             let previous = notifications::previous_calendars(&attempts, i64::MAX);
-            let mut unresolved = false;
             for (record, link) in history.records() {
                 if let Link::Unconfirmed(reason) = link {
                     writeln!(text, "На сверку - {} · {reason}", record.act)?;
-                    unresolved = true;
                 }
             }
             let upcoming = hearing.upcoming(now);
             let mut attached = None;
-            if let Some(slot) = &upcoming {
+            if hearing.order_warning().is_some() {
+                active += 1;
+                text.push_str("Порядок актов требует сверки. Файл приостановлен.\n");
+                notifications::review_details(&mut text, hearing);
+            } else if let Some(slot) = &upcoming {
                 active += 1;
                 writeln!(text, "Заседание · {}", slot.label())?;
                 if hearing.resolved_by_act() {
@@ -65,12 +67,16 @@ impl Case {
                 let last_file = attempts
                     .iter()
                     .rev()
-                    .find(|a| a.outcome != Outcome::Rejected)
-                    .and_then(|a| a.calendar_label.as_deref());
-                if !unresolved
-                    && !last_file.is_some_and(|label| same_time(slot, label))
-                    && let Some(file) = hearing.calendar(now)
-                {
+                    .find(|a| a.outcome != Outcome::Rejected && a.calendar_label.is_some());
+                let already_sent = if let Some(attempt) = last_file {
+                    let old = tx.history_at(&id, attempt.job)?;
+                    let old = old.hearing();
+                    old.upcoming(now).is_some_and(|s| s.start == slot.start)
+                        && !hearing.cancelled_after(old.current_order())
+                } else {
+                    false
+                };
+                if let Some(file) = hearing.calendar(now).filter(|_| !already_sent) {
                     files.push(file);
                     attached = Some(slot.label());
                 }
@@ -82,7 +88,9 @@ impl Case {
                 text.push_str("Заседание отменено.\n");
             }
             for label in previous {
-                if !upcoming.as_ref().is_some_and(|s| same_time(s, label)) {
+                if hearing.order_warning().is_some()
+                    || !upcoming.as_ref().is_some_and(|s| same_time(s, label))
+                {
                     writeln!(text, "Проверьте запись в календаре на {label}.")?;
                 }
             }

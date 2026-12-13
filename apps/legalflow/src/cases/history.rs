@@ -179,6 +179,7 @@ impl Case {
             };
             let history = tx.check(&id, &check)?;
             let pending = !tx.pending(&id)?.is_empty();
+            let will_warn = pending && history.hearing().order_warning().is_some();
             for (record, link) in history.records().skip(before.records().count()) {
                 let Some(key) = &record.act_id else {
                     continue;
@@ -190,6 +191,7 @@ impl Case {
                     continue;
                 }
                 let title = match link {
+                    Link::Unconfirmed(_) if will_warn => continue,
                     Link::Unconfirmed(reason) => format!("На сверку - {} · {reason}", record.act),
                     Link::Confirmed { .. }
                         if !pending && record.order == history.hearing().current_order() =>

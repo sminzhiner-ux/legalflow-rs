@@ -28,7 +28,7 @@ impl Hearing {
     }
 
     pub fn calendar_slot(&self, now: DateTime<Utc>) -> Option<Slot> {
-        if self.calendar_limit_reached() {
+        if self.calendar_limit_reached() || self.order_warning().is_some() {
             return None;
         }
         self.upcoming(now)
