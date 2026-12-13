@@ -120,7 +120,7 @@ fn previous_calendars(attempts: &[Attempt], job: i64) -> Vec<&str> {
 fn summary(hearing: &Hearing, previous: &[&str], expired: bool) -> String {
     let before = hearing.before_current_act();
     let current = hearing.status();
-    let mut text = describe(before, &current, previous);
+    let mut text = describe(&before, &current, previous);
     if let Status::Scheduled(_) = current {
         if hearing.selected().is_some() {
             text.push_str(" Время подтверждено юристом.");

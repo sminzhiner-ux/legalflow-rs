@@ -705,6 +705,31 @@ fn check_returns_the_warning_even_when_act_text_resolves_the_time() {
 }
 
 #[test]
+fn failed_attempt_insert_preserves_the_whole_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.db");
+    let id = identity("a");
+    let mut db = Store::open(&path).unwrap();
+    db.record(&id, 1, &scheduled(Source::Kad, 1, 25)).unwrap();
+    db.record(&id, 2, &scheduled(Source::Kad, 2, 28)).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER interrupt BEFORE INSERT ON attempts BEGIN
+             SELECT RAISE(ABORT,'stop'); END;",
+        )
+        .unwrap();
+    let batch = db.delivery(&id).unwrap();
+    let result = batch.start(2, "owner", "2030-12-21T06:00:00Z", "Перенос", None);
+    assert!(result.is_err());
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    let restored = db.delivery(&id).unwrap();
+    assert_eq!(restored.pending(), [1, 2]);
+    assert!(restored.attempts().is_empty());
+}
+
+#[test]
 fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
     use legalflow_storage::Outcome;
 

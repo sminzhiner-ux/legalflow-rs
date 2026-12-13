@@ -213,7 +213,6 @@ impl Evidence {
 pub struct Hearing {
     identity: Identity,
     orders: BTreeMap<u32, Evidence>,
-    before_current_act: Status,
     revisions: Vec<Revision>,
     sequence: u32,
 }
@@ -240,7 +239,6 @@ impl Hearing {
         Ok(Self {
             identity,
             orders: BTreeMap::new(),
-            before_current_act: Status::Empty,
             revisions: Vec::new(),
             sequence: 0,
         })
@@ -250,10 +248,13 @@ impl Hearing {
         &self.identity
     }
 
-    /// Что менял текущий акт при его получении. Уточнения того же акта,
-    /// ручные правки и поздняя почта не меняют прежнюю дату переноса.
-    pub fn before_current_act(&self) -> &Status {
-        &self.before_current_act
+    /// Предшествующий акт по юридическому порядку может поступить позднее.
+    /// Учитываем все известные к моменту выдачи уточнения этого акта.
+    pub fn before_current_act(&self) -> Status {
+        self.orders
+            .values()
+            .nth_back(1)
+            .map_or(Status::Empty, Evidence::status)
     }
 
     pub fn status(&self) -> Status {
@@ -309,7 +310,6 @@ impl Hearing {
         if current.is_none() {
             self.sequence = order;
         } else if current < Some(order) {
-            self.before_current_act = before.clone();
             self.sequence = order.max(self.sequence.saturating_add(1));
         }
         self.orders
