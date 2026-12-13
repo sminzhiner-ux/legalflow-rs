@@ -1,0 +1,19 @@
+{
+  "as_of": "2030-01-15T06:00:00Z",
+  "hearing": {
+    "case_id": "romashka7",
+    "proceeding_id": "first",
+    "court_id": "demo",
+    "hearing_id": "recovery",
+    "number": "Учебное дело Д-007 ООО «Ромашка»",
+    "court": "Учебный суд"
+  },
+  "parties": "Наш клиент ООО «Ромашка» (истец) - ООО «Учебный покупатель» (ответчик)",
+  "title": "Долг по поставке, договор № 17",
+  "recipient": "owner",
+  "confirmed_private_chat": true,
+  "access": true,
+  "subscribed": true,
+  "channel_allowed": true,
+  "reply": "accepted"
+}

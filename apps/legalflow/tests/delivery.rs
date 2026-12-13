@@ -1,0 +1,197 @@
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Command;
+
+fn example(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(format!("{name}.json"));
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn run(dir: &Path, command: &str, data: &Value) -> String {
+    let path = dir.join("input.json");
+    std::fs::write(&path, data.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+        .arg(command)
+        .arg(path)
+        .arg("--db")
+        .arg(dir.join("test.db"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{command} - {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn deliver(dir: &Path, input: &Value, reply: &str) -> Value {
+    let mut input = input.clone();
+    input["reply"] = json!(reply);
+    serde_json::from_str(&run(dir, "deliver", &input)).unwrap()
+}
+
+fn only(report: &Value) -> &Value {
+    let received = report["received"].as_array().unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0]["recipient"], "owner");
+    &received[0]
+}
+
+fn initial(dir: &Path) -> Value {
+    let mut first = example("outage");
+    first["checks"][2]["at"] = json!("2030-01-10T09:00:00Z");
+    first["checks"][2]["reports"].as_array_mut().unwrap().pop();
+    run(dir, "replay", &first);
+    let input = example("telegram");
+    let report = deliver(dir, &input, "accepted");
+    let file = only(&report)["ics"].as_str().unwrap();
+    assert!(file.contains("DTSTART:20300125T070000Z"));
+    assert!(file.contains("SEQUENCE:1"));
+    assert!(file.contains("UID:romashka7.first.demo.recovery@legalflow.invalid"));
+    assert_eq!(report["attempts"][0]["result"], "Принято");
+    assert_eq!(report["waiting"], 0);
+    input
+}
+
+#[test]
+fn cancellation_replaces_rejected_move_and_late_mail_does_not_resend() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = initial(dir);
+    let mut other = example("outage");
+    other["hearing"]["proceeding_id"] = json!("other");
+    run(dir, "replay", &other);
+    run(dir, "replay", &example("outage"));
+    let failed = deliver(dir, &input, "rejected");
+    assert_eq!(failed["received"], json!([]));
+    assert_eq!(failed["waiting"], 1);
+    assert_eq!(failed["attempts"][1]["result"], "Временный отказ");
+
+    run(dir, "replay", &example("cancel-move"));
+    let report = deliver(dir, &input, "accepted");
+    let message = only(&report);
+    assert!(message["ics"].is_null());
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("Отменено заседание"));
+    assert!(text.contains("28.01.2030 11:00"));
+    assert!(text.contains("25.01.2030 10:00"));
+    assert!(text.contains("календар"));
+    assert!(text.contains("Д-007") && text.contains("Ромашка"));
+    assert!(!text.contains("перенесено"));
+    assert_eq!(report["waiting"], 0);
+
+    let restored = run(dir, "replay", &example("recovered"));
+    assert!(restored.contains("Акт a2") && restored.contains("Акт a3"));
+    assert!(restored.contains("заседание отменено"));
+    let again = deliver(dir, &input, "accepted");
+    assert_eq!(again["received"], json!([]));
+    assert_eq!(again["attempts"], report["attempts"]);
+
+    let mut second = input;
+    second["hearing"] = other["hearing"].take();
+    let report = deliver(dir, &second, "accepted");
+    let file = only(&report)["ics"].as_str().unwrap();
+    assert!(file.contains("UID:romashka7.other.demo.recovery@legalflow.invalid"));
+}
+
+#[test]
+fn retry_uses_current_time_room_and_calendar_without_pdf() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = initial(dir);
+    let mut moved = example("outage");
+    moved["checks"][2]["reports"][1]["decision"]["room"] = json!("зал 7");
+    run(dir, "replay", &moved);
+    assert_eq!(deliver(dir, &input, "rejected")["waiting"], 1);
+    let report = deliver(dir, &input, "accepted");
+    let message = only(&report);
+    let text = message["text"].as_str().unwrap();
+    for detail in [
+        "перенесено",
+        "25.01.2030 10:00",
+        "28.01.2030 11:00",
+        "UTC+03:00",
+        "зал 7",
+        "По данным КАД",
+        "Определение",
+        "истец",
+        "ответчик",
+        "договор № 17",
+    ] {
+        assert!(text.contains(detail), "{detail} - {text}");
+    }
+    let file = message["ics"].as_str().unwrap();
+    assert!(file.contains("UID:romashka7.first.demo.recovery@legalflow.invalid"));
+    assert!(file.contains("SEQUENCE:2"));
+    assert!(file.contains("DTSTART:20300128T080000Z"));
+    assert!(!file.contains("20300125"));
+    assert_eq!(deliver(dir, &input, "accepted")["received"], json!([]));
+}
+
+#[test]
+fn lost_reply_or_interruption_blocks_a_copy_but_not_a_later_cancellation() {
+    for reply in ["lost", "interrupted"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        run(dir, "replay", &example("outage"));
+        let input = example("telegram");
+        only(&deliver(dir, &input, reply));
+        let again = deliver(dir, &input, "accepted");
+        assert_eq!(again["received"], json!([]));
+        assert_eq!(again["waiting"], 0);
+        assert_eq!(again["attempts"][0]["result"], "Результат неизвестен");
+        run(dir, "replay", &example("cancel-move"));
+        let report = deliver(dir, &input, "accepted");
+        assert!(only(&report)["ics"].is_null());
+        assert_eq!(report["attempts"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn current_permission_required_even_after_a_temporary_failure() {
+    for field in [
+        "recipient",
+        "confirmed_private_chat",
+        "access",
+        "subscribed",
+        "channel_allowed",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut input = example("telegram");
+        run(dir, "replay", &example("outage"));
+        deliver(dir, &input, "rejected");
+        input[field] = if field == "recipient" {
+            json!("another")
+        } else {
+            json!(false)
+        };
+        let report = deliver(dir, &input, "accepted");
+        assert_eq!(report["received"], json!([]));
+        assert!(!report.to_string().contains("Ромашка"));
+        assert!(!report.to_string().contains("VCALENDAR"));
+    }
+}
+
+#[test]
+fn disputed_date_stops_the_file_and_manual_choice_restores_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut data = example("review");
+    let choice = data["reports"].as_array_mut().unwrap().pop().unwrap();
+    let mut input = example("telegram");
+    input["hearing"] = data["hearing"].clone();
+    run(dir, "replay", &data);
+    let report = deliver(dir, &input, "accepted");
+    assert!(only(&report)["ics"].is_null());
+    assert!(only(&report)["text"].as_str().unwrap().contains("сверка"));
+    data["reports"].as_array_mut().unwrap().push(choice);
+    run(dir, "replay", &data);
+    let report = deliver(dir, &input, "accepted");
+    let file = only(&report)["ics"].as_str().unwrap();
+    assert!(file.contains("DTSTART:20300128T080000Z"));
+    assert!(file.contains("SEQUENCE:3"));
+}

@@ -1,0 +1,23 @@
+{
+  "as_of": "2030-01-15T06:00:00Z",
+  "hearing": {
+    "case_id": "romashka7",
+    "proceeding_id": "first",
+    "court_id": "demo",
+    "hearing_id": "recovery",
+    "number": "Учебное дело Д-007 ООО «Ромашка»",
+    "court": "Учебный суд"
+  },
+  "reports": [
+    {
+      "source": "kad",
+      "record_id": "k3",
+      "received_at": "2030-01-11T10:00:00Z",
+      "act_id": "a3",
+      "order": 3,
+      "act": "Определение об отмене от 11.01.2030",
+      "act_date": "2030-01-11",
+      "decision": {"kind": "cancelled"}
+    }
+  ]
+}
