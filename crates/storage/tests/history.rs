@@ -296,13 +296,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 4] {
+    for version in [0, 5] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=4"
+            "PRAGMA user_version=5"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -316,6 +316,98 @@ fn acts() -> Vec<Entry> {
     let mut data: serde_json::Value =
         serde_json::from_str(include_str!("../../../examples/acts.json")).unwrap();
     serde_json::from_value(data["reports"].take()).unwrap()
+}
+
+#[test]
+fn one_warning_for_act_time_and_no_duplicate_after_reopen() {
+    for positions in [[0, 1, 2, 2, 1], [0, 2, 1, 1, 2]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automatic.db");
+        let id = identity("a");
+        let mut data: serde_json::Value =
+            serde_json::from_str(include_str!("../../../examples/automatic.json")).unwrap();
+        let entries: Vec<Entry> = serde_json::from_value(data["reports"].take()).unwrap();
+        for (index, entry) in positions.into_iter().enumerate() {
+            let mut db = Store::open(&path).unwrap();
+            let (_, change) = db.record(&id, index as u32 + 1, &entries[entry]).unwrap();
+            assert_eq!(change.is_some(), index < 3);
+        }
+        let history = Store::read_only(&path).unwrap().load(&id).unwrap();
+        let now = "2030-01-20T00:00:00Z".parse().unwrap();
+        let file = history.hearing().calendar(now).unwrap();
+        assert!(file.contains("DTSTART:20300128T080000Z"));
+        assert_eq!(saved(&path), (1, 3, 3, 5));
+        let mut db = Store::open(&path).unwrap();
+        db.record(&id, 6, &cancel()).unwrap();
+        assert!(db.load(&id).unwrap().hearing().calendar(now).is_none());
+    }
+}
+
+#[test]
+fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("review.db");
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/review.json")).unwrap();
+    let reports = data["reports"].as_array_mut().unwrap();
+    let edit = reports.pop().unwrap();
+    let entries: Vec<Entry> = serde_json::from_value(data["reports"].take()).unwrap();
+    let a = identity("a");
+    let b = identity("b");
+    let mut db = Store::open(&path).unwrap();
+    for id in [&a, &b] {
+        for (i, entry) in entries.iter().enumerate() {
+            db.record(id, i as u32 + 1, entry).unwrap();
+        }
+    }
+    drop(db);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version=3;
+         CREATE TRIGGER interrupt BEFORE INSERT ON pending BEGIN
+         SELECT RAISE(ABORT,'stop'); END;",
+    )
+    .unwrap();
+    // Представление письма в версии 3. Проверяем чтение и повтор на той же позиции.
+    let mail = concat!(
+        r#"{"source":"mail","record_id":"m2","received_at":"2030-01-11T10:00:00Z","#,
+        r#""act":"Об отложении судебного заседания","act_date":"2030-01-10","#,
+        r#""act_id":"a2","order":2,"decision":{"kind":"scheduled","#,
+        r#""local":"2030-01-28T11:00:00","zone":"Europe/Moscow","room":null}}"#
+    );
+    conn.execute("UPDATE reports SET payload=?1 WHERE id=3", [mail])
+        .unwrap();
+    let load = |id| Store::read_only(&path).unwrap().load(id).unwrap();
+    assert_eq!(load(&a).hearing().status(), Status::Review);
+    let mut db = Store::open(&path).unwrap();
+    assert!(db.record(&a, 3, &entries[2]).unwrap().1.is_none());
+    let choice: Entry = serde_json::from_value(edit).unwrap();
+    assert!(db.record(&a, 4, &choice).is_err());
+    assert_eq!(saved(&path), (2, 6, 6, 3));
+    assert_eq!(load(&a).hearing().status(), Status::Review);
+    conn.execute_batch("DROP TRIGGER interrupt").unwrap();
+    assert!(db.record(&a, 4, &choice).unwrap().1.is_some());
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    for (pos, entry) in [(4, &choice), (5, &entries[2]), (6, &choice)] {
+        assert!(db.record(&a, pos, entry).unwrap().1.is_none());
+    }
+    assert_eq!(saved(&path), (2, 7, 7, 6));
+    assert_eq!(load(&b).hearing().status(), Status::Review);
+    let now = "2030-01-20T00:00:00Z".parse().unwrap();
+    let file = load(&a).hearing().calendar(now).unwrap();
+    assert!(file.contains("SEQUENCE:3") && file.contains("DTSTART:20300128T080000Z"));
+    let mut pdf = entries[1].clone();
+    if let Entry::Sourced(record) = &mut pdf {
+        record.source = Source::Pdf;
+    }
+    assert!(db.record(&a, 7, &pdf).unwrap().1.is_some());
+    assert!(db.record(&a, 8, &pdf).unwrap().1.is_none());
+    assert!(load(&a).hearing().calendar(now).is_none());
+    assert_eq!(saved(&path), (2, 8, 8, 8));
+    db.record(&a, 9, &scheduled(Source::Kad, 3, 29)).unwrap();
+    let moved = load(&a).hearing().calendar(now).unwrap();
+    assert!(moved.contains("SEQUENCE:4") && moved.contains("DTSTART:20301229"));
 }
 
 #[test]
@@ -434,7 +526,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 3)] {
+    for (file, expected) in [(&copy, 2), (&path, 4)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))

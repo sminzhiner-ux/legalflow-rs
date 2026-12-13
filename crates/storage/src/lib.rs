@@ -39,7 +39,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (0x4c464853, 1..=3) => {}
+            (0x4c464853, 1..=4) => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -66,10 +66,10 @@ impl Store {
             }
             tx.execute_batch(include_str!("positions.sql"))?;
         }
-        if writable && version < 3 {
+        if writable && version < 4 {
             // Старые payload остаются побайтно прежними. Версия защищает
-            // от открытия новых записей программой без сопоставления.
-            tx.pragma_update(None, "user_version", 3)?;
+            // от открытия новых записей программой без ручной сверки.
+            tx.pragma_update(None, "user_version", 4)?;
         }
         tx.commit()?;
         Ok(Self(db))

@@ -23,11 +23,18 @@ fn text(s: &str) -> String {
 }
 
 impl Hearing {
+    pub fn calendar_limit_reached(&self) -> bool {
+        self.sequence > crate::MAX_ORDER
+    }
+
     /// Каждый запрос читает текущее состояние. Старый PDF не является
     /// самостоятельным основанием для выгрузки.
     pub fn calendar(&self, now: DateTime<Utc>) -> Option<String> {
         let slot = self.upcoming(now)?;
-        let (sequence, _) = self.orders.last_key_value()?;
+        let sequence = self.sequence;
+        if self.calendar_limit_reached() {
+            return None;
+        }
         let id = self.identity();
         let mut out = String::new();
         let mut add = |s: &str| line(&mut out, s);
@@ -48,11 +55,17 @@ impl Hearing {
         }
         add(&format!("LOCATION:{}", text(&location)));
         let mut description = format!("Начало: {}\nДля календаря отведено 30 минут.", slot.label());
+        if self.selected().is_some() {
+            description.push_str("\nВремя подтверждено юристом.");
+        } else if self.resolved_by_act() {
+            description.push_str("\nВремя по тексту определения. Сведения источников расходятся.");
+        }
         for (_, act, source) in self.current_facts() {
             let label = match source {
                 Source::Kad => "По данным КАД",
                 Source::Mail => "Судебная почта",
                 Source::Pdf => "Судебный акт",
+                Source::ActText => "Текст определения",
             };
             description.push_str(&format!("\n{label}: {act}"));
         }

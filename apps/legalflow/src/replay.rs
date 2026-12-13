@@ -1,6 +1,6 @@
 //! Локальная проверка одной истории без сети и рабочей базы.
 use chrono::{DateTime, Utc};
-use legalflow_hearings::{Change, Fact, Hearing, Identity, Source, Status};
+use legalflow_hearings::{Action, Change, Decision, Fact, Hearing, Identity, Slot, Source, Status};
 use legalflow_matching::{Entry, History, Link};
 use legalflow_storage::Store;
 use serde::Deserialize;
@@ -23,6 +23,7 @@ fn source_name(source: Source) -> &'static str {
         Source::Kad => "КАД",
         Source::Mail => "Почта",
         Source::Pdf => "PDF",
+        Source::ActText => "Время по тексту определения",
     }
 }
 
@@ -51,6 +52,9 @@ fn describe(change: Change) -> String {
 }
 
 fn review_details(history: &mut String, hearing: &Hearing) {
+    if let Some(slot) = hearing.selected() {
+        writeln!(history, "   Выбор юриста до сверки · {}", slot.label()).unwrap();
+    }
     for (fact, act, source) in hearing.current_facts() {
         let detail = match fact {
             Fact::Scheduled(slot) => slot.label(),
@@ -74,9 +78,16 @@ fn origins(output: &mut String, history: &History) {
                 }
             }
         };
+        let detail = match &record.decision {
+            Some(Decision::Scheduled { local, .. }) => {
+                format!(" · в источнике указано {}", local.format("%d.%m.%Y %H:%M"))
+            }
+            Some(Decision::Cancelled {}) => " · отмена заседания".to_string(),
+            _ => String::new(),
+        };
         writeln!(
             output,
-            "{label} · {source} {} · {} · дата акта {} · получено {}",
+            "{label} · {source} {} · {} · дата акта {} · получено {}{detail}",
             record.record_id,
             record.act,
             record.act_date.format("%d.%m.%Y"),
@@ -85,6 +96,37 @@ fn origins(output: &mut String, history: &History) {
         .unwrap();
     }
 }
+
+fn revisions(output: &mut String, hearing: &Hearing) {
+    for revision in hearing.revisions() {
+        let edit = &revision.edit;
+        let action = match edit.action {
+            Action::Select { source } => source_name(source),
+            Action::Manual { .. } => "Ввод вручную",
+            Action::Undo {} => "Отмена правки",
+            Action::Automatic {} => "Автозаполнение",
+        };
+        let value = |slot: &Option<Slot>| match slot {
+            Some(slot) => slot.label(),
+            None => "время не подтверждено".to_string(),
+        };
+        writeln!(
+            output,
+            "Акт {} · {} · {} · {action}. До правки - {}. После правки - {}.",
+            edit.act_id,
+            edit.author,
+            edit.edited_at,
+            value(&revision.before),
+            value(&revision.after)
+        )
+        .unwrap();
+        for (source, slot) in &revision.variants {
+            writeln!(output, "   {} · {}", source_name(*source), slot.label()).unwrap();
+        }
+    }
+}
+
+const LIMIT: &str = "Исчерпаны номера версий календаря. Файл не сформирован.";
 
 pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть файл сценария.")?;
@@ -118,7 +160,7 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
     };
     let mut position = input.offset;
     for (i, report) in input.reports.into_iter().enumerate() {
-        let source = source_name(report.source());
+        let source = report.source();
         let change = if let Some(store) = &mut store {
             position = position
                 .checked_add(1)
@@ -140,8 +182,10 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         };
         if let Some(change) = change
             && !calendar
+            && let Some(source) = source
+            && !timeline.hearing().resolved_by_act()
         {
-            writeln!(history, "{source} · {}", describe(change)).unwrap();
+            writeln!(history, "{} · {}", source_name(source), describe(change)).unwrap();
         }
     }
     let hearing = timeline.hearing();
@@ -149,6 +193,19 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         return export(hearing, input.as_of);
     }
     origins(&mut history, &timeline);
+    revisions(&mut history, hearing);
+    if hearing.resolved_by_act() {
+        writeln!(
+            history,
+            "Расхождение. Время выбрано по тексту определения. Проверьте прежнюю запись в календаре."
+        )
+        .unwrap();
+    } else if !hearing.revisions().is_empty() {
+        writeln!(history, "Проверьте прежнюю запись в календаре.").unwrap();
+    }
+    if hearing.calendar_limit_reached() && hearing.upcoming(input.as_of).is_some() {
+        writeln!(history, "{LIMIT}").unwrap();
+    }
     let state = match hearing.status() {
         Status::Cancelled => "заседание отменено".to_string(),
         Status::Review => {
@@ -171,6 +228,9 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
 }
 
 fn export(hearing: &Hearing, now: DateTime<Utc>) -> Result<String, String> {
+    if hearing.calendar_limit_reached() && hearing.upcoming(now).is_some() {
+        return Err(LIMIT.into());
+    }
     hearing.calendar(now).ok_or_else(|| {
         "Нет подтверждённого предстоящего заседания. Файл не сформирован.".to_string()
     })

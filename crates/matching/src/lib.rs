@@ -1,6 +1,6 @@
 //! Сопоставление подготовленных записей в пределах одного заседания.
 use chrono::{DateTime, NaiveDate, Utc};
-use legalflow_hearings::{Change, Decision, Hearing, Identity, MAX_ORDER, Report, Source};
+use legalflow_hearings::{Change, Decision, Edit, Hearing, Identity, MAX_ORDER, Report, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -8,15 +8,17 @@ use std::collections::BTreeMap;
 #[serde(untagged)]
 pub enum Entry {
     Sourced(Record),
+    Edit(Edit),
     // В старом формате уже заданы факт и его место в истории.
     Legacy(Report),
 }
 
 impl Entry {
-    pub fn source(&self) -> Source {
+    pub fn source(&self) -> Option<Source> {
         match self {
-            Self::Sourced(record) => record.source,
-            Self::Legacy(report) => report.source,
+            Self::Sourced(record) => Some(record.source),
+            Self::Legacy(report) => Some(report.source),
+            Self::Edit(_) => None,
         }
     }
 }
@@ -81,6 +83,14 @@ impl History {
 
     pub fn apply(&mut self, entry: Entry) -> Result<Option<Change>, &'static str> {
         let record = match entry {
+            Entry::Edit(edit) => {
+                let order = self
+                    .confirmed()
+                    .find(|r| r.act_id.as_ref() == Some(&edit.act_id))
+                    .and_then(|r| r.order)
+                    .ok_or("Укажите подтверждённый акт для сверки")?;
+                return self.hearing.revise(order, edit);
+            }
             Entry::Legacy(report) => return self.apply_legacy(report),
             Entry::Sourced(record) => record,
         };
@@ -141,6 +151,9 @@ impl History {
     }
 
     fn apply_legacy(&mut self, report: Report) -> Result<Option<Change>, &'static str> {
+        if report.source == Source::ActText {
+            return Err("Для текста определения нужен подтверждённый ключ акта");
+        }
         let order = report.order;
         if self.confirmed().any(|old| old.order == Some(order)) {
             return Err("Нельзя подтвердить связь по старому формату");
