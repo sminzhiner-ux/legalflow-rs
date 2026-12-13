@@ -295,7 +295,8 @@ fn cancellation_with_a_conflicting_date_blocks_both_kinds_of_entry() {
         assert_eq!(result["received"], json!([]), "{kind}");
         let case = &result["cases"][0];
         assert_eq!(case["kad_success"], initial["kad_success"]);
-        assert!(case["warning"].is_string());
+        let warning = case["warning"].as_str().unwrap();
+        assert!(warning.contains("заседани"), "{warning}");
     }
     let clear = cancel.replace(
         "Судебное заседание 30.01.2030 в 11:00, зал 7",

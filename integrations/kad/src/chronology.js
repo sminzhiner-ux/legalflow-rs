@@ -34,6 +34,24 @@ function appointment(row, details, instance, zone) {
     }};
 }
 
+const unclearAppointment = new Error("неполные или противоречивые сведения о заседании");
+const schedulingTitle = /^(О назначении|Об отложении|О переносе) судебного заседания/i;
+const cancellationTitle = /^(Об отмене судебного заседания|Судебное заседание отменено)$/i;
+
+function courtAppointment(row, title, details, instance, zone) {
+    try {
+        const hearing = appointment(row, details, instance, zone);
+        const cancelled = hearing.decision.kind === "cancelled";
+        if (title !== "Судебное заседание") {
+            requireField(cancelled ? cancellationTitle.test(title) :
+                schedulingTitle.test(title) && !/отмен/i.test(title));
+        }
+        return hearing;
+    } catch {
+        throw unclearAppointment;
+    }
+}
+
 function chronologyRow(row, section, current, zone) {
     requireField(row.dataset.instance_id === section.id);
     children(row, "p.case-type, h2, span.js-case-result-text, p.additional-info, p.js-case-publish_info");
@@ -53,19 +71,18 @@ function chronologyRow(row, section, current, zone) {
     const details = row.querySelector(".additional-info") ? text(row, ".additional-info") : "";
     // В этой карточке только выбранное рассмотрение связано с действующим
     // производством. Реквизиты других разделов и просьб сторон остаются в истории.
-    const request = /^(Ходатайство|Заявление|Жалоба|Протокол)( |$)/i.test(title);
+    const documentType = /^(Ходатайство|Заявление|Жалоба|Протокол)( |$)/i;
+    const request = documentType.test(kind) || documentType.test(title);
     const ruling = kind === "Определение" &&
-        /^(О назначении|Об отложении|О переносе|Об отмене) судебного заседания/i.test(title);
-    if (section.id !== current.id || request || kind === "Ходатайство") {
-        if (details) event.title += " · " + details;
-    } else if (ruling || kind === "Судебное заседание") {
-        event.hearing = appointment(row, details, section.id, zone);
-        if (ruling) {
-            requireField(/^Об отмене/i.test(title) === (event.hearing.decision.kind === "cancelled"));
-        }
+        (schedulingTitle.test(title) || cancellationTitle.test(title));
+    if (request) {
+        if (documentType.test(kind) && !title.startsWith(kind)) event.title = kind + " · " + title;
+        if (details) event.title += " · В документе указано «" + details + "»";
+    } else if (section.id === current.id && (ruling || kind === "Судебное заседание")) {
+        event.hearing = courtAppointment(row, title, details, section.id, zone);
     } else {
-        requireField(!row.hasAttribute("data-session") && !row.hasAttribute("data-order") &&
-            !/заседани/i.test(details));
+        if (section.id === current.id && (row.hasAttribute("data-session") ||
+            row.hasAttribute("data-order") || /заседани/i.test(details))) throw unclearAppointment;
         if (details) event.title += " · " + details;
     }
     return event;
@@ -173,8 +190,10 @@ function chronology(root) {
         }
         requireField(!responses.size && new Set(events.map(e => e.id)).size === events.length);
         result.kad = {complete: true, events};
-    } catch {
-        result.kad = {complete: false, events: [], error: "проверьте разделы и страницы истории КАД"};
+    } catch (cause) {
+        const error = cause === unclearAppointment ? unclearAppointment.message :
+            "проверьте разделы и страницы истории КАД";
+        result.kad = {complete: false, events: [], error};
     }
     return {card: result};
 }
