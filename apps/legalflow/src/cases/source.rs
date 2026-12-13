@@ -98,6 +98,13 @@ impl Request {
             saved
         };
         let Some(mut case) = existing else {
+            if self.action == Action::Open
+                && valid_link(&self.query)
+                && let Some(case) = Case::read(&tx, &self.query)?
+            {
+                let view = case.view(self.as_of, false);
+                return Ok(self.preview_error(view, Some(&case), reason));
+            }
             return Ok(json!({"warning": format!("КАД - {reason}.")}));
         };
         if selected {
@@ -124,20 +131,48 @@ impl Request {
         Ok(view)
     }
 
-    pub(super) fn preview(&self, card: &Card, mut view: Value) -> Value {
-        if self.pages.is_some() {
-            match Page::deserialize(&card.kad) {
-                Ok(page) if page.complete => {
-                    let history: Vec<_> = page
-                        .events
-                        .iter()
-                        .map(|event| json!({"event":event, "received_at":self.as_of}))
-                        .collect();
-                    view["kad_history"] = json!(history);
-                }
-                _ => view["warning"] = json!("КАД - история прочитана не полностью."),
-            }
+    fn preview_error(&self, mut view: Value, case: Option<&Case>, reason: &str) -> Value {
+        if let Some(saved) = case
+            && saved.mode == Some(Mode::Monitor)
+        {
+            view["gap"] = saved.gap(self.as_of);
         }
+        view["warning"] = json!(format!("КАД - {reason}. История не обновлена."));
+        view
+    }
+
+    // Сверяем прежние записи так же, как при обходе. Меняем только
+    // снимок для показа, чтобы плановая проверка позже сообщила о переносе.
+    pub(super) fn preview(&self, card: &Card, mut known: Option<Case>) -> Value {
+        let mut view = match &known {
+            Some(case) => case.view(self.as_of, false),
+            None => self.choose(&card.profile),
+        };
+        if self.pages.is_none() {
+            return view;
+        }
+        let Ok(page) = Page::deserialize(&card.kad) else {
+            return self.preview_error(view, known.as_ref(), "история не распознана");
+        };
+        if !page.complete {
+            let reason = page.error.as_deref().unwrap_or("история неполна");
+            return self.preview_error(view, known.as_ref(), reason);
+        }
+        let mut empty = super::Stream::default();
+        let history = match &mut known {
+            Some(case) => &mut case.kad,
+            None => &mut empty,
+        };
+        if history.append(&page, self.as_of).is_err() {
+            return self.preview_error(view, known.as_ref(), "требуется сверка истории");
+        }
+        view["kad_count"] = json!(history.len());
+        view["kad_history"] = json!(history.history());
+        if let Some(case) = &mut known {
+            case.profile = card.profile.clone();
+            view["card"] = json!(case.heading());
+        }
+        view["preview"] = json!(true);
         view
     }
 }

@@ -112,6 +112,7 @@ fn verify_move(dir: &Path, noon: &Value) {
         "30.01.2030 11:00",
         "UTC+03:00",
         "зал 7",
+        "Первая инстанция",
         "По данным КАД",
         "Отложение по ходатайству истца",
     ] {
@@ -158,7 +159,9 @@ fn broken_history_is_a_gap_for_one_case_then_mail_and_cancellation_do_not_repeat
     let tmp = pages();
     let dir = tmp.path();
     let initial = control(dir, FIRST);
-    control(dir, OTHER);
+    assert_eq!(initial["kad_count"], 40, "{initial}");
+    let second = control(dir, OTHER);
+    assert_eq!(second["kad_count"], 0, "{second}");
     fs::write(
         dir.join(CARD),
         INITIAL.replace("total=\"40\"", "total=\"41\""),

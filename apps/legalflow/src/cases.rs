@@ -107,6 +107,11 @@ impl Case {
             .transpose()?)
     }
 
+    fn gap(&self, at: DateTime<Utc>) -> Value {
+        let end = self.kad.attempted().unwrap_or(at).max(at);
+        json!({"from": self.kad.gap_start(), "to": end})
+    }
+
     fn view(&self, at: DateTime<Utc>, behind: bool) -> Value {
         let warnings: Vec<_> = [self.kad.warning(), self.mail.warning()]
             .into_iter()
@@ -122,8 +127,7 @@ impl Case {
             "confirmed": self.confirmed, "deadlines": self.deadlines(),
         });
         if behind || self.kad.warning().is_some() {
-            let end = self.kad.attempted().unwrap_or(at).max(at);
-            view["gap"] = json!({"from": self.kad.gap_start(), "to": end});
+            view["gap"] = self.gap(at);
         }
         if self.mode.is_none() {
             view["modes"] = json!(["Только почта", "Взять на контроль"]);
@@ -256,10 +260,8 @@ impl Request {
                 if self.action == Action::Open {
                     if case.mode.is_none() {
                         case.mode = self.mode;
-                    } else if case.mode == Some(Mode::MailOnly) {
-                        return Ok(self.preview(card, case.view(self.as_of, false)));
-                    } else if case.kad.success().is_some() {
-                        return Ok(case.view(self.as_of, false));
+                    } else if case.mode == Some(Mode::MailOnly) || case.kad.success().is_some() {
+                        return Ok(self.preview(card, Some(case)));
                     }
                 } else if self.action == Action::Monitor {
                     case.mode = Some(Mode::Monitor);
@@ -268,10 +270,10 @@ impl Request {
             }
             None => {
                 let Some(client) = self.client.as_ref() else {
-                    return Ok(self.preview(card, self.choose(profile)));
+                    return Ok(self.preview(card, None));
                 };
                 if !profile.parties.iter().any(|p| p.id == *client) {
-                    return Ok(self.preview(card, self.choose(profile)));
+                    return Ok(self.preview(card, None));
                 }
                 Case::initial(profile, client.clone(), self.mode)
             }
@@ -296,11 +298,10 @@ impl Request {
             return self.failed(tx, saved, reason);
         }
         case.save(tx, self, received)?;
-        let view = case.view(self.as_of, false);
-        if case.mode != Some(Mode::Monitor) {
-            return Ok(self.preview(card, view));
+        if self.action == Action::Open && case.mode != Some(Mode::Monitor) {
+            return Ok(self.preview(card, Some(case)));
         }
-        Ok(view)
+        Ok(case.view(self.as_of, false))
     }
 }
 

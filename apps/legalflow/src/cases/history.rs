@@ -103,7 +103,7 @@ impl Stream {
         Ok(check.error.is_none())
     }
 
-    fn append(&mut self, page: &Page, at: DateTime<Utc>) -> Result<()> {
+    pub(super) fn append(&mut self, page: &Page, at: DateTime<Utc>) -> Result<()> {
         let mismatch = "Не совпала ранее сохранённая история источника";
         if page.events.len() < self.len() {
             return Err(mismatch.into());

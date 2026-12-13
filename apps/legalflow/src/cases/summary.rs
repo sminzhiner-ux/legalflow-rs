@@ -141,7 +141,7 @@ impl Case {
                 hearing: id,
                 as_of: req.as_of,
                 parties: self.parties(),
-                title: self.profile.title.clone(),
+                title: format!("{} · {}", self.profile.title, self.profile.stage),
                 link: Some(self.profile.link()),
                 chat: req.chat.clone(),
             };
