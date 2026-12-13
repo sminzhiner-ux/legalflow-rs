@@ -194,22 +194,82 @@ pub fn deliver(
     let at = context.as_of.to_rfc3339();
     let date = hearing.calendar_slot(context.as_of).map(|s| s.label());
     let attempt = batch.start(job, &context.recipient, &at, &title, date.as_deref())?;
+    transmit(store, context, attempt, send)
+}
 
-    // После фиксации попытки другой процесс мог принять новый акт.
-    // Вторую блокировку держим только на время синхронной имитации без сети.
+// После фиксации попытки другой процесс мог принять новый акт.
+// Вторую блокировку держим только на время синхронной имитации без сети.
+fn transmit(
+    store: &mut Store,
+    context: &Context,
+    attempt: i64,
+    send: impl FnOnce(Message) -> Option<Outcome>,
+) -> Result<()> {
     let current = store.delivery(&context.hearing)?;
-    if !context.permitted()
-        || !current.pending().is_empty()
-        || current.attempts().last().map(|a| a.id) != Some(attempt)
-    {
+    let Some(last) = current.attempts().last() else {
+        return Ok(());
+    };
+    if !context.permitted() || !current.pending().is_empty() || last.id != attempt {
         return Ok(());
     }
     let hearing = current.history().hearing();
-    let previous = previous_calendars(current.attempts(), job);
+    let expired = matches!(hearing.status(), Status::Scheduled(_))
+        && hearing.upcoming(context.as_of).is_none();
+    let previous = previous_calendars(current.attempts(), last.job);
     let title = summary(hearing, &previous, expired);
     let notice = message(context, hearing, &title);
     if let Some(outcome) = send(notice) {
         current.finish(attempt, outcome)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use legalflow_matching::{Check, Entry};
+
+    #[test]
+    fn late_mail_between_transactions_changes_both_notice_and_receipt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("chat.sqlite");
+        let mut db = Store::open(&path)?;
+        let mut other = Store::open(&path)?;
+        let data = include_str!("../../../examples/telegram.json");
+        let mut input: serde_json::Value = serde_json::from_str(data)?;
+        input.as_object_mut().unwrap().remove("reply");
+        let context: Context = serde_json::from_value(input)?;
+        let id = &context.hearing;
+        let check = |data: &str| -> Result<Check> {
+            let mut data: serde_json::Value = serde_json::from_str(data)?;
+            Ok(serde_json::from_value(data["checks"][0].take())?)
+        };
+        let initial = check(include_str!("../../../examples/initial.json"))?;
+        db.check(id, &initial)?;
+        let data = include_str!("../../../examples/cancel-move.json");
+        let mut data: serde_json::Value = serde_json::from_str(data)?;
+        let cancel: Entry = serde_json::from_value(data["reports"][0].take())?;
+        db.record(id, 1, &cancel)?;
+        let batch = db.delivery(id)?;
+        let title = summary(batch.history().hearing(), &[], false);
+        assert!(title.contains("25.01.2030"));
+        let job = *batch.pending().last().unwrap();
+        let at = context.as_of.to_rfc3339();
+        let attempt = batch.start(job, "owner", &at, &title, None)?;
+        let mail = check(include_str!("../../../examples/recovered.json"))?;
+        other.check(id, &mail)?;
+        let mut received = String::new();
+        transmit(&mut db, &context, attempt, |message| {
+            received = message.text;
+            Some(Outcome::Accepted)
+        })?;
+        assert!(received.contains("28.01.2030"));
+        drop(db);
+        let mut reopened = Store::open(&path)?;
+        let batch = reopened.delivery(id)?;
+        let receipt = &batch.attempts()[0];
+        assert_eq!(receipt.outcome, Outcome::Accepted);
+        assert!(received.contains(&receipt.summary), "{}", receipt.summary);
+        Ok(())
+    }
 }
