@@ -107,7 +107,15 @@ impl History {
             Ok(Matched { report, warning }) => {
                 (self.hearing.apply(report)?, Link::Confirmed { warning })
             }
-            Err(why) => (None, Link::Unconfirmed(why)),
+            Err(why) => {
+                if let Some(order) = record.order.filter(|&n| n <= MAX_ORDER)
+                    && record.act_id.as_deref().is_some_and(valid)
+                    && record.decision.is_some()
+                {
+                    self.hearing.dispute_order(order, why);
+                }
+                (None, Link::Unconfirmed(why))
+            }
         };
         self.records.push((record, link));
         Ok(change)

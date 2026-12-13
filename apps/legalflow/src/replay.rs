@@ -214,6 +214,9 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         writeln!(history, "{LIMIT}").unwrap();
     }
     let state = match hearing.status() {
+        _ if hearing.order_warning().is_some() => {
+            "нужна сверка порядка актов, выдача файла приостановлена".to_string()
+        }
         Status::Cancelled => "заседание отменено".to_string(),
         Status::Review => {
             // Новые источники могут дополнить сведения без смены статуса.
@@ -235,6 +238,9 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
 }
 
 fn export(hearing: &Hearing, now: DateTime<Utc>) -> Result<String, String> {
+    if let Some(reason) = hearing.order_warning() {
+        return Err(format!("Требуется сверка - {reason}. Файл не сформирован."));
+    }
     if hearing.calendar_limit_reached() && hearing.upcoming(now).is_some() {
         return Err(LIMIT.into());
     }

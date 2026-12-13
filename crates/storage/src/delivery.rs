@@ -2,7 +2,7 @@
 use super::{Result, Store, restore};
 use legalflow_hearings::Identity;
 use legalflow_matching::History;
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {
@@ -36,39 +36,8 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = id.key();
         let (history, _) = restore(&tx, id, &key)?;
-        let pending = tx
-            .prepare(
-                "SELECT p.report_id FROM pending p JOIN reports r ON r.id=p.report_id
-                 WHERE r.hearing=?1 ORDER BY p.report_id",
-            )?
-            .query_map([&key], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut attempts = Vec::new();
-        {
-            let mut statement = tx.prepare(
-                "SELECT a.id, a.report_id, a.recipient, a.attempted_at, a.summary,
-                        a.calendar_label, a.outcome
-                 FROM attempts a JOIN reports r ON r.id=a.report_id
-                 WHERE r.hearing=?1 ORDER BY a.id",
-            )?;
-            let mut rows = statement.query([&key])?;
-            while let Some(row) = rows.next()? {
-                attempts.push(Attempt {
-                    id: row.get(0)?,
-                    job: row.get(1)?,
-                    recipient: row.get(2)?,
-                    at: row.get(3)?,
-                    summary: row.get(4)?,
-                    calendar_label: row.get(5)?,
-                    outcome: match row.get::<_, String>(6)?.as_str() {
-                        "accepted" => Outcome::Accepted,
-                        "rejected" => Outcome::Rejected,
-                        "unknown" => Outcome::Unknown,
-                        _ => return Err("Неизвестный результат доставки".into()),
-                    },
-                });
-            }
-        }
+        let pending = pending(&tx, &key)?;
+        let attempts = attempts(&tx, &key)?;
         Ok(Delivery {
             tx,
             history,
@@ -76,6 +45,55 @@ impl Store {
             attempts,
         })
     }
+}
+
+pub(super) fn pending(db: &Connection, key: &str) -> Result<Vec<i64>> {
+    let pending = db
+        .prepare(
+            "SELECT p.report_id FROM pending p JOIN reports r ON r.id=p.report_id
+             WHERE r.hearing=?1 ORDER BY p.report_id",
+        )?
+        .query_map([key], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(pending)
+}
+
+pub(super) fn attempts(db: &Connection, key: &str) -> Result<Vec<Attempt>> {
+    let mut attempts = Vec::new();
+    {
+        let mut statement = db.prepare(
+            "SELECT a.id, a.report_id, a.recipient, a.attempted_at, a.summary,
+                    a.calendar_label, a.outcome
+             FROM attempts a JOIN reports r ON r.id=a.report_id
+             WHERE r.hearing=?1 ORDER BY a.id",
+        )?;
+        let mut rows = statement.query([key])?;
+        while let Some(row) = rows.next()? {
+            attempts.push(Attempt {
+                id: row.get(0)?,
+                job: row.get(1)?,
+                recipient: row.get(2)?,
+                at: row.get(3)?,
+                summary: row.get(4)?,
+                calendar_label: row.get(5)?,
+                outcome: match row.get::<_, String>(6)?.as_str() {
+                    "accepted" => Outcome::Accepted,
+                    "rejected" => Outcome::Rejected,
+                    "unknown" => Outcome::Unknown,
+                    _ => return Err("Неизвестный результат доставки".into()),
+                },
+            });
+        }
+    }
+    Ok(attempts)
+}
+
+pub(super) fn remove_pending(db: &Connection, key: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM pending WHERE report_id IN (SELECT id FROM reports WHERE hearing=?1)",
+        [key],
+    )?;
+    Ok(())
 }
 
 impl Delivery<'_> {
@@ -92,11 +110,7 @@ impl Delivery<'_> {
     }
 
     fn remove_pending(&self) -> Result<()> {
-        self.tx.execute(
-            "DELETE FROM pending WHERE report_id IN (SELECT id FROM reports WHERE hearing=?1)",
-            [self.history.hearing().identity().key()],
-        )?;
-        Ok(())
+        remove_pending(&self.tx, &self.history.hearing().identity().key())
     }
 
     pub fn retire(self) -> Result<()> {

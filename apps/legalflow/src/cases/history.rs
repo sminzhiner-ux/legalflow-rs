@@ -1,0 +1,223 @@
+//! Полные ответы учебного источника. Первый успешный ответ КАД задаёт границу истории.
+use super::{Case, Result, source_name};
+use chrono::{DateTime, NaiveDate, Utc};
+use legalflow_hearings::{Decision, Source};
+use legalflow_matching::{Check, Entry, Link, Progress, Record};
+use legalflow_storage::CaseSession;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Page {
+    pub complete: bool,
+    pub events: Vec<Event>,
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Event {
+    id: String,
+    pub date: NaiveDate,
+    pub title: String,
+    hearing: Option<Session>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+struct Session {
+    id: String,
+    order: u32,
+    decision: Decision,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Seen {
+    event: Event,
+    received_at: DateTime<Utc>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct Stream {
+    entries: Vec<Seen>,
+    progress: Option<Progress>,
+}
+
+impl Stream {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn success(&self) -> Option<DateTime<Utc>> {
+        self.progress.as_ref()?.success
+    }
+
+    pub fn warning(&self) -> Option<&str> {
+        self.progress.as_ref()?.error.as_deref()
+    }
+
+    pub fn advance(&mut self, page: &Page, source: Source, at: DateTime<Utc>) -> Result<bool> {
+        let error = if !page.complete || page.error.is_some() {
+            let reason = page.error.as_deref().unwrap_or("чтение прервано");
+            let name = source_name(source);
+            Some(format!("{name} - {reason}. История не обновлена."))
+        } else {
+            None
+        };
+        let check = Check {
+            source,
+            at,
+            reports: error.is_none().then(Vec::new),
+            error,
+        };
+        let Some(progress) = check.advance(self.progress.as_ref())? else {
+            return Ok(false);
+        };
+        if self.success() == Some(at) && check.error.is_none() && page.events.len() != self.len() {
+            return Err("Изменился размер прежней проверки".into());
+        }
+        self.progress = Some(progress);
+        Ok(check.error.is_none())
+    }
+
+    fn append(&mut self, page: &Page, at: DateTime<Utc>) -> Result<()> {
+        if page.events.len() < self.len()
+            || self
+                .entries
+                .iter()
+                .zip(&page.events)
+                .any(|(old, new)| old.event != *new)
+        {
+            return Err("Не совпала ранее сохранённая история источника".into());
+        }
+        let mut ids = BTreeSet::new();
+        for event in &page.events {
+            if !ids.insert(&event.id) || event.id.trim().is_empty() || event.title.trim().is_empty()
+            {
+                return Err("Проверьте ключи и названия записей источника".into());
+            }
+        }
+        for event in &page.events[self.len()..] {
+            self.entries.push(Seen {
+                event: event.clone(),
+                received_at: at,
+            });
+        }
+        Ok(())
+    }
+
+    fn checks(&self, source: Source) -> BTreeMap<&str, Vec<Entry>> {
+        let mut groups = BTreeMap::<&str, Vec<Entry>>::new();
+        for seen in &self.entries {
+            let event = &seen.event;
+            if let Some(session) = &event.hearing {
+                groups
+                    .entry(&session.id)
+                    .or_default()
+                    .push(Entry::Sourced(Record {
+                        source,
+                        record_id: event.id.clone(),
+                        received_at: seen.received_at,
+                        act: event.title.clone(),
+                        act_date: event.date,
+                        act_id: Some(event.id.clone()),
+                        order: Some(session.order),
+                        decision: Some(session.decision.clone()),
+                    }));
+            }
+        }
+        groups
+    }
+}
+
+impl Case {
+    pub fn accept(
+        &mut self,
+        tx: &CaseSession<'_>,
+        source: Source,
+        page: &Page,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<Event>> {
+        let (stream, other) = match source {
+            Source::Kad => (&mut self.kad, &self.mail),
+            Source::Mail => (&mut self.mail, &self.kad),
+            _ => unreachable!(),
+        };
+        let start = stream.len();
+        stream.append(page, at)?;
+        let mut notices = Vec::new();
+        for seen in &stream.entries[start..] {
+            let event = &seen.event;
+            let same = other.entries.iter().find(|s| s.event.id == event.id);
+            if let Some(old) = same {
+                let binding = |e: &Event| e.hearing.as_ref().map(|h| (h.id.clone(), h.order));
+                if binding(&old.event) != binding(event) {
+                    return Err("Не совпала связь акта с заседанием".into());
+                }
+            } else if event.hearing.is_none() {
+                notices.push(event.clone());
+            }
+        }
+        for (session, mut reports) in stream.checks(source) {
+            let id = self.profile.identity(session);
+            let previous = tx.source_entries(&id, source)?;
+            // В старом формате у источника собственный ключ и точный момент получения.
+            // Содержимое и порядок по-прежнему проверяет хранилище.
+            for (new, old) in reports.iter_mut().zip(&previous) {
+                if let (Entry::Sourced(new), Entry::Sourced(old)) = (new, old) {
+                    new.received_at = old.received_at;
+                    new.record_id.clone_from(&old.record_id);
+                }
+            }
+            let (before, attempts) = tx.hearing(&id)?;
+            let check = Check {
+                source,
+                at,
+                reports: Some(reports),
+                error: None,
+            };
+            let history = tx.check(&id, &check)?;
+            let hearing = history.hearing();
+            let mut pending = !tx.pending(&id)?.is_empty();
+            // Назначение могло прийти раньше отмены. Для той же даты изменение
+            // видно только при сравнении всей страницы с прежним приглашением.
+            if !pending
+                && hearing.calendar_slot(at).is_some()
+                && let Some(old) = super::summary::previous_file(tx, &id, &attempts)?
+                && hearing.cancelled_after(old.hearing().current_order())
+            {
+                tx.enqueue_latest(&id)?;
+                pending = true;
+            }
+            let will_warn = pending && hearing.order_warning().is_some();
+            let current_order = hearing.current_order();
+            for (record, link) in history.records().skip(before.records().count()) {
+                let Some(key) = &record.act_id else {
+                    continue;
+                };
+                if before
+                    .records()
+                    .any(|(r, _)| r.act_id.as_ref() == Some(key))
+                {
+                    continue;
+                }
+                let title = match link {
+                    Link::Unconfirmed(_) if will_warn => continue,
+                    Link::Unconfirmed(reason) => format!("На сверку - {} · {reason}", record.act),
+                    Link::Confirmed { .. } if !pending && record.order == current_order => {
+                        record.act.clone()
+                    }
+                    _ => continue,
+                };
+                notices.push(Event {
+                    id: key.clone(),
+                    title,
+                    date: record.act_date,
+                    hearing: None,
+                });
+            }
+        }
+        Ok(notices)
+    }
+}

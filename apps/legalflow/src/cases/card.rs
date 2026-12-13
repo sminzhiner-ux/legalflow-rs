@@ -1,0 +1,142 @@
+//! Реквизиты производства и выбор представляемой стороны.
+use super::{Case, Result};
+use legalflow_hearings::Identity;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+const CARD: &str = "https://kad.arbitr.ru/Card/";
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Party {
+    pub id: String,
+    pub name: String,
+    role: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Deadline {
+    pub party: String,
+    pub action: String,
+    pub due: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Profile {
+    case_id: String,
+    proceeding_id: String,
+    court_id: String,
+    pub number: String,
+    pub court: String,
+    pub stage: String,
+    pub title: String,
+    pub parties: Vec<Party>,
+    pub deadlines: Vec<Deadline>,
+}
+
+pub(super) fn valid_number(query: &str) -> bool {
+    query.contains('/')
+        && query
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/'))
+}
+
+pub(super) fn valid_link(query: &str) -> bool {
+    let Some(key) = query.strip_prefix(CARD) else {
+        return false;
+    };
+    let mut parts = key.split('.');
+    parts.clone().count() == 3
+        && parts.all(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+impl Profile {
+    pub fn key(&self) -> String {
+        format!("{}.{}.{}", self.case_id, self.proceeding_id, self.court_id)
+    }
+
+    pub fn link(&self) -> String {
+        format!("{CARD}{}", self.key())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let mut ids = BTreeSet::new();
+        if !valid_link(&self.link())
+            || self.parties.is_empty()
+            || self.parties.iter().any(|p| {
+                p.id.trim().is_empty()
+                    || p.name.trim().is_empty()
+                    || p.role.trim().is_empty()
+                    || !ids.insert(&p.id)
+            })
+            || self.court.trim().is_empty()
+            || !valid_number(&self.number)
+        {
+            return Err("Недостаточно сведений для выбора дела".into());
+        }
+        Ok(())
+    }
+
+    pub fn same_case(&self, other: &Self) -> bool {
+        self.key() == other.key()
+            && self.number == other.number
+            && self.court == other.court
+            && self.parties.iter().collect::<BTreeSet<_>>()
+                == other.parties.iter().collect::<BTreeSet<_>>()
+    }
+
+    pub fn identity(&self, session: &str) -> Identity {
+        Identity {
+            case_id: self.case_id.clone(),
+            proceeding_id: self.proceeding_id.clone(),
+            court_id: self.court_id.clone(),
+            hearing_id: session.into(),
+            number: self.number.clone(),
+            court: self.court.clone(),
+        }
+    }
+
+    pub fn suggest(&self, known: &[String]) -> Option<&Party> {
+        let mut matches = self.parties.iter().filter(|p| known.contains(&p.id));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+}
+
+impl Case {
+    pub fn parties(&self) -> String {
+        self.profile
+            .parties
+            .iter()
+            .map(|p| {
+                let label = if p.id == self.client {
+                    "Наш клиент "
+                } else {
+                    ""
+                };
+                format!("{label}{} ({})", p.name, p.role)
+            })
+            .collect::<Vec<_>>()
+            .join(" - ")
+    }
+
+    pub fn heading(&self) -> String {
+        let p = &self.profile;
+        format!(
+            "{} · {}\n{}\n{} · {}\n{}",
+            p.number,
+            p.title,
+            self.parties(),
+            p.stage,
+            p.court,
+            p.link()
+        )
+    }
+}

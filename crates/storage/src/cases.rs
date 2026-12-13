@@ -1,0 +1,116 @@
+//! Карточка, история источников и подтверждение учебной сводки под одной блокировкой.
+use super::{Attempt, Result, Store, apply_check, delivery, restore};
+use legalflow_hearings::{Identity, Source};
+use legalflow_matching::{Check, Entry, History};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+
+pub struct CaseSession<'a>(Transaction<'a>);
+
+impl Store {
+    pub fn case_session(&mut self) -> Result<CaseSession<'_>> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Ok(CaseSession(tx))
+    }
+}
+
+impl CaseSession<'_> {
+    pub fn load(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row("SELECT payload FROM cases WHERE key=?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn identities(&self, prefix: &str) -> Result<Vec<Identity>> {
+        let mut statement = self.0.prepare(
+            "SELECT identity FROM hearings
+             WHERE substr(key, 1, length(?1))=?1 ORDER BY key",
+        )?;
+        let mut rows = statement.query([prefix])?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next()? {
+            ids.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+        }
+        Ok(ids)
+    }
+
+    pub fn source_entries(&self, id: &Identity, source: Source) -> Result<Vec<Entry>> {
+        let mut statement = self.0.prepare(
+            "SELECT r.payload FROM source_positions p JOIN reports r ON r.id=p.report_id
+             WHERE p.hearing=?1 AND p.source=?2 ORDER BY p.position",
+        )?;
+        let mut rows = statement.query(params![id.key(), serde_json::to_string(&source)?])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            entries.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+        }
+        Ok(entries)
+    }
+
+    pub fn check(&self, id: &Identity, check: &Check) -> Result<History> {
+        Ok(apply_check(&self.0, id, check)?.0)
+    }
+
+    pub fn enqueue_latest(&self, id: &Identity) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO pending(report_id)
+             SELECT id FROM reports WHERE hearing=?1 ORDER BY id DESC LIMIT 1",
+            [id.key()],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending(&self, id: &Identity) -> Result<Vec<i64>> {
+        delivery::pending(&self.0, &id.key())
+    }
+
+    pub fn history_at(&self, id: &Identity, job: i64) -> Result<History> {
+        let mut history = History::new(id.clone())?;
+        super::replay_reports(&self.0, &id.key(), &mut history, job)?;
+        Ok(history)
+    }
+
+    pub fn hearing(&self, id: &Identity) -> Result<(History, Vec<Attempt>)> {
+        let key = id.key();
+        let (history, _) = restore(&self.0, id, &key)?;
+        Ok((history, delivery::attempts(&self.0, &key)?))
+    }
+
+    pub fn retire(&self, id: &Identity) -> Result<()> {
+        delivery::remove_pending(&self.0, &id.key())
+    }
+
+    /// Имитация приняла итог заседания вместе с остальными сообщениями дела.
+    pub fn include(
+        &self,
+        id: &Identity,
+        recipient: &str,
+        at: &str,
+        summary: &str,
+        calendar_label: Option<&str>,
+    ) -> Result<()> {
+        let key = id.key();
+        delivery::remove_pending(&self.0, &key)?;
+        self.0.execute(
+            "INSERT INTO attempts(report_id, recipient, attempted_at, summary, calendar_label, outcome)
+             SELECT id, ?2, ?3, ?4, ?5, 'accepted'
+             FROM reports WHERE hearing=?1 ORDER BY id DESC LIMIT 1",
+            params![key, recipient, at, summary, calendar_label],
+        )?;
+        Ok(())
+    }
+
+    pub fn save(self, key: &str, payload: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO cases(key, payload) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET payload=excluded.payload",
+            params![key, payload],
+        )?;
+        self.0.commit()?;
+        Ok(())
+    }
+}
