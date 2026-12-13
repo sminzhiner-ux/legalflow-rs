@@ -55,6 +55,15 @@ impl CaseSession<'_> {
         Ok(apply_check(&self.0, id, check)?.0)
     }
 
+    pub fn enqueue_latest(&self, id: &Identity) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO pending(report_id)
+             SELECT id FROM reports WHERE hearing=?1 ORDER BY id DESC LIMIT 1",
+            [id.key()],
+        )?;
+        Ok(())
+    }
+
     pub fn pending(&self, id: &Identity) -> Result<Vec<i64>> {
         delivery::pending(&self.0, &id.key())
     }

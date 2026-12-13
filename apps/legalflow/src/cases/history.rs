@@ -170,7 +170,7 @@ impl Case {
                     new.record_id.clone_from(&old.record_id);
                 }
             }
-            let (before, _) = tx.hearing(&id)?;
+            let (before, attempts) = tx.hearing(&id)?;
             let check = Check {
                 source,
                 at,
@@ -178,8 +178,20 @@ impl Case {
                 error: None,
             };
             let history = tx.check(&id, &check)?;
-            let pending = !tx.pending(&id)?.is_empty();
-            let will_warn = pending && history.hearing().order_warning().is_some();
+            let hearing = history.hearing();
+            let mut pending = !tx.pending(&id)?.is_empty();
+            // Назначение могло прийти раньше отмены. Для той же даты изменение
+            // видно только при сравнении всей страницы с прежним приглашением.
+            if !pending
+                && hearing.calendar_slot(at).is_some()
+                && let Some(old) = super::summary::previous_file(tx, &id, &attempts)?
+                && hearing.cancelled_after(old.hearing().current_order())
+            {
+                tx.enqueue_latest(&id)?;
+                pending = true;
+            }
+            let will_warn = pending && hearing.order_warning().is_some();
+            let current_order = hearing.current_order();
             for (record, link) in history.records().skip(before.records().count()) {
                 let Some(key) = &record.act_id else {
                     continue;
@@ -193,9 +205,7 @@ impl Case {
                 let title = match link {
                     Link::Unconfirmed(_) if will_warn => continue,
                     Link::Unconfirmed(reason) => format!("На сверку - {} · {reason}", record.act),
-                    Link::Confirmed { .. }
-                        if !pending && record.order == history.hearing().current_order() =>
-                    {
+                    Link::Confirmed { .. } if !pending && record.order == current_order => {
                         record.act.clone()
                     }
                     _ => continue,

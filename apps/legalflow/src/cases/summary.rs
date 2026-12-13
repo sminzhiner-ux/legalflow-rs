@@ -2,8 +2,8 @@
 use super::{Case, Receipt, Request, Result};
 use crate::notifications::{self, Context};
 use legalflow_hearings::{Identity, Slot, Status};
-use legalflow_matching::Link;
-use legalflow_storage::{CaseSession, Outcome};
+use legalflow_matching::{History, Link};
+use legalflow_storage::{Attempt, CaseSession, Outcome};
 use std::fmt::Write;
 
 // В журнале версии 6 сохранена подпись даты. Уточнение зала не меняет время.
@@ -13,6 +13,19 @@ fn same_time(slot: &Slot, label: &str) -> bool {
     label
         .strip_prefix(&time.label())
         .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" · "))
+}
+
+pub(super) fn previous_file(
+    tx: &CaseSession<'_>,
+    id: &Identity,
+    attempts: &[Attempt],
+) -> Result<Option<History>> {
+    attempts
+        .iter()
+        .rev()
+        .find(|a| a.outcome != Outcome::Rejected && a.calendar_label.is_some())
+        .map(|a| tx.history_at(id, a.job))
+        .transpose()
 }
 
 impl Case {
@@ -64,12 +77,7 @@ impl Case {
                     text.push_str("Время подтверждено юристом.\n");
                 }
                 notifications::explain(&mut text, hearing, now);
-                let last_file = attempts
-                    .iter()
-                    .rev()
-                    .find(|a| a.outcome != Outcome::Rejected && a.calendar_label.is_some());
-                let already_sent = if let Some(attempt) = last_file {
-                    let old = tx.history_at(&id, attempt.job)?;
+                let already_sent = if let Some(old) = previous_file(tx, &id, &attempts)? {
                     let old = old.hearing();
                     old.upcoming(now).is_some_and(|s| s.start == slot.start)
                         && !hearing.cancelled_after(old.current_order())
