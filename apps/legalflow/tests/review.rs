@@ -55,6 +55,7 @@ fn manual_date_undo_and_automatic_mode_retain_the_audit_trail() {
     assert!(success(calendar(&data)).contains("SEQUENCE:5\r\n"));
     edit(&mut data, 15, json!({"kind":"automatic"}));
     assert!(replay(&data).lines().last().unwrap().contains("сверка"));
+    assert!(replay(&data).contains("Проверьте прежнюю запись в календаре"));
     assert!(!calendar(&data).status.success());
     edit(&mut data, 16, json!({"kind":"select", "source":"kad"}));
     assert!(replay(&data).lines().last().unwrap().contains("10:00"));
