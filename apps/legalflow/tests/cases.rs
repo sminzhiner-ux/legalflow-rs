@@ -398,6 +398,33 @@ fn fresh_appointment_after_cancellation_needs_a_file_even_at_the_same_time() {
 }
 
 #[test]
+fn renewal_in_a_later_check_does_not_depend_on_arrival_order() {
+    for reversed in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let link = &run(dir, &example())["link"];
+        let mut poll = action(&example(), "poll", link);
+        poll["as_of"] = json!("2030-01-17T06:00:00Z");
+        let mut cancellation = update("a41", 3);
+        cancellation["hearing"]["decision"] = json!({"kind":"cancelled"});
+        let mut events = [cancellation, update("a42", 4)];
+        if reversed {
+            events.reverse();
+        }
+        for event in events {
+            push(&mut poll, "kad", event.clone());
+            push(&mut poll, "mail", event);
+        }
+        let result = run(dir, &poll);
+        let file = only(&result)["files"][0].as_str().unwrap();
+        assert!(file.contains("DTSTART:20300128T080000Z") && file.contains("SEQUENCE:4"));
+        assert_eq!(run(dir, &poll)["received"], json!([]));
+        let mail = run(dir, &action(&poll, "mail", link));
+        assert_eq!(mail["received"], json!([]));
+    }
+}
+
+#[test]
 fn previous_mail_check_and_receipt_are_reused_when_the_card_has_no_hearings() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
