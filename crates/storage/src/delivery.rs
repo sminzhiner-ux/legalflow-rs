@@ -36,13 +36,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = id.key();
         let (history, _) = restore(&tx, id, &key)?;
-        let pending = tx
-            .prepare(
-                "SELECT p.report_id FROM pending p JOIN reports r ON r.id=p.report_id
-                 WHERE r.hearing=?1 ORDER BY p.report_id",
-            )?
-            .query_map([&key], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let pending = pending(&tx, &key)?;
         let attempts = attempts(&tx, &key)?;
         Ok(Delivery {
             tx,
@@ -51,6 +45,17 @@ impl Store {
             attempts,
         })
     }
+}
+
+pub(super) fn pending(db: &Connection, key: &str) -> Result<Vec<i64>> {
+    let pending = db
+        .prepare(
+            "SELECT p.report_id FROM pending p JOIN reports r ON r.id=p.report_id
+             WHERE r.hearing=?1 ORDER BY p.report_id",
+        )?
+        .query_map([key], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(pending)
 }
 
 pub(super) fn attempts(db: &Connection, key: &str) -> Result<Vec<Attempt>> {

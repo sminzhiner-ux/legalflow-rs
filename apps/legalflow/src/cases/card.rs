@@ -51,11 +51,12 @@ pub(super) fn valid_link(query: &str) -> bool {
 }
 
 impl Profile {
+    pub fn key(&self) -> String {
+        format!("{}.{}.{}", self.case_id, self.proceeding_id, self.court_id)
+    }
+
     pub fn link(&self) -> String {
-        format!(
-            "{CARD}{}.{}.{}",
-            self.case_id, self.proceeding_id, self.court_id
-        )
+        format!("{CARD}{}", self.key())
     }
 
     pub fn validate(&self) -> Result<()> {

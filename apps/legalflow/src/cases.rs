@@ -61,7 +61,15 @@ struct Receipt {
 }
 
 #[derive(Deserialize, Serialize)]
+struct Confirmation {
+    at: DateTime<Utc>,
+    text: String,
+    attachments: usize,
+}
+
+#[derive(Deserialize, Serialize)]
 struct Case {
+    confirmed: Vec<Confirmation>,
     profile: Profile,
     client: String,
     mode: Option<Mode>,
@@ -78,12 +86,17 @@ impl Case {
     }
 
     fn view(&self) -> Value {
+        let warnings: Vec<_> = [self.kad.warning(), self.mail.warning()]
+            .into_iter()
+            .flatten()
+            .collect();
         let mut view = json!({
             "link": self.profile.link(), "card": self.heading(),
             "client": self.client, "mode": self.mode,
             "kad_count": self.kad.len(), "mail_count": self.mail.len(),
-            "kad_success": self.kad.success, "mail_success": self.mail.success,
-            "warning": self.kad.warning.as_ref().or(self.mail.warning.as_ref()),
+            "kad_success": self.kad.success(), "mail_success": self.mail.success(),
+            "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
+            "confirmed": self.confirmed, "deadlines": self.deadlines(),
         });
         if self.mode.is_none() {
             view["modes"] = json!(["Только почта", "Взять на контроль"]);
@@ -129,7 +142,7 @@ impl Request {
                 };
                 let controlled = case.mode == Some(Mode::Monitor);
                 if (action == Action::Poll && !controlled)
-                    || (action == Action::Monitor && controlled && case.kad.success.is_some())
+                    || (action == Action::Monitor && controlled && case.kad.success().is_some())
                     || (action == Action::Mail && case.mode.is_none())
                 {
                     return Ok(case.view());
@@ -172,10 +185,11 @@ impl Request {
                     return Ok(json!({"warning": "Реквизиты дела различаются. Требуется сверка."}));
                 }
                 if self.action == Action::Open {
-                    if case.mode.is_some() {
+                    if case.mode.is_none() {
+                        case.mode = self.mode;
+                    } else if case.mode != Some(Mode::Monitor) || case.kad.success().is_some() {
                         return Ok(case.view());
                     }
-                    case.mode = self.mode;
                 } else if self.action == Action::Monitor {
                     case.mode = Some(Mode::Monitor);
                 }
@@ -189,6 +203,7 @@ impl Request {
                     return Ok(self.choose(profile));
                 }
                 Case {
+                    confirmed: Vec::new(),
                     profile: profile.clone(),
                     client: client.clone(),
                     mode: self.mode,
@@ -197,14 +212,17 @@ impl Request {
                 }
             }
         };
-        let mut deliver = false;
         if source == Source::Mail || case.mode == Some(Mode::Monitor) {
-            deliver = case.process_page(&tx, self, card, source, received)?;
+            case.process_page(&tx, self, card, source, received)?;
+        }
+        for message in received {
+            case.confirmed.push(Confirmation {
+                at: self.as_of,
+                text: message.text.clone(),
+                attachments: message.files.len(),
+            });
         }
         tx.save(&key, &serde_json::to_string(&case)?)?;
-        if deliver {
-            case.deliver(store, self, received)?;
-        }
         Ok(case.view())
     }
 
@@ -226,18 +244,16 @@ impl Case {
         card: &Card,
         source: Source,
         received: &mut Vec<Receipt>,
-    ) -> Result<bool> {
-        let first = source == Source::Kad && self.kad.success.is_none();
+    ) -> Result<()> {
+        let first = source == Source::Kad && self.kad.success().is_none();
         let (page, stream) = if source == Source::Kad {
             (&card.kad, &mut self.kad)
         } else {
             (&card.mail, &mut self.mail)
         };
         let name = source_name(source);
-        if !page.complete || page.error.is_some() {
-            let reason = page.error.as_deref().unwrap_or("чтение прервано");
-            stream.warning = Some(format!("{name} - {reason}. История не обновлена."));
-            return Ok(false);
+        if !stream.advance(page, source, req.as_of)? {
+            return Ok(());
         }
         let notices = self.accept(tx, source, page, req.as_of)?;
         if source == Source::Kad {
@@ -245,14 +261,14 @@ impl Case {
         }
         if first {
             received.push(self.summary(tx, req)?);
-            return Ok(false);
+            return Ok(());
         }
         for event in notices {
             let date = event.date.format("%d.%m.%Y");
             let text = format!("{}\n{name} · {date} · {}", self.heading(), event.title);
             received.push(req.receipt(text, Vec::new()));
         }
-        Ok(true)
+        self.deliver(tx, req, received)
     }
 }
 

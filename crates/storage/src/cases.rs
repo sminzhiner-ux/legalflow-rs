@@ -1,7 +1,7 @@
 //! Карточка, история источников и подтверждение учебной сводки под одной блокировкой.
 use super::{Attempt, Result, Store, apply_check, delivery, restore};
-use legalflow_hearings::Identity;
-use legalflow_matching::{Check, History};
+use legalflow_hearings::{Identity, Source};
+use legalflow_matching::{Check, Entry, History};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub struct CaseSession<'a>(Transaction<'a>);
@@ -25,9 +25,38 @@ impl CaseSession<'_> {
             .optional()?)
     }
 
-    pub fn check(&self, id: &Identity, check: &Check) -> Result<()> {
-        apply_check(&self.0, id, check)?;
-        Ok(())
+    pub fn identities(&self, prefix: &str) -> Result<Vec<Identity>> {
+        let mut statement = self.0.prepare(
+            "SELECT identity FROM hearings
+             WHERE substr(key, 1, length(?1))=?1 ORDER BY key",
+        )?;
+        let mut rows = statement.query([prefix])?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next()? {
+            ids.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+        }
+        Ok(ids)
+    }
+
+    pub fn source_entries(&self, id: &Identity, source: Source) -> Result<Vec<Entry>> {
+        let mut statement = self.0.prepare(
+            "SELECT r.payload FROM source_positions p JOIN reports r ON r.id=p.report_id
+             WHERE p.hearing=?1 AND p.source=?2 ORDER BY p.position",
+        )?;
+        let mut rows = statement.query(params![id.key(), serde_json::to_string(&source)?])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            entries.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+        }
+        Ok(entries)
+    }
+
+    pub fn check(&self, id: &Identity, check: &Check) -> Result<History> {
+        Ok(apply_check(&self.0, id, check)?.0)
+    }
+
+    pub fn pending(&self, id: &Identity) -> Result<Vec<i64>> {
+        delivery::pending(&self.0, &id.key())
     }
 
     pub fn hearing(&self, id: &Identity) -> Result<(History, Vec<Attempt>)> {
@@ -36,21 +65,26 @@ impl CaseSession<'_> {
         Ok((history, delivery::attempts(&self.0, &key)?))
     }
 
-    /// Сценарий включил итог заседания в сводку. Запись доступна обычной доставке.
+    pub fn retire(&self, id: &Identity) -> Result<()> {
+        delivery::remove_pending(&self.0, &id.key())
+    }
+
+    /// Имитация приняла итог заседания вместе с остальными сообщениями дела.
     pub fn include(
         &self,
         id: &Identity,
         recipient: &str,
         at: &str,
+        summary: &str,
         calendar_label: Option<&str>,
     ) -> Result<()> {
         let key = id.key();
         delivery::remove_pending(&self.0, &key)?;
         self.0.execute(
             "INSERT INTO attempts(report_id, recipient, attempted_at, summary, calendar_label, outcome)
-             SELECT id, ?2, ?3, 'Первая сводка', ?4, 'accepted'
+             SELECT id, ?2, ?3, ?4, ?5, 'accepted'
              FROM reports WHERE hearing=?1 ORDER BY id DESC LIMIT 1",
-            params![key, recipient, at, calendar_label],
+            params![key, recipient, at, summary, calendar_label],
         )?;
         Ok(())
     }

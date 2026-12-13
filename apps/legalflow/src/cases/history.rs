@@ -1,8 +1,8 @@
 //! Полные ответы учебного источника. Первый успешный ответ КАД задаёт границу истории.
-use super::{Case, Result};
+use super::{Case, Result, source_name};
 use chrono::{DateTime, NaiveDate, Utc};
 use legalflow_hearings::{Decision, Source};
-use legalflow_matching::{Check, Entry, Record};
+use legalflow_matching::{Check, Entry, Link, Progress, Record};
 use legalflow_storage::CaseSession;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,8 +41,7 @@ struct Seen {
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Stream {
     entries: Vec<Seen>,
-    pub success: Option<DateTime<Utc>>,
-    pub warning: Option<String>,
+    progress: Option<Progress>,
 }
 
 impl Stream {
@@ -50,9 +49,40 @@ impl Stream {
         self.entries.len()
     }
 
+    pub fn success(&self) -> Option<DateTime<Utc>> {
+        self.progress.as_ref()?.success
+    }
+
+    pub fn warning(&self) -> Option<&str> {
+        self.progress.as_ref()?.error.as_deref()
+    }
+
+    pub fn advance(&mut self, page: &Page, source: Source, at: DateTime<Utc>) -> Result<bool> {
+        let error = if !page.complete || page.error.is_some() {
+            let reason = page.error.as_deref().unwrap_or("чтение прервано");
+            let name = source_name(source);
+            Some(format!("{name} - {reason}. История не обновлена."))
+        } else {
+            None
+        };
+        let check = Check {
+            source,
+            at,
+            reports: error.is_none().then(Vec::new),
+            error,
+        };
+        let Some(progress) = check.advance(self.progress.as_ref())? else {
+            return Ok(false);
+        };
+        if self.success() == Some(at) && check.error.is_none() && page.events.len() != self.len() {
+            return Err("Изменился размер прежней проверки".into());
+        }
+        self.progress = Some(progress);
+        Ok(check.error.is_none())
+    }
+
     fn append(&mut self, page: &Page, at: DateTime<Utc>) -> Result<()> {
-        if self.success.is_some_and(|old| old > at)
-            || page.events.len() < self.len()
+        if page.events.len() < self.len()
             || self
                 .entries
                 .iter()
@@ -74,8 +104,6 @@ impl Stream {
                 received_at: at,
             });
         }
-        self.success = Some(at);
-        self.warning = None;
         Ok(())
     }
 
@@ -104,15 +132,6 @@ impl Stream {
 }
 
 impl Case {
-    pub fn hearings(&self) -> BTreeSet<&str> {
-        self.kad
-            .entries
-            .iter()
-            .chain(&self.mail.entries)
-            .filter_map(|s| s.event.hearing.as_ref().map(|h| h.id.as_str()))
-            .collect()
-    }
-
     pub fn accept(
         &mut self,
         tx: &CaseSession<'_>,
@@ -140,14 +159,49 @@ impl Case {
                 notices.push(event.clone());
             }
         }
-        for (session, reports) in stream.checks(source) {
+        for (session, mut reports) in stream.checks(source) {
+            let id = self.profile.identity(session);
+            let previous = tx.source_entries(&id, source)?;
+            // В старом формате у источника собственный ключ и точный момент получения.
+            // Содержимое и порядок по-прежнему проверяет хранилище.
+            for (new, old) in reports.iter_mut().zip(&previous) {
+                if let (Entry::Sourced(new), Entry::Sourced(old)) = (new, old) {
+                    new.received_at = old.received_at;
+                    new.record_id.clone_from(&old.record_id);
+                }
+            }
+            let (before, _) = tx.hearing(&id)?;
             let check = Check {
                 source,
                 at,
                 reports: Some(reports),
                 error: None,
             };
-            tx.check(&self.profile.identity(session), &check)?;
+            let history = tx.check(&id, &check)?;
+            let pending = !tx.pending(&id)?.is_empty();
+            for (record, link) in history.records().skip(before.records().count()) {
+                let Some(key) = &record.act_id else {
+                    continue;
+                };
+                if before.records().any(|(r, _)| r.act_id.as_ref() == Some(key)) {
+                    continue;
+                }
+                let title = match link {
+                    Link::Unconfirmed(reason) => format!("На сверку - {} · {reason}", record.act),
+                    Link::Confirmed { .. }
+                        if !pending && record.order == history.hearing().current_order() =>
+                    {
+                        record.act.clone()
+                    }
+                    _ => continue,
+                };
+                notices.push(Event {
+                    id: key.clone(),
+                    title,
+                    date: record.act_date,
+                    hearing: None,
+                });
+            }
         }
         Ok(notices)
     }

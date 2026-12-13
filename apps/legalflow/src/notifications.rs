@@ -1,7 +1,7 @@
 //! Одно актуальное сообщение владельцу из очереди одного заседания.
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Fact, Hearing, Identity, Source, Status};
-use legalflow_storage::{Attempt, Delivery, Outcome, Store};
+use legalflow_storage::{Attempt, Outcome, Store};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
@@ -132,9 +132,28 @@ pub fn previous_calendars(attempts: &[Attempt], job: i64) -> Vec<&str> {
     dates
 }
 
-fn details(batch: &Delivery<'_>, job: i64, now: DateTime<Utc>) -> Option<(String, Option<String>)> {
-    let hearing = batch.history().hearing();
-    let previous = previous_calendars(batch.attempts(), job);
+pub fn pending_details(
+    hearing: &Hearing,
+    attempts: &[Attempt],
+    job: i64,
+    now: DateTime<Utc>,
+) -> Option<(String, Option<String>)> {
+    if attempts
+        .iter()
+        .any(|a| a.job == job && a.outcome != Outcome::Rejected)
+    {
+        return None;
+    }
+    details(hearing, attempts, job, now)
+}
+
+fn details(
+    hearing: &Hearing,
+    attempts: &[Attempt],
+    job: i64,
+    now: DateTime<Utc>,
+) -> Option<(String, Option<String>)> {
+    let previous = previous_calendars(attempts, job);
     let before = hearing.before_current_act();
     let current = hearing.status();
     let mut text = describe(&before, &current, &previous);
@@ -155,7 +174,7 @@ fn details(batch: &Delivery<'_>, job: i64, now: DateTime<Utc>) -> Option<(String
     Some((text, date))
 }
 
-fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
+pub fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
     let id = hearing.identity();
     let link = context
         .link
@@ -207,14 +226,12 @@ pub fn deliver(
     let Some(&job) = batch.pending().last() else {
         return Ok(());
     };
-    if batch
-        .attempts()
-        .iter()
-        .any(|a| a.job == job && a.outcome != Outcome::Rejected)
-    {
-        return batch.retire();
-    }
-    let Some((title, date)) = details(&batch, job, context.as_of) else {
+    let Some((title, date)) = pending_details(
+        batch.history().hearing(),
+        batch.attempts(),
+        job,
+        context.as_of,
+    ) else {
         return batch.retire();
     };
     let at = context.as_of.to_rfc3339();
@@ -241,7 +258,12 @@ fn transmit(
     {
         return Ok(());
     }
-    let Some((title, date)) = details(&current, last.job, context.as_of) else {
+    let Some((title, date)) = details(
+        current.history().hearing(),
+        current.attempts(),
+        last.job,
+        context.as_of,
+    ) else {
         return Ok(());
     };
     let notice = message(context, current.history().hearing(), &title);
@@ -279,7 +301,13 @@ mod tests {
         db.record(id, 1, &cancel)?;
         let batch = db.delivery(id)?;
         let job = *batch.pending().last().unwrap();
-        let (title, _) = details(&batch, job, context.as_of).unwrap();
+        let (title, _) = details(
+            batch.history().hearing(),
+            batch.attempts(),
+            job,
+            context.as_of,
+        )
+        .unwrap();
         assert!(title.contains("25.01.2030"));
         let at = context.as_of.to_rfc3339();
         let attempt = batch.start(job, "owner", &at, &title, None)?;

@@ -816,7 +816,7 @@ fn version_six_and_interrupted_summary_keep_the_mail_queue_and_copy() {
     let tx = db.case_session().unwrap();
     let kad = check(Source::Kad, 11, vec![scheduled(Source::Kad, 2, 28)]);
     tx.check(&id, &kad).unwrap();
-    tx.include(&id, "owner", "2030-12-11T06:00:00Z", Some("28 декабря"))
+    tx.include(&id, "owner", "2030-12-11T06:00:00Z", "Итог", None)
         .unwrap();
     assert!(tx.save("demo", "{}").is_err());
     drop(db);
@@ -847,7 +847,7 @@ fn failed_delivery_rolls_back_the_entire_mixed_case_update_and_can_be_retried() 
     {
         let tx = db.case_session().unwrap();
         tx.check(&id, &kad).unwrap();
-        let result = tx.include(&id, "owner", "2030-12-11T06:00:00Z", Some("28 декабря"));
+        let result = tx.include(&id, "owner", "2030-12-11T06:00:00Z", "Итог", None);
         assert!(result.is_err());
     }
     drop(db);
@@ -857,7 +857,7 @@ fn failed_delivery_rolls_back_the_entire_mixed_case_update_and_can_be_retried() 
     let tx = db.case_session().unwrap();
     assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
     tx.check(&id, &kad).unwrap();
-    tx.include(&id, "owner", "2030-12-11T06:00:00Z", Some("28 декабря"))
+    tx.include(&id, "owner", "2030-12-11T06:00:00Z", "Итог", None)
         .unwrap();
     tx.save("demo", "[1,2,3]").unwrap();
     drop(db);

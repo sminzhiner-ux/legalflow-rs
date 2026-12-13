@@ -1,8 +1,9 @@
 //! Одна сводка по всем заседаниям дела. Доступность файла определяет Hearing.
 use super::{Case, Receipt, Request, Result};
 use crate::notifications::{self, Context};
-use legalflow_hearings::{Slot, Status};
-use legalflow_storage::{CaseSession, Outcome, Store};
+use legalflow_hearings::{Identity, Slot, Status};
+use legalflow_matching::Link;
+use legalflow_storage::{CaseSession, Outcome};
 use std::fmt::Write;
 
 // В журнале версии 6 сохранена подпись даты. Уточнение зала не меняет время.
@@ -15,16 +16,41 @@ fn same_time(slot: &Slot, label: &str) -> bool {
 }
 
 impl Case {
+    pub fn deadlines(&self) -> Vec<String> {
+        self.profile
+            .deadlines
+            .iter()
+            .filter(|d| d.party == self.client)
+            .map(|d| format!("{} · {}", d.action, d.due))
+            .collect()
+    }
+
+    fn hearings(&self, tx: &CaseSession<'_>) -> Result<Vec<Identity>> {
+        let ids = tx.identities(&format!("{}.", self.profile.key()))?;
+        for id in &ids {
+            if id.number != self.profile.number || id.court != self.profile.court {
+                return Err("Проверьте реквизиты сохранённого заседания".into());
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn summary(&self, tx: &CaseSession<'_>, req: &Request) -> Result<Receipt> {
         let now = req.as_of;
         let mut text = format!("Первая сводка · КАД\n{}\n", self.heading());
         let mut files = Vec::new();
         let mut active = 0;
-        for session in self.hearings() {
-            let id = self.profile.identity(session);
+        for id in self.hearings(tx)? {
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
             let previous = notifications::previous_calendars(&attempts, i64::MAX);
+            let mut unresolved = false;
+            for (record, link) in history.records() {
+                if let Link::Unconfirmed(reason) = link {
+                    writeln!(text, "На сверку - {} · {reason}", record.act)?;
+                    unresolved = true;
+                }
+            }
             let upcoming = hearing.upcoming(now);
             let mut attached = None;
             if let Some(slot) = &upcoming {
@@ -36,7 +62,13 @@ impl Case {
                     text.push_str("Время подтверждено юристом.\n");
                 }
                 notifications::explain(&mut text, hearing, now);
-                if !previous.iter().any(|label| same_time(slot, label))
+                let last_file = attempts
+                    .iter()
+                    .rev()
+                    .find(|a| a.outcome != Outcome::Rejected)
+                    .and_then(|a| a.calendar_label.as_deref());
+                if !unresolved
+                    && !last_file.is_some_and(|label| same_time(slot, label))
                     && let Some(file) = hearing.calendar(now)
                 {
                     files.push(file);
@@ -58,39 +90,54 @@ impl Case {
                 &id,
                 &req.chat.recipient,
                 &now.to_rfc3339(),
+                "Первая сводка",
                 attached.as_deref(),
             )?;
         }
         if active == 0 {
             text.push_str("Будущие заседания не указаны.\n");
         }
-        for deadline in &self.profile.deadlines {
-            if deadline.party == self.client {
-                writeln!(text, "Срок · {} · {}", deadline.action, deadline.due)?;
-            }
+        for deadline in self.deadlines() {
+            writeln!(text, "Срок · {deadline}")?;
         }
         Ok(req.receipt(text, files))
     }
 
     pub fn deliver(
         &self,
-        store: &mut Store,
+        tx: &CaseSession<'_>,
         req: &Request,
         received: &mut Vec<Receipt>,
     ) -> Result<()> {
-        for session in self.hearings() {
+        for id in self.hearings(tx)? {
+            let Some(&job) = tx.pending(&id)?.last() else {
+                continue;
+            };
+            let (history, attempts) = tx.hearing(&id)?;
+            let hearing = history.hearing();
+            let Some((title, date)) =
+                notifications::pending_details(hearing, &attempts, job, req.as_of)
+            else {
+                tx.retire(&id)?;
+                continue;
+            };
             let context = Context {
-                hearing: self.profile.identity(session),
+                hearing: id,
                 as_of: req.as_of,
                 parties: self.parties(),
                 title: self.profile.title.clone(),
                 link: Some(self.profile.link()),
                 chat: req.chat.clone(),
             };
-            notifications::deliver(store, &context, |message| {
-                received.push(req.receipt(message.text, message.ics.into_iter().collect()));
-                Some(Outcome::Accepted)
-            })?;
+            let message = notifications::message(&context, hearing, &title);
+            tx.include(
+                &context.hearing,
+                &req.chat.recipient,
+                &req.as_of.to_rfc3339(),
+                &title,
+                date.as_deref(),
+            )?;
+            received.push(req.receipt(message.text, message.ics.into_iter().collect()));
         }
         Ok(())
     }

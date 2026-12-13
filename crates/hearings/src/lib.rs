@@ -257,6 +257,10 @@ impl Hearing {
             .map_or(Status::Empty, Evidence::status)
     }
 
+    pub fn current_order(&self) -> Option<u32> {
+        self.orders.keys().next_back().copied()
+    }
+
     pub fn status(&self) -> Status {
         self.orders
             .last_key_value()
@@ -306,7 +310,7 @@ impl Hearing {
         let fact = decision.resolve()?;
         let before = self.status();
         let was_resolved = self.resolved_by_act();
-        let current = self.orders.keys().next_back().copied();
+        let current = self.current_order();
         if current.is_none() {
             self.sequence = order;
         } else if current < Some(order) {
