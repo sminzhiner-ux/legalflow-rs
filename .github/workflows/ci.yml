@@ -71,6 +71,32 @@ jobs:
       - name: Install pinned Chromium driver
         working-directory: integrations/kad
         run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: One public KAD connection with an impossible court number
+        if: github.head_ref == 'feat/15-kad-chromium' && github.run_attempt == 1
+        run: |
+          cargo +stable build --locked -p legalflow
+          export LEGALFLOW_NODE="$(command -v node)"
+          export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
+          export LEGALFLOW_PLAYWRIGHT="$PWD/integrations/kad/node_modules/playwright-core"
+          python3 - <<'PY'
+          import json, pathlib, subprocess, tempfile
+          request = json.loads(pathlib.Path("examples/kad/open.json").read_text())
+          request["query"] = "A00-001/2030"
+          with tempfile.TemporaryDirectory() as work:
+              path = pathlib.Path(work) / "request.json"
+              path.write_text(json.dumps(request))
+              result = subprocess.run(["target/debug/legalflow", "case", path, "--db", path.parent / "test.db", "--kad-live"], capture_output=True)
+              response = json.loads(result.stdout) if result.returncode == 0 else {}
+              message = response.get("warning") or ""
+              if response.get("paused_since") or "подтвержд" in message:
+                  print("KAD: access paused")
+              elif "сайт КАД недоступен" in message:
+                  print("KAD: network or HTTP error")
+              elif "проверить всю историю" in message:
+                  print("KAD: page opened, no verified card for synthetic input")
+              else:
+                  print("KAD: unexpected response")
+          PY
       - name: Read changing court pages in isolated Chromium
         run: |
           export LEGALFLOW_NODE="$(command -v node)"

@@ -48,6 +48,9 @@ function history(mode, key, n) {
         "О назначении судебного заседания", "Дата и время судебного заседания 28.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
     const move = row("00000000-0000-4000-8000-000000000041", "14.01.2030", "Определение",
         "Об отложении судебного заседания", "Дата и время судебного заседания 30.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
+    if (mode === "overlap") return move.replace("Об отложении", "О назначении") + initial + pager;
+    if (mode === "nozone") return initial.replace(" МСК", "").replace("</div>",
+        '<p hidden class="js-case-publish_info">Дата публикации: 11.01.2030 г. 12:30:00 МСК</p></div>') + pager;
     return (mode === "moved" ? move : "") + initial + pager;
 }
 
@@ -58,20 +61,25 @@ module.exports = mode => ({
             const newContext = browser.newContext.bind(browser);
             browser.newContext = async options => {
                 const context = await newContext(options);
-                const newPage = context.newPage.bind(context);
-                context.newPage = async () => {
-                    const tab = await newPage();
-                    await tab.route("**/*", route => {
+                // Оставляем настоящую проверку каждого запроса. Подменяем только обмен с сервером.
+                const register = context.route.bind(context);
+                context.route = (glob, handle) => register(glob, route => handle({
+                    request: () => route.request(),
+                    abort: () => route.abort(),
+                    fulfill: ({response}) => route.fulfill(response.payload),
+                    fetch: async options => {
                         const url = new URL(route.request().url());
-                        if (url.origin !== "https://kad.arbitr.ru") return route.abort();
+                        if (url.origin !== "https://kad.arbitr.ru" || options.maxRedirects !== 0) throw Error();
                         const [, path, key, n] = url.pathname.split("/");
-                        if (path === "history") return route.fulfill({body: history(mode, key, Number(n))});
+                        if (path === "history") {
+                            const status = n === "2" && mode === "limit" ? 429 : 200;
+                            return {status: () => status, payload: {status, body: history(mode, key, Number(n))}};
+                        }
                         if (url.href !== "https://kad.arbitr.ru/Card/" + id &&
-                            url.href !== "https://kad.arbitr.ru/Card?number=A00-001/2030") return route.abort();
-                        return route.fulfill({contentType: "text/html", body: page(mode)});
-                    });
-                    return tab;
-                };
+                            url.href !== "https://kad.arbitr.ru/Card?number=A00-001/2030") throw Error();
+                        return {status: () => 200, payload: {contentType: "text/html", body: page(mode)}};
+                    }
+                }));
                 return context;
             };
             return browser;

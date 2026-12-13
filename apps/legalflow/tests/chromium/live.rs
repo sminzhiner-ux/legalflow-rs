@@ -18,6 +18,7 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
     fs::write(&path, input.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
         .env("LEGALFLOW_PLAYWRIGHT", driver)
+        .env_remove("LEGALFLOW_KAD_ZONES")
         .arg("case")
         .arg(path)
         .arg("--db")
@@ -96,4 +97,47 @@ fn rejects_foreign_links_and_mismatched_live_cards() {
     assert!(mismatch["warning"].is_string());
     assert!(mismatch["choices"].is_null());
     assert_eq!(mismatch["received"], json!([]));
+}
+
+fn selected() -> Value {
+    let mut open = request();
+    open["query"] = json!(format!(
+        "{PUBLIC}.kad-00000000-0000-4000-8000-000000000016.demo"
+    ));
+    open["client"] = json!(SELLER);
+    open["mode"] = json!("monitor");
+    open
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn different_dates_without_a_transfer_require_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let answer = read(tmp.path(), &selected(), "overlap");
+    let message = only(&answer);
+    assert_eq!(message["files"], json!([]), "{answer}");
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("28.01.2030") && text.contains("30.01.2030"));
+    assert!(text.contains("сверки"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn unknown_court_time_zone_requires_review_even_if_publication_is_moscow_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let answer = read(tmp.path(), &selected(), "nozone");
+    let message = only(&answer);
+    assert_eq!(message["files"], json!([]), "{answer}");
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("часовой пояс") && text.contains("28.01.2030"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn rate_limit_during_loading_pauses_following_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let answer = read(tmp.path(), &selected(), "limit");
+    assert!(answer["paused_since"].is_string(), "{answer}");
+    assert_eq!(only(&answer)["files"], json!([]));
+    assert_eq!(read(tmp.path(), &selected(), "first")["calls"], json!([]));
 }
