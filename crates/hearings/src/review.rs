@@ -1,5 +1,7 @@
 //! Сверка времени одного уже сопоставленного акта.
-use super::{Change, Decision, Evidence, Fact, Hearing, MAX_ORDER, Slot, Source, Status, valid_text};
+use super::{
+    Change, Decision, Evidence, Fact, Hearing, MAX_ORDER, Slot, Source, Status, valid_text,
+};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;

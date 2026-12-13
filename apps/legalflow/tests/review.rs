@@ -86,6 +86,27 @@ fn an_edit_cannot_hide_another_conflict_or_override_a_later_act() {
 }
 
 #[test]
+fn a_new_contradiction_is_not_a_retry_even_if_kad_had_that_time() {
+    for source in ["mail", "pdf"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = example();
+        success(run(dir.path(), &data, "replay", true));
+        let mut report = data["reports"][2].clone();
+        report["source"] = source.into();
+        report["decision"]["local"] = "2030-01-28T10:00:00".into();
+        data["reports"].as_array_mut().unwrap().push(report);
+        let plan = success(run(dir.path(), &data, "replay", true));
+        assert!(!run(dir.path(), &data, "calendar", true).status.success());
+        assert!(plan.contains("Выбор юриста до сверки") && plan.contains("11:00"));
+        edit(&mut data, 13, json!({"kind":"select", "source":"kad"}));
+        let plan = success(run(dir.path(), &data, "replay", true));
+        assert!(plan.lines().any(|line| {
+            line.contains("Юрист Б") && line.contains("11:00") && line.contains("10:00")
+        }));
+    }
+}
+
+#[test]
 fn verified_mail_time_in_plan_and_calendar_survives_replay() {
     for save in [false, true] {
         let dir = tempfile::tempdir().unwrap();
