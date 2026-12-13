@@ -598,3 +598,60 @@ fn cancellation_and_new_appointment_in_the_first_card_supersede_the_mail_file() 
     let file = only(&result)["files"][0].as_str().unwrap();
     assert!(file.contains("SEQUENCE:4"));
 }
+
+fn sweep(input: &Value, time: &str) -> Value {
+    json!({
+        "action": "schedule", "as_of": time, "chat": input["chat"], "cards": input["cards"]
+    })
+}
+
+fn postpone(input: &mut Value) {
+    let mut event = input["cards"][0]["mail"]["events"][0].clone();
+    event["id"] = json!("a41");
+    event["date"] = json!("2030-01-15");
+    event["hearing"]["order"] = json!(3);
+    event["hearing"]["decision"]["local"] = json!("2030-01-30T11:00:00");
+    for source in ["kad", "mail"] {
+        input["cards"][0][source]["events"]
+            .as_array_mut()
+            .unwrap()
+            .push(event.clone());
+    }
+}
+
+#[test]
+fn catch_up_once_after_shutdown_and_keep_the_next_round() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    input["as_of"] = json!("2030-01-15T06:30:00+03:00");
+    let first = run(dir, &input);
+    let link = &first["link"];
+    postpone(&mut input);
+    let mut tick = sweep(&input, "2030-01-15T16:00:00+03:00");
+    let catch_up = run(dir, &tick);
+    assert_eq!(catch_up["calls"], json!([link]));
+    let message = only(&catch_up);
+    let text = message["text"].as_str().unwrap();
+    for detail in ["перенесено", "28.01.2030", "30.01.2030 11:00", "зал 7"] {
+        assert!(text.contains(detail), "{text}");
+    }
+    assert_eq!(message["files"].as_array().unwrap().len(), 1);
+    let file = message["files"][0].as_str().unwrap();
+    assert!(file.contains("DTSTART:20300130T080000Z"));
+    assert!(!file.contains("DTSTART:20300128"));
+    let old = only(&first)["files"][0].as_str().unwrap();
+    let uid = old.lines().find(|l| l.starts_with("UID:")).unwrap();
+    assert!(file.contains(uid));
+    assert_eq!(run(dir, &tick)["calls"], json!([]));
+    input["as_of"] = tick["as_of"].clone();
+    let mail = run(dir, &action(&input, "mail", link));
+    assert_eq!(mail["received"], json!([]));
+    assert_eq!(mail["confirmed"].as_array().unwrap().len(), 2);
+    tick["as_of"] = json!("2030-01-15T17:59:59+03:00");
+    assert_eq!(run(dir, &tick)["calls"], json!([]));
+    tick["as_of"] = json!("2030-01-15T18:00:00+03:00");
+    let next = run(dir, &tick);
+    assert_eq!(next["calls"], json!([link]));
+    assert_eq!(next["received"], json!([]));
+}
