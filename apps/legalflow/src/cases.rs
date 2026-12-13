@@ -71,7 +71,10 @@ struct Case {
 
 impl Case {
     fn read(tx: &CaseSession<'_>, link: &str) -> Result<Option<Self>> {
-        Ok(tx.load(link)?.map(|s| serde_json::from_str(&s)).transpose()?)
+        Ok(tx
+            .load(link)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?)
     }
 
     fn view(&self) -> Value {

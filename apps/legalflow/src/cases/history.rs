@@ -63,9 +63,7 @@ impl Stream {
         }
         let mut ids = BTreeSet::new();
         for event in &page.events {
-            if !ids.insert(&event.id)
-                || event.id.trim().is_empty()
-                || event.title.trim().is_empty()
+            if !ids.insert(&event.id) || event.id.trim().is_empty() || event.title.trim().is_empty()
             {
                 return Err("Проверьте ключи и названия записей источника".into());
             }

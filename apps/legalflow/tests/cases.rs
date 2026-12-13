@@ -259,3 +259,133 @@ fn new_motion_without_a_hearing_is_reported_once_mail_first() {
     assert_eq!(poll["received"], json!([]));
     assert_eq!(poll["kad_count"], 41);
 }
+
+#[test]
+fn successful_reopen_can_finish_but_never_repeat_an_interrupted_first_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    input["cards"][0]["kad"]["complete"] = json!(false);
+    let pending = run(dir, &input);
+    assert!(pending["kad_success"].is_null());
+    assert_eq!(pending["received"], json!([]));
+    let mut restored = action(&example(), "open", &pending["link"]);
+    restored["as_of"] = json!("2030-01-16T06:00:00Z");
+    let first = run(dir, &restored);
+    assert_eq!(first["calls"], json!(["КАД"]));
+    assert_eq!(first["kad_count"], 40);
+    only(&first);
+    assert_eq!(run(dir, &restored)["received"], json!([]));
+}
+
+#[test]
+fn another_party_or_court_cannot_overwrite_the_saved_client() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = example();
+    let first = run(dir, &input);
+    for field in ["court", "party"] {
+        let mut changed = input.clone();
+        if field == "court" {
+            changed["cards"][0]["court"] = json!("Другой учебный суд");
+        } else {
+            changed["cards"][0]["parties"][0]["name"] = json!("Другая сторона");
+        }
+        let result = run(dir, &changed);
+        assert!(result["warning"].as_str().unwrap().contains("сверка"));
+        assert_eq!(result["received"], json!([]));
+        assert!(result["client"].is_null());
+    }
+    let mut reordered = input;
+    reordered["cards"][0]["parties"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let same = run(dir, &reordered);
+    assert_eq!(same["client"], first["client"]);
+    assert_eq!(same["received"], json!([]));
+}
+
+fn update(id: &str, order: u32) -> Value {
+    let mut next = example()["cards"][0]["mail"]["events"][0].clone();
+    next["id"] = json!(id);
+    next["hearing"]["order"] = json!(order);
+    next["title"] = json!(format!("Новый акт {id}"));
+    next
+}
+
+fn push(input: &mut Value, source: &str, event: Value) {
+    input["cards"][0][source]["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(event);
+}
+
+#[test]
+fn late_success_preserves_both_later_outages_and_late_failure_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let link = &run(dir, &example())["link"];
+    let mut poll = action(&example(), "poll", link);
+    let mut failed = poll.clone();
+    failed["as_of"] = json!("2030-01-17T06:00:00Z");
+    failed["cards"][0]["kad"]["complete"] = json!(false);
+    failed["cards"][0]["mail"]["complete"] = json!(false);
+    run(dir, &failed);
+    run(dir, &action(&failed, "mail", link));
+    poll["as_of"] = json!("2030-01-16T06:00:00Z");
+    let mut cancel = update("a41", 3);
+    cancel["hearing"]["decision"] = json!({"kind":"cancelled"});
+    push(&mut poll, "kad", cancel);
+    let result = run(dir, &poll);
+    only(&result);
+    let warning = result["warning"].as_str().unwrap();
+    assert!(warning.contains("КАД") && warning.contains("Почта"));
+    poll["as_of"] = json!("2030-01-18T06:00:00Z");
+    run(dir, &poll);
+    run(dir, &action(&poll, "mail", link));
+    assert!(run(dir, &failed)["warning"].is_null());
+}
+
+#[test]
+fn new_act_with_unchanged_time_is_visible_and_broken_order_requires_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let link = &run(dir, &example())["link"];
+    let mut poll = action(&example(), "poll", link);
+    poll["as_of"] = json!("2030-01-16T06:00:00Z");
+    push(&mut poll, "kad", update("a41", 3));
+    push(&mut poll, "mail", update("a41", 3));
+    let change = run(dir, &poll);
+    assert!(only(&change)["text"].as_str().unwrap().contains("a41"));
+    assert_eq!(only(&change)["files"], json!([]));
+    assert_eq!(run(dir, &action(&poll, "mail", link))["received"], json!([]));
+    poll["as_of"] = json!("2030-01-17T06:00:00Z");
+    let mut conflict = update("a42", 3);
+    conflict["hearing"]["decision"] = json!({"kind":"cancelled"});
+    push(&mut poll, "kad", conflict);
+    let review = run(dir, &poll);
+    assert!(only(&review)["text"].as_str().unwrap().contains("сверк"));
+    assert_eq!(only(&review)["files"], json!([]));
+}
+
+#[test]
+fn fresh_appointment_after_cancellation_needs_a_file_even_at_the_same_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    input["mode"] = json!("mail_only");
+    let link = &run(dir, &input)["link"];
+    let mut mail = action(&input, "mail", link);
+    only(&run(dir, &mail));
+    mail["as_of"] = json!("2030-01-16T06:00:00Z");
+    let mut cancel = update("a41", 3);
+    cancel["hearing"]["decision"] = json!({"kind":"cancelled"});
+    push(&mut mail, "mail", cancel.clone());
+    only(&run(dir, &mail));
+    push(&mut mail, "kad", cancel);
+    push(&mut mail, "kad", update("a42", 4));
+    let result = run(dir, &action(&mail, "monitor", link));
+    let file = only(&result)["files"][0].as_str().unwrap();
+    assert!(file.contains("SEQUENCE:4"));
+}
