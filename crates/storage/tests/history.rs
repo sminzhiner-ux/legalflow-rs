@@ -828,3 +828,41 @@ fn version_six_and_interrupted_summary_keep_the_mail_queue_and_copy() {
     assert_eq!(saved(&path), saved(&copy));
     assert_eq!(std::fs::read(&copy).unwrap(), original);
 }
+
+#[test]
+fn failed_delivery_rolls_back_the_entire_mixed_case_update_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.db");
+    let id = identity("a");
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    tx.save("demo", "[1]").unwrap();
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE INSERT ON attempts BEGIN
+         SELECT RAISE(ABORT,'stop'); END;",
+    )
+    .unwrap();
+    let kad = check(Source::Kad, 11, vec![scheduled(Source::Kad, 2, 28)]);
+    {
+        let tx = db.case_session().unwrap();
+        tx.check(&id, &kad).unwrap();
+        let result = tx.include(&id, "owner", "2030-12-11T06:00:00Z", Some("28 декабря"));
+        assert!(result.is_err());
+    }
+    drop(db);
+    raw.execute_batch("DROP TRIGGER interrupt").unwrap();
+    let mut db = Store::open(&path).unwrap();
+    assert_eq!(saved(&path), (0, 0, 0, 0));
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
+    tx.check(&id, &kad).unwrap();
+    tx.include(&id, "owner", "2030-12-11T06:00:00Z", Some("28 декабря"))
+        .unwrap();
+    tx.save("demo", "[1,2,3]").unwrap();
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    let batch = db.delivery(&id).unwrap();
+    assert_eq!(batch.attempts().len(), 1);
+    assert!(batch.pending().is_empty());
+}

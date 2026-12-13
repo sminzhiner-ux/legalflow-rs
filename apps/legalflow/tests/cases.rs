@@ -7,10 +7,14 @@ fn example() -> Value {
 }
 
 fn run(dir: &Path, input: &Value) -> Value {
+    serde_json::from_slice(&invoke(dir, "case", input)).unwrap()
+}
+
+fn invoke(dir: &Path, command: &str, input: &Value) -> Vec<u8> {
     let path = dir.join("input.json");
     std::fs::write(&path, input.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
-        .arg("case")
+        .arg(command)
         .arg(path)
         .arg("--db")
         .arg(dir.join("cases.db"))
@@ -21,7 +25,7 @@ fn run(dir: &Path, input: &Value) -> Value {
         "Не удалось добавить дело - {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    output.stdout
 }
 
 fn only(result: &Value) -> &Value {
@@ -359,7 +363,10 @@ fn new_act_with_unchanged_time_is_visible_and_broken_order_requires_review() {
     let change = run(dir, &poll);
     assert!(only(&change)["text"].as_str().unwrap().contains("a41"));
     assert_eq!(only(&change)["files"], json!([]));
-    assert_eq!(run(dir, &action(&poll, "mail", link))["received"], json!([]));
+    assert_eq!(
+        run(dir, &action(&poll, "mail", link))["received"],
+        json!([])
+    );
     poll["as_of"] = json!("2030-01-17T06:00:00Z");
     let mut conflict = update("a42", 3);
     conflict["hearing"]["decision"] = json!({"kind":"cancelled"});
@@ -388,4 +395,59 @@ fn fresh_appointment_after_cancellation_needs_a_file_even_at_the_same_time() {
     let result = run(dir, &action(&mail, "monitor", link));
     let file = only(&result)["files"][0].as_str().unwrap();
     assert!(file.contains("SEQUENCE:4"));
+}
+
+#[test]
+fn previous_mail_check_and_receipt_are_reused_when_the_card_has_no_hearings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut input = example();
+    let id = json!({
+        "case_id":"romashka11", "proceeding_id":"first", "court_id":"demo",
+        "hearing_id":"session", "number":"Д-011/2030", "court":"Учебный суд Москвы"
+    });
+    let at = "2030-01-14T06:00:00Z";
+    let before = json!({
+        "as_of": at, "hearing": id, "reports": [],
+        "checks": [{"source":"mail", "at":at, "reports":[{
+            "source":"mail", "record_id":"m1", "act_id":"a40", "order":2,
+            "received_at":"2030-01-13T06:00:00Z", "act_date":"2030-01-10",
+            "act":"Определение об отложении",
+            "decision":input["cards"][0]["mail"]["events"][0]["hearing"]["decision"]
+        }]}]
+    });
+    invoke(dir, "replay", &before);
+    let mut delivery = input["chat"].clone();
+    delivery["hearing"] = id;
+    delivery["as_of"] = json!(at);
+    delivery["parties"] = json!("Наш клиент ООО «Ромашка»");
+    delivery["title"] = json!("Долг");
+    delivery["reply"] = json!("accepted");
+    let sent: Value = serde_json::from_slice(&invoke(dir, "deliver", &delivery)).unwrap();
+    assert!(only(&sent)["ics"].is_string());
+    let kad = &mut input["cards"][0]["kad"]["events"];
+    kad.as_array_mut().unwrap().truncate(38);
+    let first = run(dir, &input);
+    let message = only(&first);
+    assert!(message["text"].as_str().unwrap().contains("28.01.2030"));
+    assert_eq!(message["files"], json!([]));
+    let mut mail = action(&input, "mail", &first["link"]);
+    let mut cancel = update("a41", 3);
+    cancel["hearing"]["decision"] = json!({"kind":"cancelled"});
+    push(&mut mail, "mail", cancel);
+    let result = run(dir, &mail);
+    assert!(only(&result)["text"].as_str().unwrap().contains("Отменено"));
+    assert_eq!(run(dir, &mail)["received"], json!([]));
+}
+
+#[test]
+fn first_summary_explains_a_conflicting_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut input = example();
+    let mut conflict = update("a41", 2);
+    conflict["hearing"]["decision"] = json!({"kind":"cancelled"});
+    push(&mut input, "kad", conflict);
+    let first = run(tmp.path(), &input);
+    let text = only(&first)["text"].as_str().unwrap();
+    assert!(text.contains("сверк") && text.contains("порядок актов"));
 }
