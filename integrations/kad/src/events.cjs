@@ -71,34 +71,45 @@ function events(rows, group, selected, zone, hash) {
 // На сайте нет ключа, связывающего два назначения. Если к дате нового
 // акта ещё предстояло другое заседание, проверяем явное указание на перенос.
 function linkAppointments(history) {
-    const rows = history.filter(e => e.hearing).sort((a, b) =>
-        a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    const days = new Map();
+    for (const event of history) {
+        if (!event.hearing) continue;
+        if (!days.has(event.date)) days.set(event.date, []);
+        days.get(event.date).push(event);
+    }
     let pending = [];
     let key;
-    let previous;
-    for (const event of rows) {
-        const {transfer: move, slot, note, hearing} = event;
-        delete event.transfer;
-        delete event.slot;
-        delete event.note;
-        const decision = hearing.decision;
-        pending = pending.filter(d => d.local.slice(0, 10) >= event.date);
-        if (pending.length > 32) throw Error();
-        // Два акта за день не ранжируем по ключу сайта. Порядок проверит History.
-        if (!key || (!pending.length && slot && !move && event.date !== previous)) key = hearing.id;
-        previous = event.date;
-        hearing.id = key;
-        if (note) hearing.note = note;
-        if (pending.length > 1 || (slot && !move &&
-            pending.some(d => d.local !== slot.local || d.zone !== slot.zone))) {
-            const dates = pending.map(d => [d.local.slice(0, 10).split("-").reverse().join("."),
-                d.local.slice(11, 16), d.zone].filter(Boolean).join(" "));
-            hearing.note = [note, "Связь с назначением " + dates.join(", ") + " требует сверки"]
-                .filter(Boolean).join(" · ");
-            hearing.decision = {kind: "unclear"};
-            if (slot) pending.push(slot);
-        } else if (slot || decision.kind === "cancelled") {
-            pending = slot ? [slot] : [];
+    for (const date of [...days.keys()].sort()) {
+        const day = days.get(date);
+        const slots = day.flatMap(e => e.slot ? [e.slot] : []);
+        pending = pending.filter(d => d.local.slice(0, 10) >= date);
+        if (pending.length + slots.length > 32) throw Error();
+        // Идентификаторы нужны для устойчивого ключа, но не определяют порядок актов.
+        if (!key || (!pending.length && slots.length && !day.some(e => e.transfer))) {
+            key = day.map(e => e.hearing.id).sort()[0];
+        }
+        const ambiguous = day.length > 1;
+        const overlap = pending.length > 1 || pending.some(d => d.disputed) ||
+            day.some(e => e.slot && !e.transfer &&
+                pending.some(d => d.local !== e.slot.local || d.zone !== e.slot.zone));
+        const dates = pending.map(d => [d.local.slice(0, 10).split("-").reverse().join("."),
+            d.local.slice(11, 16), d.zone].filter(Boolean).join(" ")).sort();
+        for (const event of day) {
+            event.hearing.id = key;
+            const notes = [event.note];
+            if (ambiguous) notes.push("Порядок актов за один день требует сверки");
+            if (overlap) notes.push("Связь с назначением " + dates.join(", ") + " требует сверки");
+            if (ambiguous || overlap) event.hearing.decision = {kind: "unclear"};
+            if (notes.some(Boolean)) event.hearing.note = notes.filter(Boolean).join(" · ");
+            delete event.transfer;
+            delete event.slot;
+            delete event.note;
+        }
+        if (ambiguous || overlap) {
+            // Отмена в спорной группе не снимает ни одну из возможных дат.
+            pending = pending.concat(slots).map(d => ({...d, disputed: true}));
+        } else if (slots.length || day[0].hearing.decision.kind === "cancelled") {
+            pending = slots;
         }
     }
 }
