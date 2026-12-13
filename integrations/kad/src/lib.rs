@@ -59,6 +59,7 @@ fn identify(card: &mut Value) -> Result<String, Failure> {
         if value.split('.').next() != Some(id) {
             return Err(UNKNOWN);
         }
+        card["source_url"] = Value::from(href);
         format!("{CARD}{value}")
     } else if card.get("binding").is_some() {
         return Err(UNKNOWN);

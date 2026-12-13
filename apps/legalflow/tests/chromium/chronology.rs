@@ -144,7 +144,12 @@ fn historical_and_requested_dates_cannot_replace_the_selected_hearing() {
     for (section, day, kind, title) in [
         ("old", "31.01.2030", "Определение", "О назначении"),
         ("appeal", "20.12.2029", "Определение", "О назначении"),
-        ("again", "31.01.2030", "Документ", "Ходатайство об отложении"),
+        (
+            "again",
+            "31.01.2030",
+            "Документ",
+            "Ходатайство об отложении",
+        ),
     ] {
         let tmp = pages();
         let dir = tmp.path();
@@ -191,7 +196,12 @@ fn a_motion_mentioning_a_hearing_does_not_hide_an_actual_move() {
     let received = result["received"].as_array().unwrap();
     assert_eq!(received.len(), 2);
     assert_eq!(received[0]["files"], json!([]));
-    assert!(received[0]["text"].as_str().unwrap().contains("Ходатайство"));
+    assert!(
+        received[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Ходатайство")
+    );
     let files = received[1]["files"].as_array().unwrap();
     assert_eq!(files.len(), 1);
     let calendar = files[0].as_str().unwrap();
@@ -236,12 +246,13 @@ fn public_link_keeps_control_on_a_verified_choice_after_rollback() {
     assert_eq!(choice["client"], "seller");
     assert!(choice["mode"].is_null());
     // Контрольный символ в названии акта отклонит модуль сопоставления.
-    let invalid = SOURCE.replace("О назначении", "О назначении&#7;");
+    let invalid = SOURCE.replace("заседания</span>", "заседания&#7;</span>");
     fs::write(&path, invalid).unwrap();
     let failed = control(dir, PUBLIC);
     assert_eq!(failed["mode"], "monitor", "{failed}");
     assert_eq!(failed["kad_count"], 0);
-    assert!(failed["warning"].is_string());
+    let warning = failed["warning"].as_str().unwrap();
+    assert!(warning.contains("карточка не принята"), "{warning}");
     assert_eq!(failed["received"], json!([]));
     fs::write(&path, SOURCE).unwrap();
     let retry = run(dir, &schedule("2030-01-15T09:00:00Z"));

@@ -142,7 +142,7 @@ impl Case {
                 as_of: req.as_of,
                 parties: self.parties(),
                 title: format!("{} · {}", self.profile.title, self.profile.stage),
-                link: Some(self.profile.link()),
+                link: Some(self.profile.court_link()),
                 chat: req.chat.clone(),
             };
             let message = notifications::message(&context, hearing, &title);

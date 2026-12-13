@@ -36,6 +36,15 @@ struct Instance {
     stage: String,
 }
 
+impl Event {
+    pub(super) fn heading(&self, case: &Case) -> String {
+        match &self.instance {
+            Some(section) => case.heading_for(&section.stage, &section.court),
+            None => case.heading(),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 struct Session {

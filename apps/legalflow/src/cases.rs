@@ -295,6 +295,22 @@ impl Request {
                 let clean = Case::initial(profile, case.client, self.mode);
                 return self.record_failure(tx, clean, reason);
             }
+            // Ссылка с одним идентификатором или поиск уже привели к
+            // проверенному производству. После отката сверяем тот же выбор.
+            if self.action == Action::Open
+                && self.mode == Some(Mode::Monitor)
+                && let Some(mut current) = saved
+            {
+                if current.mode.is_none()
+                    && current.client == case.client
+                    && current.profile.same_case(profile)
+                {
+                    current.mode = Some(Mode::Monitor);
+                    return self.record_failure(tx, current, reason);
+                }
+                let view = current.view(self.as_of, false);
+                return Ok(self.preview_error(view, Some(&current), reason));
+            }
             return self.failed(tx, saved, reason);
         }
         case.save(tx, self, received)?;
@@ -360,7 +376,7 @@ impl Case {
         }
         for event in notices {
             let date = event.date.format("%d.%m.%Y");
-            let text = format!("{}\n{name} · {date} · {}", self.heading(), event.title);
+            let text = format!("{}\n{name} · {date} · {}", event.heading(self), event.title);
             received.push(req.receipt(text, Vec::new()));
         }
         self.deliver(tx, req, received)

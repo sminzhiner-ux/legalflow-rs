@@ -131,7 +131,12 @@ impl Request {
         Ok(view)
     }
 
-    fn preview_error(&self, mut view: Value, case: Option<&Case>, reason: &str) -> Value {
+    pub(super) fn preview_error(
+        &self,
+        mut view: Value,
+        case: Option<&Case>,
+        reason: &str,
+    ) -> Value {
         if let Some(saved) = case
             && saved.mode == Some(Mode::Monitor)
         {

@@ -9,7 +9,7 @@
 | Пакет Rust | За что отвечает | Чего здесь быть не должно |
 | --- | --- | --- |
 | [legalflow](apps/legalflow/src/main.rs) | Запуск, чтение вымышленного JSON, подключение хранилища, [выбор дела и режима](apps/legalflow/src/cases.rs), [учебный обход КАД](apps/legalflow/src/cases/schedule.rs), [выбор уведомления](apps/legalflow/src/notifications.rs) и [имитация Telegram](apps/legalflow/src/telegram.rs) | Своей версии правил переноса и отмены |
-| [legalflow-kad](integrations/kad/src/lib.rs) | Проверка учебной ссылки, поиск и чтение вымышленных HTML-страниц в отдельном процессе Chromium, обнаружение пропуска и запроса подтверждения | Выбора клиента, контроля, выдачи .ics, работы с SQLite или почтой |
+| [legalflow-kad](integrations/kad/src/lib.rs) | Проверка ссылки, поиск и чтение вымышленных HTML-страниц в отдельном процессе Chromium, [разбор разделов и страниц](integrations/kad/src/chronology.js), обнаружение пропуска и запроса подтверждения | Выбора клиента, контроля, выдачи .ics, работы с SQLite или почтой |
 | [legalflow-matching](crates/matching/src/lib.rs) | Сопоставление подготовленных записей об актах одного заседания и причины сверки, результаты независимых проверок | Расчёта действующей даты, чтения сети или базы |
 | [legalflow-storage](crates/storage/src/lib.rs) | Схема SQLite, восстановление истории, атомарная запись с позицией чтения и заданием, [учёт попыток](crates/storage/src/delivery.rs), [транзакция дела](crates/storage/src/cases.rs) | Правил актуальности даты и выбора сообщения |
 | [legalflow-hearings](crates/hearings/src/lib.rs) | Состояние заседания, история оснований, доступность даты и выгрузки | Обращений к диску, базе, системным часам, сети, мессенджерам или ИИ |

@@ -40,7 +40,7 @@ function chronologyRow(row, section, current, zone) {
     const kind = text(row, ".case-type");
     const results = row.querySelectorAll(".js-case-result-text");
     requireField(results.length === 1);
-    const title = requireField(results[0].textContent.trim().replace(/^\[Подписано\]\s*/, ""));
+    const title = requireField(results[0].textContent.trim().replace(/\s+/g, " ").replace(/^\[Подписано\]\s*/, ""));
     const event = {
         id: section.id + ":" + token(row.dataset.id), date: dateFromKad(row.dataset.date),
         title, instance: section
@@ -50,11 +50,23 @@ function chronologyRow(row, section, current, zone) {
         const match = /^Дата публикации: (\d\d\.\d\d\.\d{4}) г\. \d\d:\d\d:\d\d МСК$/.exec(publication);
         event.published = dateFromKad(requireField(match)[1]);
     }
-    if (row.querySelector(".additional-info") || row.hasAttribute("data-session") ||
-        row.hasAttribute("data-order") || /заседани/i.test(title + " " + kind)) {
-        // Нельзя выдать время другой инстанции от имени текущего суда.
-        requireField(section.court === current.court && section.stage === current.stage);
-        event.hearing = appointment(row, text(row, ".additional-info"), section.id, zone);
+    const details = row.querySelector(".additional-info") ? text(row, ".additional-info") : "";
+    // В этой карточке только выбранное рассмотрение связано с действующим
+    // производством. Реквизиты других разделов и просьб сторон остаются в истории.
+    const request = /^(Ходатайство|Заявление|Жалоба|Протокол)( |$)/i.test(title);
+    const ruling = kind === "Определение" &&
+        /^(О назначении|Об отложении|О переносе|Об отмене) судебного заседания/i.test(title);
+    if (section.id !== current.id || request || kind === "Ходатайство") {
+        if (details) event.title += " · " + details;
+    } else if (ruling || kind === "Судебное заседание") {
+        event.hearing = appointment(row, details, section.id, zone);
+        if (ruling) {
+            requireField(/^Об отмене/i.test(title) === (event.hearing.decision.kind === "cancelled"));
+        }
+    } else {
+        requireField(!row.hasAttribute("data-session") && !row.hasAttribute("data-order") &&
+            !/заседани/i.test(details));
+        if (details) event.title += " · " + details;
     }
     return event;
 }
