@@ -53,7 +53,7 @@ fn render(html: &str) -> std::io::Result<String> {
     let mut output = tempfile::tempfile()?;
     let mut command = Command::new(executable);
     command.env_clear().env("HOME", dir).env("TMPDIR", dir);
-    for key in ["PATH", "SystemRoot", "WINDIR", "CHROME_DEVEL_SANDBOX"] {
+    for key in ["PATH", "SystemRoot", "WINDIR"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }

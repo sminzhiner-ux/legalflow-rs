@@ -43,22 +43,6 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings --force-warn clippy::cognitive_complexity
-      - name: Read changing court pages in isolated Chromium
-        if: runner.os == 'Linux'
-        env:
-          CHROME_DEVEL_SANDBOX: /opt/google/chrome/chrome-sandbox
-        run: |
-          # Chromium учитывает CHROME_DEVEL_SANDBOX только для копии текущего пользователя.
-          browser="$(readlink -f "$(command -v chromium || command -v chromium-browser)")"
-          cp -R "$(dirname "$browser")" "$RUNNER_TEMP/kad-chromium"
-          export LEGALFLOW_CHROMIUM="$RUNNER_TEMP/kad-chromium/$(basename "$browser")"
-          test -x "$CHROME_DEVEL_SANDBOX"
-          "$LEGALFLOW_CHROMIUM" --version
-          scratch="$(mktemp -d)"
-          (cd "$scratch" && env -i PATH="$PATH" HOME="$scratch" TMPDIR="$scratch" CHROME_DEVEL_SANDBOX="$CHROME_DEVEL_SANDBOX" \
-            "$LEGALFLOW_CHROMIUM" --headless --dump-dom --disable-background-networking \
-            --user-data-dir=profile about:blank)
-          cargo +stable test --locked -p legalflow --test chromium -- --ignored --test-threads=1
       - run: cargo +stable test --workspace --locked --quiet
       - run: cargo +stable test --locked -p legalflow-storage --test history measure_restore -- --ignored --nocapture
       - run: cargo +stable build --release --locked -p legalflow
@@ -73,6 +57,22 @@ jobs:
           path: target/release/legalflow${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
           retention-days: 3
+
+  chromium:
+    needs: architecture
+    name: Chromium / Linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Read changing court pages in isolated Chromium
+        run: |
+          export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
+          "$LEGALFLOW_CHROMIUM" --version
+          cargo +stable test --locked -p legalflow --test chromium -- --ignored --test-threads=1
 
   dsm:
     needs: architecture
