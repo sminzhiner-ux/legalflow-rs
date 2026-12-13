@@ -305,20 +305,13 @@ fn verified_mail_time_in_plan_and_calendar_survives_replay() {
         assert!(!calendar(&data).status.success());
     }
 }
+
 #[test]
 fn independent_checks_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let replay = |d: &Value| success(run(dir.path(), d, "replay", true));
-    let mut data = automatic();
-    let mut records = data["reports"].take();
-    records.as_array_mut().unwrap().truncate(2);
-    records[1]["decision"]["local"] = json!("2030-01-28T11:00:00");
-    data["reports"] = json!([]);
-    data["checks"] = json!([
-        {"source":"mail","at":"2030-01-10T06:00:00Z","reports":[]},
-        {"source":"mail","at":"2030-01-11T06:00:00Z","error":"Нет соединения"},
-        {"source":"kad","at":"2030-01-11T07:00:00Z","reports":records}
-    ]);
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../../examples/outage.json")).unwrap();
     let first = replay(&data);
     assert!(first.contains("Нет соединения"));
     assert!(first.contains("10.01.2030 06:00 UTC"));
@@ -327,13 +320,10 @@ fn independent_checks_survive_restart() {
     let calendar = || success(run(dir.path(), &data, "calendar", true));
     let moved = calendar();
     assert!(moved.contains("DTSTART:20300128T080000Z"));
-    let mut mail = records[1].clone();
-    mail["source"] = json!("mail");
-    mail["record_id"] = json!("m1");
-    data["checks"] = json!([
-        {"source":"mail","at":"2030-01-12T06:00:00Z","reports":[mail]},
-        {"source":"kad","at":"2030-01-12T07:00:00Z","error":"Перерыв"}
-    ]);
+    data = serde_json::from_str(include_str!("../../../examples/recovered.json")).unwrap();
+    data["checks"].as_array_mut().unwrap().push(json!({
+        "source":"kad","at":"2030-01-12T07:00:00Z","error":"Перерыв"
+    }));
     let restored = replay(&data);
     assert!(!restored.contains("Нет соединения"));
     assert!(restored.contains("11.01.2030 07:00 UTC"));

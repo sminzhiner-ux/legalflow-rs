@@ -1,0 +1,34 @@
+{
+  "as_of": "2030-01-15T06:00:00Z",
+  "hearing": {
+    "case_id": "romashka7",
+    "proceeding_id": "first",
+    "court_id": "demo",
+    "hearing_id": "recovery",
+    "number": "Учебное дело Д-007 ООО «Ромашка»",
+    "court": "Учебный суд"
+  },
+  "reports": [],
+  "checks": [
+    {
+      "source": "mail",
+      "at": "2030-01-12T06:00:00Z",
+      "reports": [
+        {
+          "source": "mail",
+          "record_id": "m1",
+          "received_at": "2030-01-12T05:00:00Z",
+          "act_id": "a2",
+          "order": 2,
+          "act": "Определение от 10.01.2030",
+          "act_date": "2030-01-10",
+          "decision": {
+            "kind": "scheduled",
+            "local": "2030-01-28T11:00:00",
+            "zone": "Europe/Moscow"
+          }
+        }
+      ]
+    }
+  ]
+}

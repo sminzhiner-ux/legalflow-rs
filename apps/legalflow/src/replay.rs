@@ -1,7 +1,7 @@
 //! Локальная проверка одной истории без сети и рабочей базы.
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Action, Change, Decision, Fact, Hearing, Identity, Slot, Source, Status};
-use legalflow_matching::{Entry, History, Link};
+use legalflow_matching::{Check, Entry, History, Link};
 use legalflow_storage::Store;
 use serde::Deserialize;
 use std::ffi::OsStr;
@@ -16,6 +16,8 @@ struct Scenario {
     #[serde(default)]
     offset: u32,
     reports: Vec<Entry>,
+    #[serde(default)]
+    checks: Vec<Check>,
 }
 
 fn source_name(source: Source) -> &'static str {
@@ -158,6 +160,9 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         None if input.offset != 0 => return Err("Для продолжения истории укажите --db.".into()),
         None => (History::new(input.hearing.clone())?, None),
     };
+    if !input.checks.is_empty() && store.is_none() {
+        return Err("Для независимых проверок укажите --db.".into());
+    }
     let mut position = input.offset;
     for (i, report) in input.reports.into_iter().enumerate() {
         let source = report.source();
@@ -186,6 +191,42 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
             && !timeline.hearing().resolved_by_act()
         {
             writeln!(history, "{} · {}", source_name(source), describe(change)).unwrap();
+        }
+    }
+    if let Some(store) = &mut store {
+        for check in input.checks {
+            let name = source_name(check.source);
+            let (updated, changes) = store
+                .check(&input.hearing, &check)
+                .map_err(|_| format!("{name}. Не удалось сохранить проверку."))?;
+            timeline = updated;
+            for change in changes {
+                writeln!(history, "{name} · {}", describe(change)).unwrap();
+            }
+        }
+        let mut lines = Vec::new();
+        let mut checked = false;
+        for source in [Source::Kad, Source::Mail] {
+            let progress = store
+                .progress(&input.hearing, source)
+                .map_err(|_| "Не удалось прочитать результаты проверок.")?;
+            checked |= progress.is_some();
+            let success = progress
+                .as_ref()
+                .and_then(|p| p.success)
+                .map(|at| at.format("%d.%m.%Y %H:%M UTC").to_string())
+                .unwrap_or_else(|| "ещё не было".into());
+            let name = source_name(source);
+            let mut line = format!("{name} · Последняя успешная проверка - {success}");
+            if let Some(error) = progress.and_then(|p| p.error) {
+                write!(line, ". Сбой - {error}").unwrap();
+            }
+            lines.push(line);
+        }
+        if checked {
+            for line in lines {
+                writeln!(history, "{line}").unwrap();
+            }
         }
     }
     let hearing = timeline.hearing();

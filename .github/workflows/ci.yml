@@ -44,6 +44,7 @@ jobs:
         run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings --force-warn clippy::cognitive_complexity
       - run: cargo +stable test --workspace --locked --quiet
+      - run: cargo +stable test --locked -p legalflow-storage --test history measure_restore -- --ignored --nocapture
       - run: cargo +stable build --release --locked -p legalflow
       - if: runner.os == 'Windows'
         run: ./target/release/legalflow.exe --version

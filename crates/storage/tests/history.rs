@@ -274,7 +274,10 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
     }
     Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE positions; PRAGMA user_version=1")
+        .execute_batch(
+            "DROP TABLE positions; DROP TABLE source_positions; DROP TABLE checks;
+             PRAGMA user_version=1",
+        )
         .unwrap();
     std::fs::copy(&path, &copy).unwrap();
     let mut db = Store::open(&path).unwrap();
@@ -296,13 +299,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 5] {
+    for version in [0, 6] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=5"
+            "PRAGMA user_version=6"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -363,7 +366,7 @@ fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
     drop(db);
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "PRAGMA user_version=3;
+        "DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=3;
          CREATE TRIGGER interrupt BEFORE INSERT ON pending BEGIN
          SELECT RAISE(ABORT,'stop'); END;",
     )
@@ -501,7 +504,8 @@ fn version_two_preserves_payload_positions_and_backup() {
     db.record(&id, 2, &first).unwrap();
     drop(db);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("PRAGMA user_version=2").unwrap();
+    let downgrade = "DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
+    conn.execute_batch(downgrade).unwrap();
     let payload: String = conn
         .query_row("SELECT payload FROM reports", [], |r| r.get(0))
         .unwrap();
@@ -526,11 +530,120 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 4)] {
+    for (file, expected) in [(&copy, 2), (&path, 5)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(version, expected);
     }
+}
+
+fn check(source: Source, day: u8, reports: Vec<Entry>) -> legalflow_matching::Check {
+    legalflow_matching::Check {
+        source,
+        at: format!("2030-12-{day}T06:00:00Z").parse().unwrap(),
+        reports: Some(reports),
+        error: None,
+    }
+}
+
+#[test]
+fn interrupted_check_retries_without_losing_mail_or_duplicating_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("checks.db");
+    let id = identity("a");
+    let other = identity("b");
+    let open = || Store::open(&path).unwrap();
+    let first = scheduled(Source::Kad, 1, 25);
+    let moved = scheduled(Source::Mail, 2, 28);
+    let mut kad = check(Source::Kad, 10, vec![first.clone()]);
+    open().check(&id, &kad).unwrap();
+    open().check(&other, &kad).unwrap();
+    let mut failed = check(Source::Kad, 11, vec![]);
+    failed.reports = None;
+    failed.error = Some("Нет соединения".into());
+    open().check(&id, &failed).unwrap();
+    let mail = check(Source::Mail, 12, vec![moved.clone()]);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE INSERT ON source_positions BEGIN
+         SELECT RAISE(ABORT,'stop'); END;",
+    )
+    .unwrap();
+    assert!(open().check(&id, &mail).is_err());
+    assert!(open().progress(&id, Source::Mail).unwrap().is_none());
+    assert_eq!(saved(&path), (2, 2, 2, 1));
+    conn.execute_batch("DROP TRIGGER interrupt").unwrap();
+    assert_eq!(open().check(&id, &mail).unwrap().1.len(), 1);
+    assert!(open().check(&id, &mail).unwrap().1.is_empty());
+    let progress = open().progress(&id, Source::Kad).unwrap().unwrap();
+    assert_eq!(progress.success, Some(kad.at));
+    assert_eq!(progress.error, failed.error);
+    assert!(open().progress(&other, Source::Mail).unwrap().is_none());
+    let same = scheduled(Source::Kad, 2, 28);
+    kad = check(Source::Kad, 13, vec![first.clone(), same.clone()]);
+    assert!(open().check(&id, &kad).unwrap().1.is_empty());
+    assert_eq!(saved(&path), (2, 4, 3, 3));
+    let wrong = check(Source::Kad, 14, vec![same.clone()]);
+    assert!(open().check(&id, &wrong).is_err());
+    kad = check(Source::Kad, 15, vec![first, same, cancel()]);
+    open().check(&id, &kad).unwrap();
+    let late = check(Source::Mail, 16, vec![moved, scheduled(Source::Mail, 1, 25)]);
+    let (history, changes) = open().check(&id, &late).unwrap();
+    assert!(changes.is_empty());
+    assert_eq!(history.hearing().status(), Status::Cancelled);
+    assert!(history.hearing().calendar(late.at).is_none());
+    let independent = open().load(&other).unwrap();
+    assert!(independent.hearing().calendar(late.at).is_some());
+    assert_eq!(saved(&path), (2, 6, 4, 5));
+}
+
+#[test]
+fn version_four_copy_and_manual_choice_survive_independent_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let copy = dir.path().join("copy.db");
+    let id = identity("a");
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/review.json")).unwrap();
+    let entries: Vec<Entry> = serde_json::from_value(data["reports"].take()).unwrap();
+    let mut db = Store::open(&path).unwrap();
+    for (i, entry) in entries.iter().enumerate() {
+        db.record(&id, i as u32 + 1, entry).unwrap();
+    }
+    drop(db);
+    let downgrade = "DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(downgrade).unwrap();
+    drop(conn);
+    std::fs::copy(&path, &copy).unwrap();
+    let mut db = Store::open(&path).unwrap();
+    let mail = check(Source::Mail, 12, vec![entries[2].clone()]);
+    assert!(db.check(&id, &mail).unwrap().1.is_empty());
+    let updated = db.load(&id).unwrap();
+    let previous = Store::read_only(&copy).unwrap().load(&id).unwrap();
+    assert_eq!(previous.hearing().status(), updated.hearing().status());
+    assert_eq!(updated.hearing().revisions().len(), 1);
+    assert_eq!(saved(&path).2, saved(&copy).2);
+    assert!(db.record(&id, 4, &entries[3]).unwrap().1.is_none());
+}
+
+#[test]
+#[ignore = "Отдельное измерение в GitHub Actions"]
+fn measure_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.db");
+    let id = identity("long");
+    let reports = (1..=1000)
+        .map(|order| scheduled(Source::Kad, order, 20 + order % 9))
+        .collect();
+    let input = check(Source::Kad, 10, reports);
+    Store::open(&path).unwrap().check(&id, &input).unwrap();
+    let start = std::time::Instant::now();
+    let history = Store::read_only(&path).unwrap().load(&id).unwrap();
+    let elapsed = start.elapsed();
+    println!("1000 записей, открытие и восстановление {elapsed:?}");
+    assert!(history.hearing().calendar(input.at).is_some());
+    assert_eq!(saved(&path).1, 1000);
 }
