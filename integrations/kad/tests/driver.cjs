@@ -57,7 +57,7 @@ function history(mode, key, n) {
     if (mode === "past" || mode === "separate") {
         return (mode === "separate" ? independent : "") + initial.replace("28.01", "11.01") + pager;
     }
-    if (mode === "nozone") return initial.replace(" МСК", "").replace("</div>",
+    if (mode === "nozone" || mode === "configured") return initial.replace(" МСК", "").replace("</div>",
         '<p hidden class="js-case-publish_info">Дата публикации: 11.01.2030 г. 12:30:00 МСК</p></div>') + pager;
     return (mode === "moved" ? move : "") + initial + pager;
 }

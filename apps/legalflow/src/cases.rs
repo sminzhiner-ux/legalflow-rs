@@ -142,6 +142,37 @@ impl Case {
 }
 
 impl Request {
+    fn open_source(&self, db: &Path) -> Result<(Store, Option<std::fs::File>)> {
+        if !matches!(self.pages, Some(Pages::Live)) {
+            return Ok((Store::open(db)?, None));
+        }
+        let store = Store::open_live(db)?;
+        // Один сетевой обход на базу до фиксации паузы. В ожидании сайта
+        // SQLite свободна. Файл остаётся пустым, блокировку снимает ОС.
+        let mut path = db.canonicalize()?.into_os_string();
+        path.push(".kad-lock");
+        let guard = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        guard.lock()?;
+        Ok((store, Some(guard)))
+    }
+
+    fn stale(&self, store: &mut Store) -> Result<bool> {
+        if !matches!(self.pages, Some(Pages::Live)) {
+            return Ok(false);
+        }
+        let tx = store.case_session()?;
+        let last = tx.pauses()?.pop().and_then(|p| p.resumed);
+        tx.finish()?;
+        Ok(match last {
+            Some(end) => self.as_of < end.parse::<DateTime<Utc>>()?,
+            None => false,
+        })
+    }
+
     fn receipt(&self, text: String, files: Vec<String>) -> Receipt {
         Receipt {
             recipient: self.chat.recipient.clone(),
@@ -361,7 +392,8 @@ impl Case {
         if !stream.advance(&page, source, req.as_of)? {
             return Ok(());
         }
-        let notices = self.accept(tx, source, &page, req.as_of)?;
+        let live = matches!(req.pages, Some(Pages::Live));
+        let notices = self.accept(tx, source, &page, req.as_of, live)?;
         if source == Source::Kad {
             let mut profile = card.profile.clone();
             if req.pages.is_some() {
@@ -380,6 +412,9 @@ impl Case {
             return Ok(());
         }
         for event in notices {
+            if live && !event.belongs_to(&self.profile.proceeding_id) {
+                continue;
+            }
             let date = event.date.format("%d.%m.%Y");
             let text = format!("{}\n{name} · {date} · {}", event.heading(self), event.title);
             received.push(req.receipt(text, Vec::new()));
@@ -400,14 +435,6 @@ pub fn run(path: &OsStr, db: &Path, pages: Option<Pages>) -> std::result::Result
         Action::Schedule | Action::Mail => req.chat.owner_channel(),
         _ => req.chat.permitted(),
     };
-    if req.action == Action::Schedule && allowed {
-        let mut store = Store::open(db).map_err(|_| "Не удалось открыть учебную базу.")?;
-        let report = req
-            .schedule(&mut store)
-            .map_err(|e| format!("Не удалось завершить обход. {e}"))?;
-        return serde_json::to_string_pretty(&report)
-            .map_err(|_| "Не удалось вывести отчёт.".into());
-    }
     let mut calls = Vec::new();
     let mut received = Vec::new();
     let open_page = req.action == Action::Open && req.pages.is_some();
@@ -420,18 +447,31 @@ pub fn run(path: &OsStr, db: &Path, pages: Option<Pages>) -> std::result::Result
     let number = req.action == Action::Open && valid_number(&req.query);
     let public = open_page && legalflow_kad::public_id(&req.query).is_some();
     let live = matches!(req.pages, Some(Pages::Live));
+    let schedule = req.action == Action::Schedule;
     let mut result = if !allowed {
         json!({"warning": "Нет разрешения на отправку."})
-    } else if live && !legalflow_kad::live::valid_query(&req.query) {
+    } else if !schedule && live && !legalflow_kad::live::valid_query(&req.query) {
         json!({"warning": "Укажите точный номер дела или ссылку КАД."})
-    } else if !number && !public && !valid_link(&req.query) {
+    } else if !schedule && !number && !public && !valid_link(&req.query) {
         json!({"warning": "Проверьте номер или ссылку на карточку КАД."})
     } else {
-        let mut store = Store::open(db).map_err(|_| "Не удалось открыть учебную базу.")?;
-        req.process(&mut store, &mut calls, &mut received, |db| {
-            req.lookup(db, &req.query)
-        })
-        .map_err(|e| format!("Не удалось обработать дело. {e}"))?
+        let (mut store, _guard) = req
+            .open_source(db)
+            .map_err(|_| "Не удалось открыть базу. Для сайта КАД нужна отдельная база.")?;
+        if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
+            json!({"warning": "Время запроса раньше восстановления доступа к КАД."})
+        } else if schedule {
+            let report = req
+                .schedule(&mut store)
+                .map_err(|e| format!("Не удалось завершить обход. {e}"))?;
+            return serde_json::to_string_pretty(&report)
+                .map_err(|_| "Не удалось вывести отчёт.".into());
+        } else {
+            req.process(&mut store, &mut calls, &mut received, |db| {
+                req.lookup(db, &req.query)
+            })
+            .map_err(|e| format!("Не удалось обработать дело. {e}"))?
+        }
     };
     result["calls"] = json!(calls);
     result["received"] = json!(received);

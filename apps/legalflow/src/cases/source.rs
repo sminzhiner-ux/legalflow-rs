@@ -177,7 +177,8 @@ impl Request {
             Some(case) => &mut case.kad,
             None => &mut empty,
         };
-        if history.append(&page, self.as_of).is_err() {
+        let live = matches!(self.pages, Some(super::Pages::Live));
+        if history.append(&page, self.as_of, live).is_err() {
             return self.preview_error(view, known.as_ref(), "требуется сверка истории");
         }
         view["kad_count"] = json!(history.len());

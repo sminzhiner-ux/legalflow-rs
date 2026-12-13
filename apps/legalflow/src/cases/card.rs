@@ -36,7 +36,7 @@ pub(super) struct Deadline {
 #[serde(deny_unknown_fields)]
 pub(super) struct Profile {
     case_id: String,
-    proceeding_id: String,
+    pub(super) proceeding_id: String,
     court_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_url: Option<String>,

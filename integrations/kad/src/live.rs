@@ -28,7 +28,7 @@ fn selected(link: &str) -> Option<(&str, &str)> {
     (uuid(card) && uuid(section)).then_some((card, section))
 }
 
-pub fn selection(link: &str) -> bool {
+fn selection(link: &str) -> bool {
     selected(link).is_some()
 }
 

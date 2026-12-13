@@ -14,6 +14,7 @@ let browser;
 let blocked = false;
 let network = false;
 let loading = 0;
+let checkedCard;
 
 async function connect() {
     browser = await chromium.launch({
@@ -71,12 +72,10 @@ async function snapshot(page, expected, section, target, action) {
     const end = Date.now() + 13000;
     do {
         requireValid(!blocked && page.url() === input.address);
-        if (network) {
+        if (loading || network) {
             const check = await page.evaluate(inspect, {});
             if (check.status === "confirmation") blocked = true;
-            throw Error();
-        }
-        if (loading) {
+            requireValid(!blocked && !network);
             await delay(220);
             continue;
         }
@@ -129,6 +128,7 @@ async function load(page) {
     const index = groups.findIndex(group => group.id === selected);
     requireValid(index >= 0);
     const card = options[index];
+    checkedCard = card;
     const history = [];
     const zones = JSON.parse(process.env.LEGALFLOW_KAD_ZONES || "{}");
     for (const group of groups) {
@@ -161,13 +161,24 @@ async function load(page) {
 
 async function main() {
     let response;
+    let page;
     const timer = setTimeout(() => { if (browser) void browser.close().catch(() => {}); }, 100000);
     try {
-        const page = await connect();
+        page = await connect();
         const cards = await load(page);
         response = {status: "ok", cards};
     } catch {
-        response = {status: blocked ? "confirmation" : network ? "network" : "incomplete"};
+        if (!blocked && page) {
+            const last = await page.evaluate(inspect, {}).catch(() => null);
+            if (last?.status === "confirmation") blocked = true;
+        }
+        if (checkedCard && !blocked) {
+            const error = network ? "сайт КАД недоступен" : "не удалось проверить всю историю КАД";
+            checkedCard.kad = {complete: false, events: [], error};
+            response = {status: "ok", cards: [checkedCard]};
+        } else {
+            response = {status: blocked ? "confirmation" : network ? "network" : "incomplete"};
+        }
     } finally {
         clearTimeout(timer);
         if (browser) await browser.close().catch(() => {});

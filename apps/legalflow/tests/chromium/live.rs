@@ -16,9 +16,13 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
     fs::write(&driver, script).unwrap();
     let path = dir.join("input.json");
     fs::write(&path, input.to_string()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
+    command.env_remove("LEGALFLOW_KAD_ZONES");
+    if mode == "configured" {
+        command.env("LEGALFLOW_KAD_ZONES", r#"{"demo":"Europe/Moscow"}"#);
+    }
+    let output = command
         .env("LEGALFLOW_PLAYWRIGHT", driver)
-        .env_remove("LEGALFLOW_KAD_ZONES")
         .arg("case")
         .arg(path)
         .arg("--db")
@@ -130,6 +134,12 @@ fn unknown_court_time_zone_requires_review_even_if_publication_is_moscow_time() 
     assert_eq!(message["files"], json!([]), "{answer}");
     let text = message["text"].as_str().unwrap();
     assert!(text.contains("часовой пояс") && text.contains("28.01.2030"));
+    let retry = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "configured");
+    assert!(retry["cases"][0]["warning"].is_null(), "{retry}");
+    assert_eq!(retry["cases"][0]["kad_success"], "2030-01-15T09:00:00Z");
+    let fresh = tempfile::tempdir().unwrap();
+    let answer = read(fresh.path(), &selected(), "configured");
+    assert!(file(&answer).contains("20300128T080000Z"));
 }
 
 #[test]
@@ -237,5 +247,25 @@ fn live_database_and_restored_session_reject_unrelated_requests() {
         .arg(dir.join("db"))
         .output()
         .unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn offline_database_cannot_be_reused_for_website_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut input = selected();
+    input["cards"] = json!([]);
+    let path = tmp.path().join("request.json");
+    fs::write(&path, input.to_string()).unwrap();
+    let call = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
+        command.arg("case").arg(&path).arg("--db");
+        command.arg(tmp.path().join("db"));
+        command
+    };
+    assert!(call().output().unwrap().status.success());
+    fs::write(&path, schedule("2030-01-15T09:00:00Z").to_string()).unwrap();
+    let output = call().arg("--kad-live").output().unwrap();
     assert!(!output.status.success() && output.stdout.is_empty());
 }

@@ -1,4 +1,6 @@
-//! Полные ответы учебного источника. Первый успешный ответ КАД задаёт границу истории.
+//! Полные ответы источника. Первый успешный ответ КАД задаёт границу истории.
+mod live;
+
 use super::{Case, Result, source_name};
 use chrono::{DateTime, NaiveDate, Utc};
 use legalflow_hearings::{Decision, Source};
@@ -37,6 +39,12 @@ struct Instance {
 }
 
 impl Event {
+    pub(super) fn belongs_to(&self, proceeding: &str) -> bool {
+        self.instance
+            .as_ref()
+            .is_none_or(|section| proceeding.strip_prefix("kad-") == Some(section.id.as_str()))
+    }
+
     pub(super) fn heading(&self, case: &Case) -> String {
         match &self.instance {
             Some(section) => case.heading_for(&section.stage, &section.court),
@@ -51,6 +59,10 @@ struct Session {
     id: String,
     order: u32,
     decision: Decision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -122,12 +134,12 @@ impl Stream {
         Ok(check.error.is_none())
     }
 
-    pub(super) fn append(&mut self, page: &Page, at: DateTime<Utc>) -> Result<()> {
+    pub(super) fn append(&mut self, page: &Page, at: DateTime<Utc>, live: bool) -> Result<()> {
         let mismatch = "Не совпала ранее сохранённая история источника";
         if page.events.len() < self.len() {
             return Err(mismatch.into());
         }
-        let mut events: Vec<_> = page.events.iter().collect();
+        let mut events = page.events.clone();
         if !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
             // При смене страницы прежние строки могут сдвинуться. Сначала
             // сверяем их в порядке первого получения, затем добавляем новые.
@@ -139,7 +151,10 @@ impl Stream {
                 .collect();
             events.sort_by_key(|e| positions.get(&e.id).copied().unwrap_or(usize::MAX));
         }
-        for (old, &new) in self.entries.iter_mut().zip(&events) {
+        if live {
+            live::align(&mut self.entries, &mut events)?;
+        }
+        for (old, new) in self.entries.iter_mut().zip(&events) {
             // У старого источника публикация могла отсутствовать. Дополняем
             // только это поле, сохраняя первое получение и все сведения акта.
             let before = &mut old.event;
@@ -159,9 +174,9 @@ impl Stream {
                 return Err("Проверьте ключи и названия записей источника".into());
             }
         }
-        for &event in &events[self.len()..] {
+        for event in events.into_iter().skip(self.len()) {
             self.entries.push(Seen {
-                event: event.clone(),
+                event,
                 received_at: at,
             });
         }
@@ -180,7 +195,10 @@ impl Stream {
                         source,
                         record_id: event.id.clone(),
                         received_at: seen.received_at,
-                        act: event.title.clone(),
+                        act: match &session.note {
+                            Some(note) => format!("{} · {note}", event.title),
+                            None => event.title.clone(),
+                        },
                         act_date: event.date,
                         act_id: Some(event.id.clone()),
                         order: Some(session.order),
@@ -199,6 +217,7 @@ impl Case {
         source: Source,
         page: &Page,
         at: DateTime<Utc>,
+        live: bool,
     ) -> Result<Vec<Event>> {
         let (stream, other) = match source {
             Source::Kad => (&mut self.kad, &self.mail),
@@ -206,7 +225,7 @@ impl Case {
             _ => unreachable!(),
         };
         let start = stream.len();
-        stream.append(page, at)?;
+        stream.append(page, at, live)?;
         let mut notices = Vec::new();
         for seen in &stream.entries[start..] {
             let event = &seen.event;
@@ -225,10 +244,14 @@ impl Case {
             let previous = tx.source_entries(&id, source)?;
             // В старом формате у источника собственный ключ и точный момент получения.
             // Содержимое и порядок по-прежнему проверяет хранилище.
-            for (new, old) in reports.iter_mut().zip(&previous) {
-                if let (Entry::Sourced(new), Entry::Sourced(old)) = (new, old) {
-                    new.received_at = old.received_at;
-                    new.record_id.clone_from(&old.record_id);
+            if live {
+                reports = live::assessments(previous, reports, at)?;
+            } else {
+                for (new, old) in reports.iter_mut().zip(&previous) {
+                    if let (Entry::Sourced(new), Entry::Sourced(old)) = (new, old) {
+                        new.received_at = old.received_at;
+                        new.record_id.clone_from(&old.record_id);
+                    }
                 }
             }
             let (before, attempts) = tx.hearing(&id)?;
