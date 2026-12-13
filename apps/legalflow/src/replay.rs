@@ -23,6 +23,7 @@ fn source_name(source: Source) -> &'static str {
         Source::Kad => "КАД",
         Source::Mail => "Почта",
         Source::Pdf => "PDF",
+        Source::ActText => "Текст определения",
     }
 }
 
@@ -175,6 +176,7 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
         if let Some(change) = change
             && !calendar
             && let Some(source) = source
+            && !timeline.hearing().resolved_by_act()
         {
             writeln!(history, "{} · {}", source_name(source), describe(change)).unwrap();
         }
@@ -185,6 +187,14 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
     }
     origins(&mut history, &timeline);
     revisions(&mut history, hearing);
+    if hearing.resolved_by_act() {
+        writeln!(
+            history,
+            "Расхождение. Время выбрано по тексту определения. Проверьте прежнюю запись в календаре."
+        )
+        .unwrap();
+        review_details(&mut history, hearing);
+    }
     if hearing.selected().is_some()
         || (hearing.status() == Status::Review && !hearing.revisions().is_empty())
     {

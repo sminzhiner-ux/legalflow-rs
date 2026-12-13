@@ -151,6 +151,9 @@ impl History {
     }
 
     fn apply_legacy(&mut self, report: Report) -> Result<Option<Change>, &'static str> {
+        if report.source == Source::ActText {
+            return Err("Для текста определения нужен подтверждённый ключ акта");
+        }
         let order = report.order;
         if self.confirmed().any(|old| old.order == Some(order)) {
             return Err("Нельзя подтвердить связь по старому формату");

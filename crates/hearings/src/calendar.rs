@@ -57,12 +57,15 @@ impl Hearing {
         let mut description = format!("Начало: {}\nДля календаря отведено 30 минут.", slot.label());
         if self.selected().is_some() {
             description.push_str("\nВремя подтверждено юристом.");
+        } else if self.resolved_by_act() {
+            description.push_str("\nВремя по тексту определения. Сведения источников расходятся.");
         }
         for (_, act, source) in self.current_facts() {
             let label = match source {
                 Source::Kad => "По данным КАД",
                 Source::Mail => "Судебная почта",
                 Source::Pdf => "Судебный акт",
+                Source::ActText => "Текст определения",
             };
             description.push_str(&format!("\n{label}: {act}"));
         }

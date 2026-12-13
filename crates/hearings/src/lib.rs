@@ -37,6 +37,8 @@ pub enum Source {
     Kad,
     Mail,
     Pdf,
+    /// Время установлено по тексту самого определения.
+    ActText,
 }
 
 /// Верхняя граница SEQUENCE при передаче события в календарь.
@@ -155,11 +157,28 @@ struct Evidence {
 }
 
 impl Evidence {
+    fn act_time(&self) -> Option<DateTime<Utc>> {
+        let mut time = None;
+        for (fact, origins) in &self.facts {
+            if origins.iter().any(|(_, source)| *source == Source::ActText) {
+                let Fact::Scheduled(slot) = fact else {
+                    return None;
+                };
+                if time.is_some_and(|old| old != slot.start) {
+                    return None;
+                }
+                time = Some(slot.start);
+            }
+        }
+        time
+    }
+
     fn status(&self) -> Status {
         self.combined(self.choices.last())
     }
 
     fn combined(&self, choice: Option<&review::Choice>) -> Status {
+        let act_time = self.act_time();
         let mut result = Status::Empty;
         for (fact, origins) in &self.facts {
             let mut fact = fact.clone();
@@ -168,6 +187,8 @@ impl Evidence {
                     return Status::Review;
                 }
                 slot.start = choice.slot.start;
+            } else if let (Some(start), Fact::Scheduled(slot)) = (act_time, &mut fact) {
+                slot.start = start;
             }
             match (&mut result, &fact) {
                 (Status::Empty, Fact::Cancelled) => result = Status::Cancelled,
@@ -245,6 +266,17 @@ impl Hearing {
             })
     }
 
+    /// Расхождение уже разрешено текстом акта. Юристу достаточно предупреждения.
+    pub fn resolved_by_act(&self) -> bool {
+        let Status::Scheduled(current) = self.status() else {
+            return false;
+        };
+        self.selected().is_none()
+            && self.current_facts().any(|(fact, _, _)| {
+                matches!(fact, Fact::Scheduled(slot) if slot.start != current.start)
+            })
+    }
+
     pub fn upcoming(&self, now: DateTime<Utc>) -> Option<Slot> {
         match self.status() {
             Status::Scheduled(slot) if slot.start > now => Some(slot),
@@ -264,6 +296,7 @@ impl Hearing {
         }
         let fact = decision.resolve()?;
         let before = self.status();
+        let was_resolved = self.resolved_by_act();
         let current = self.orders.keys().next_back().copied();
         if current.is_none() {
             self.sequence = order;
@@ -278,13 +311,20 @@ impl Hearing {
             .or_default()
             .insert((act, source));
         let after = self.status();
-        // Для одного акта совместимые сведения могут лишь дополнить зал.
-        // Расхождение по времени или залу уже переведёт заседание на сверку.
+        // Текст акта может уточнить время уже выданного файла. Если он пришёл
+        // первым, расхождение с КАД всё равно требует одного предупреждения.
         if current == Some(order)
-            && matches!(&before, Status::Scheduled(_))
-            && matches!(&after, Status::Scheduled(_))
+            && let (Status::Scheduled(old), Status::Scheduled(new)) = (&before, &after)
         {
-            return Ok(None);
+            if old.start != new.start {
+                self.sequence = self.sequence.saturating_add(1);
+            } else if was_resolved || !self.resolved_by_act() {
+                return Ok(None);
+            }
+            return Ok(Some(Change { before, after }));
+        }
+        if current == Some(order) && before == Status::Review && self.resolved_by_act() {
+            self.sequence = self.sequence.saturating_add(1);
         }
         Ok((before != after).then_some(Change { before, after }))
     }

@@ -45,9 +45,6 @@ impl Evidence {
         let Some((_, first)) = variants.first() else {
             return Err("Сначала проверьте основание и часовой пояс");
         };
-        if variants.iter().all(|(_, slot)| slot.start == first.start) {
-            return Err("Нет разных дат или времени для сверки");
-        }
         let slot = match action {
             Action::Select { source } => {
                 let mut found = variants.iter().filter(|(s, _)| *s == source);
@@ -96,6 +93,13 @@ impl Evidence {
 }
 
 impl Hearing {
+    fn revision_value(&self, status: &Status) -> Option<Slot> {
+        match status {
+            Status::Scheduled(slot) => Some(slot.clone()),
+            _ => self.selected().cloned(),
+        }
+    }
+
     pub fn selected(&self) -> Option<&Slot> {
         Some(&self.orders.last_key_value()?.1.choices.last()?.slot)
     }
@@ -123,7 +127,7 @@ impl Hearing {
             })
             .collect();
         let before = self.status();
-        let previous = self.selected().cloned();
+        let previous = self.revision_value(&before);
         self.orders
             .get_mut(&order)
             .unwrap()
@@ -136,7 +140,7 @@ impl Hearing {
         self.revisions.push(Revision {
             edit,
             before: previous,
-            after: self.selected().cloned(),
+            after: self.revision_value(&after),
             variants,
         });
         Ok(changed.then_some(Change { before, after }))
