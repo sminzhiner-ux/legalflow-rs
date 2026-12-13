@@ -685,3 +685,21 @@ fn retry_after_a_newer_failure_still_records_cancellation() {
         assert_eq!(saved(&path), (1, 2, 2, 2));
     }
 }
+
+#[test]
+fn check_returns_the_warning_even_when_act_text_resolves_the_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("warning.db");
+    let id = identity("a");
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/automatic.json")).unwrap();
+    let entries: Vec<Entry> = serde_json::from_value(data["reports"].take()).unwrap();
+    let mut db = Store::open(&path).unwrap();
+    db.record(&id, 1, &entries[2]).unwrap();
+    let kad = check(Source::Kad, 10, vec![entries[1].clone()]);
+    let (_, changes) = db.check(&id, &kad).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].resolved_by_act);
+    assert_eq!(saved(&path).2, 2);
+    assert!(db.check(&id, &kad).unwrap().1.is_empty());
+}

@@ -135,7 +135,11 @@ impl Store {
     }
 
     /// Весь ответ источника, включая отметку успешного чтения, фиксируется вместе.
-    pub fn check(&mut self, id: &Identity, check: &Check) -> Result<(History, Vec<RecordedChange>)> {
+    pub fn check(
+        &mut self,
+        id: &Identity,
+        check: &Check,
+    ) -> Result<(History, Vec<RecordedChange>)> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -159,7 +163,7 @@ impl Store {
         let mut changes = Vec::new();
         if let Some(entries) = &check.reports {
             let previous = verify_prefix(&tx, &key, &source, entries)?;
-            if old.is_some_and(|p| p.attempted == check.at) && entries.len() != previous {
+            if old.and_then(|p| p.success) == Some(check.at) && entries.len() != previous {
                 return Err("Изменился размер прежней проверки".into());
             }
             for (i, entry) in entries.iter().enumerate().skip(previous) {

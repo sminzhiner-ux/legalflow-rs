@@ -34,7 +34,15 @@ impl Check {
         };
         if let Some(previous) = old {
             if self.at < previous.attempted {
-                return Ok(None);
+                // Поздний сбой не отменяет ответ, запись которого прервалась.
+                if self.reports.is_none() || previous.success > Some(self.at) {
+                    return Ok(None);
+                }
+                return Ok(Some(Progress {
+                    attempted: previous.attempted,
+                    success,
+                    error: previous.error.clone(),
+                }));
             }
             if self.at == previous.attempted && self.error != previous.error {
                 return Err("Противоречивые результаты одной проверки");
