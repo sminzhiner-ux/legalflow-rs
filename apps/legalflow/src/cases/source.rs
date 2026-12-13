@@ -105,3 +105,41 @@ impl Page {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_success_cannot_hide_a_challenge_on_monitor() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("cases.db");
+        let mut db = Store::open(&path)?;
+        let mut other = Store::open(&path)?;
+        let example = include_str!("../../../../examples/case.json");
+        let mut input: Request = serde_json::from_str(example)?;
+        input.mode = Some(Mode::MailOnly);
+        let open = input.process(&mut db, &mut vec![], &mut vec![], |_| unreachable!())?;
+        input.action = Action::Monitor;
+        input.query = open["link"].as_str().unwrap().into();
+
+        let mut delayed: Request = serde_json::from_str(example)?;
+        delayed.query = input.query.clone();
+        delayed.action = Action::Monitor;
+        delayed.pages = Some(tmp.path().into());
+        delayed.cards = None;
+        let mut messages = Vec::new();
+        let result = delayed.process(&mut db, &mut vec![], &mut messages, |_| {
+            let mut summary = Vec::new();
+            input.process(&mut other, &mut vec![], &mut summary, |_| unreachable!())?;
+            assert_eq!(summary.len(), 1);
+            Ok(Err(Failure::Confirmation))
+        })?;
+        assert!(result["paused_since"].is_string());
+        assert_eq!(messages.len(), 1);
+        let tx = db.case_session()?;
+        assert_eq!(tx.pauses()?.len(), 1);
+        assert_eq!(Case::read(&tx, &input.query)?.unwrap().kad.len(), 40);
+        Ok(())
+    }
+}

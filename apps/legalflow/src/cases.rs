@@ -144,6 +144,7 @@ impl Request {
         store: &mut Store,
         calls: &mut Vec<&str>,
         received: &mut Vec<Receipt>,
+        mut read: impl FnMut(&mut Store) -> Result<source::Reply>,
     ) -> Result<Value> {
         let mut reply = None;
         let (tx, source, saved, raw) = loop {
@@ -180,7 +181,7 @@ impl Request {
                 break (tx, source, saved, self.supplied(&self.query, source));
             }
             tx.finish()?;
-            reply = Some(self.lookup(store, &self.query)?);
+            reply = Some(read(store)?);
         };
         let matches = match raw {
             Err(Failure::Confirmation) => {
@@ -352,8 +353,10 @@ pub fn run(path: &OsStr, db: &Path, pages: Option<PathBuf>) -> std::result::Resu
         json!({"warning": "Проверьте номер или ссылку на карточку КАД."})
     } else {
         let mut store = Store::open(db).map_err(|_| "Не удалось открыть учебную базу.")?;
-        req.process(&mut store, &mut calls, &mut received)
-            .map_err(|e| format!("Не удалось обработать дело. {e}"))?
+        req.process(&mut store, &mut calls, &mut received, |db| {
+            req.lookup(db, &req.query)
+        })
+        .map_err(|e| format!("Не удалось обработать дело. {e}"))?
     };
     result["calls"] = json!(calls);
     result["received"] = json!(received);
