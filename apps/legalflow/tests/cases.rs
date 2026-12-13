@@ -801,6 +801,8 @@ fn late_sweep_can_fill_a_gap_before_a_later_failure() {
     only(&late);
     assert_eq!(late["cases"][0]["kad_success"], earlier["as_of"]);
     assert!(late["cases"][0]["warning"].is_string());
+    assert_eq!(late["cases"][0]["gap"]["from"], earlier["as_of"]);
+    assert_eq!(late["cases"][0]["gap"]["to"], failure["as_of"]);
     let next = run(dir, &failure);
     assert_eq!(next["cases"][0]["gap"]["from"], earlier["as_of"]);
     assert_eq!(run(dir, &earlier)["calls"], json!([]));
