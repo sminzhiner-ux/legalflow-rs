@@ -343,9 +343,19 @@ fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
          SELECT RAISE(ABORT,'stop'); END;",
     )
     .unwrap();
+    // Представление письма в версии 3. Проверяем чтение и повтор на той же позиции.
+    let mail = concat!(
+        r#"{"source":"mail","record_id":"m2","received_at":"2030-01-11T10:00:00Z","#,
+        r#""act":"Об отложении судебного заседания","act_date":"2030-01-10","#,
+        r#""act_id":"a2","order":2,"decision":{"kind":"scheduled","#,
+        r#""local":"2030-01-28T11:00:00","zone":"Europe/Moscow","room":null}}"#
+    );
+    conn.execute("UPDATE reports SET payload=?1 WHERE id=3", [mail])
+        .unwrap();
     let load = |id| Store::read_only(&path).unwrap().load(id).unwrap();
     assert_eq!(load(&a).hearing().status(), Status::Review);
     let mut db = Store::open(&path).unwrap();
+    assert!(db.record(&a, 3, &entries[2]).unwrap().1.is_none());
     let choice: Entry = serde_json::from_value(edit).unwrap();
     assert!(db.record(&a, 4, &choice).is_err());
     assert_eq!(saved(&path), (2, 6, 6, 3));
@@ -362,7 +372,15 @@ fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
     let now = "2030-01-20T00:00:00Z".parse().unwrap();
     let file = load(&a).hearing().calendar(now).unwrap();
     assert!(file.contains("SEQUENCE:3") && file.contains("DTSTART:20300128T080000Z"));
-    db.record(&a, 7, &scheduled(Source::Kad, 3, 29)).unwrap();
+    let mut pdf = entries[1].clone();
+    if let Entry::Sourced(record) = &mut pdf {
+        record.source = Source::Pdf;
+    }
+    assert!(db.record(&a, 7, &pdf).unwrap().1.is_some());
+    assert!(db.record(&a, 8, &pdf).unwrap().1.is_none());
+    assert!(load(&a).hearing().calendar(now).is_none());
+    assert_eq!(saved(&path), (2, 8, 8, 8));
+    db.record(&a, 9, &scheduled(Source::Kad, 3, 29)).unwrap();
     let moved = load(&a).hearing().calendar(now).unwrap();
     assert!(moved.contains("SEQUENCE:4") && moved.contains("DTSTART:20301229"));
 }

@@ -141,7 +141,7 @@ pub enum Status {
     Review,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Change {
     pub before: Status,
     pub after: Status,
@@ -161,13 +161,13 @@ impl Evidence {
 
     fn combined(&self, choice: Option<&review::Choice>) -> Status {
         let mut result = Status::Empty;
-        for fact in self.facts.keys() {
+        for (fact, origins) in &self.facts {
             let mut fact = fact.clone();
             if let (Some(choice), Fact::Scheduled(slot)) = (choice, &mut fact) {
-                if !choice.accepts(slot) {
+                if origins.iter().any(|(_, s)| !choice.accepts(*s, slot)) {
                     return Status::Review;
                 }
-                slot.start = choice.start;
+                slot.start = choice.slot.start;
             }
             match (&mut result, &fact) {
                 (Status::Empty, Fact::Cancelled) => result = Status::Cancelled,

@@ -107,6 +107,30 @@ fn a_new_contradiction_is_not_a_retry_even_if_kad_had_that_time() {
 }
 
 #[test]
+fn exhausted_calendar_versions_are_reported_and_do_not_prevent_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let replay = |d: &Value| success(run(dir.path(), d, "replay", true));
+    let mut data = example();
+    for i in [1, 2] {
+        data["reports"][i]["order"] = (i32::MAX - 1).into();
+    }
+    replay(&data);
+    let mut last = data["reports"][1].clone();
+    last["act_id"] = "a3".into();
+    last["record_id"] = "k3".into();
+    last["order"] = i32::MAX.into();
+    data["reports"].as_array_mut().unwrap().push(last);
+    replay(&data);
+    assert!(replay(&data).contains("Исчерпаны номера версий календаря"));
+    let file = run(dir.path(), &data, "calendar", true);
+    assert!(!file.status.success());
+    assert!(String::from_utf8(file.stderr).unwrap().contains("версий"));
+    data["reports"][4]["decision"] = json!({"kind":"cancelled"});
+    data["hearing"]["proceeding_id"] = "other".into();
+    assert!(replay(&data).lines().last().unwrap().contains("отменено"));
+}
+
+#[test]
 fn verified_mail_time_in_plan_and_calendar_survives_replay() {
     for save in [false, true] {
         let dir = tempfile::tempdir().unwrap();
