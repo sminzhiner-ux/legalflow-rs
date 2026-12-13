@@ -1,8 +1,9 @@
 //! Один шаг учебных часов. Решение о чтении принимаем под блокировкой дела.
-use super::{Card, Case, Mode, Page, Receipt, Request, Result};
+use super::{Action, Card, Case, Mode, Page, Receipt, Request, Result, challenge};
 use chrono::{DateTime, SecondsFormat, Utc};
 use legalflow_hearings::Source;
 use legalflow_storage::{CaseSession, Store};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(super) const PAUSED: &str =
@@ -26,11 +27,32 @@ fn stamp(at: DateTime<Utc>) -> String {
 }
 
 impl Request {
-    pub(super) fn pause(&self, tx: CaseSession<'_>, received: &mut Vec<Receipt>) -> Result<()> {
+    pub(super) fn pause(&self, tx: &CaseSession<'_>, received: &mut Vec<Receipt>) -> Result<bool> {
+        let last = tx.pauses()?.pop();
+        if let Some(end) = last.and_then(|p| p.resumed)
+            && self.as_of < end.parse::<DateTime<Utc>>()?
+        {
+            return Ok(false);
+        }
         tx.pause(&stamp(self.as_of), PAUSED)?;
-        tx.finish()?;
         received.push(self.receipt(PAUSED.into(), Vec::new()));
-        Ok(())
+        Ok(true)
+    }
+
+    pub(super) fn paused_view(&self, tx: CaseSession<'_>, saved: Option<Case>) -> Result<Value> {
+        let since = tx.paused_since()?;
+        let mut view = json!({"warning": PAUSED, "paused_since": since});
+        if let Some(mut case) = saved
+            && self.action == Action::Monitor
+        {
+            case.mode = Some(Mode::Monitor);
+            case.kad.start(self.as_of);
+            case.save(tx, self, &[])?;
+            view["mode"] = json!(case.mode);
+        } else {
+            tx.finish()?;
+        }
+        Ok(view)
     }
 
     pub(super) fn schedule(&self, store: &mut Store) -> Result<Value> {
@@ -54,14 +76,17 @@ impl Request {
             let Some(mut case) = Case::read(&tx, link)? else {
                 continue;
             };
-            if !case.behind(round) || case.kad.attempted() >= Some(self.as_of) {
+            if !case.behind(round) || case.kad.attempted() == Some(self.as_of) {
                 continue;
             }
             calls.push(link);
-            let matches = self.lookup(link)?;
-            if matches.iter().any(Card::challenge) {
-                self.pause(tx, &mut received)?;
-                break;
+            let matches = self.lookup(link);
+            if challenge(&matches) {
+                if self.pause(&tx, &mut received)? {
+                    tx.finish()?;
+                    break;
+                }
+                continue;
             }
             let mut messages = Vec::new();
             match case.read_card(&tx, self, &matches, &mut messages) {
@@ -69,7 +94,8 @@ impl Request {
                     case.save(tx, self, &messages)?;
                     received.extend(messages);
                 }
-                Err(reason) => {
+                Err(error) if legalflow_storage::is_database_error(&*error) => return Err(error),
+                Err(_) => {
                     // Отбрасываем и частичные изменения заседаний, и подготовленные сообщения.
                     drop(tx);
                     let tx = store.case_session()?;
@@ -80,7 +106,7 @@ impl Request {
                         let failure = Page {
                             complete: false,
                             events: Vec::new(),
-                            error: Some(reason.into()),
+                            error: Some("карточка не принята, требуется сверка".into()),
                         };
                         saved.kad.advance(&failure, Source::Kad, self.as_of)?;
                         saved.save(tx, self, &[])?;
@@ -127,16 +153,17 @@ impl Case {
         &mut self,
         tx: &CaseSession<'_>,
         req: &Request,
-        matches: &[Card],
+        matches: &[&Value],
         messages: &mut Vec<Receipt>,
-    ) -> std::result::Result<(), &'static str> {
-        let [card] = matches else {
-            return Err("нет однозначного ответа по карточке");
+    ) -> Result<()> {
+        let [raw] = matches else {
+            return Err("Нет однозначного ответа по карточке".into());
         };
-        if card.profile.validate().is_err() || !self.profile.same_case(&card.profile) {
-            return Err("реквизиты карточки требуют сверки");
+        let card = Card::deserialize(*raw)?;
+        card.profile.validate()?;
+        if !self.profile.same_case(&card.profile) {
+            return Err("Реквизиты карточки требуют сверки".into());
         }
-        self.process_page(tx, req, card, Source::Kad, messages)
-            .map_err(|_| "не удалось принять историю карточки, требуется сверка")
+        self.process_page(tx, req, &card, Source::Kad, messages)
     }
 }

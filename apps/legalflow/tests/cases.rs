@@ -643,6 +643,16 @@ fn catch_up_once_after_shutdown_and_keep_the_next_round() {
     let old = only(&first)["files"][0].as_str().unwrap();
     let uid = old.lines().find(|l| l.starts_with("UID:")).unwrap();
     assert!(file.contains(uid));
+    let sequence = |ics: &str| {
+        ics.lines()
+            .find_map(|l| l.strip_prefix("SEQUENCE:"))
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+    };
+    assert!(sequence(file) > sequence(old));
+    assert!(text.contains("Определение об отложении"));
+    assert_eq!(catch_up["cases"][0]["deadlines"], first["deadlines"]);
     assert_eq!(run(dir, &tick)["calls"], json!([]));
     input["as_of"] = tick["as_of"].clone();
     let mail = run(dir, &action(&input, "mail", link));
@@ -860,4 +870,28 @@ fn partial_challenge_stops_every_card_but_not_another_cases_mail() {
     only(&pause);
     let letter = run(dir, &action(&tick, "mail", &second["link"]));
     assert_eq!(letter["mail_count"], 1);
+}
+
+#[test]
+fn old_payload_without_first_attempt_keeps_its_receipt_and_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = example();
+    let first = run(dir, &input);
+    let link = first["link"].as_str().unwrap();
+    {
+        let path = dir.join("cases.db");
+        let mut db = legalflow_storage::Store::open(&path).unwrap();
+        let tx = db.case_session().unwrap();
+        let mut old: Value = serde_json::from_str(&tx.load(link).unwrap().unwrap()).unwrap();
+        for source in ["kad", "mail"] {
+            old[source].as_object_mut().unwrap().remove("first_attempt");
+        }
+        tx.save(link, &old.to_string()).unwrap();
+    }
+    let result = run(dir, &sweep(&input, "2030-01-15T10:00:00Z"));
+    assert_eq!(result["calls"], json!([link]));
+    assert_eq!(result["cases"][0]["confirmed"], first["confirmed"]);
+    assert_eq!(result["cases"][0]["mode"], "monitor");
+    assert_eq!(result["received"], json!([]));
 }

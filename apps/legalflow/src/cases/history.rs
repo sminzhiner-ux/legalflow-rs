@@ -59,6 +59,11 @@ impl Stream {
         Some(self.progress.as_ref()?.attempted)
     }
 
+    pub fn start(&mut self, at: DateTime<Utc>) {
+        let first = self.attempted().unwrap_or(at).min(at);
+        self.first_attempt.get_or_insert(first);
+    }
+
     pub fn gap_start(&self) -> Option<DateTime<Utc>> {
         self.success().or(self.first_attempt).or(self.attempted())
     }
@@ -87,8 +92,7 @@ impl Stream {
         if self.success() == Some(at) && check.error.is_none() && page.events.len() != self.len() {
             return Err("Изменился размер прежней проверки".into());
         }
-        let first = self.attempted().unwrap_or(at).min(at);
-        self.first_attempt.get_or_insert(first);
+        self.start(at);
         self.progress = Some(progress);
         Ok(check.error.is_none())
     }

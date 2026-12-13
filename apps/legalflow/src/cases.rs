@@ -162,17 +162,21 @@ impl Request {
                 (source, Some(case))
             }
         };
-        if source == Source::Kad
-            && let Some(since) = tx.paused_since()?
-        {
-            return Ok(json!({"paused_since": since, "warning": schedule::PAUSED}));
+        if source == Source::Kad && tx.paused_since()?.is_some() {
+            return self.paused_view(tx, saved);
         }
         calls.push(source_name(source));
-        let matches = self.lookup(&self.query)?;
-        if source == Source::Kad && matches.iter().any(Card::challenge) {
-            self.pause(tx, received)?;
-            return Ok(json!({"paused_since": self.as_of, "warning": schedule::PAUSED}));
+        let raw = self.lookup(&self.query);
+        if source == Source::Kad && challenge(&raw) {
+            if self.pause(&tx, received)? {
+                return self.paused_view(tx, saved);
+            }
+            return Ok(json!({"warning": "Доступ уже восстановлен."}));
         }
+        let matches = raw
+            .into_iter()
+            .map(Card::deserialize)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         if matches.iter().any(|c| c.profile.validate().is_err()) {
             return Ok(json!({"warning": "Проверьте реквизиты найденных производств."}));
         }
@@ -239,29 +243,18 @@ impl Request {
     }
 
     // Учебный источник не открывает URL и не обращается к сети.
-    fn lookup(&self, query: &str) -> Result<Vec<Card>> {
-        let by_link = valid_link(query);
-        let mut matches = Vec::new();
-        for raw in &self.cards {
-            let card: Card = match serde_json::from_value(raw.clone()) {
-                Ok(card) => card,
-                Err(_) if self.action == Action::Schedule => continue,
-                Err(e) => return Err(e.into()),
-            };
-            if (by_link && card.profile.link() == query)
-                || (!by_link && card.profile.number == query)
-            {
-                matches.push(card);
-            }
-        }
-        Ok(matches)
+    fn lookup(&self, query: &str) -> Vec<&Value> {
+        self.cards
+            .iter()
+            .filter(|raw| card::matches(raw, query))
+            .collect()
     }
 }
 
-impl Card {
-    fn challenge(&self) -> bool {
-        self.kad["confirmation_required"] == true
-    }
+fn challenge(matches: &[&Value]) -> bool {
+    matches
+        .iter()
+        .any(|raw| raw["kad"]["confirmation_required"] == true)
 }
 
 impl Case {
@@ -290,7 +283,7 @@ impl Case {
         } else {
             (&card.mail, &mut self.mail)
         };
-        let page: Page = serde_json::from_value(raw.clone())?;
+        let page = Page::deserialize(raw)?;
         let name = source_name(source);
         if !stream.advance(&page, source, req.as_of)? {
             return Ok(());
@@ -298,6 +291,12 @@ impl Case {
         let notices = self.accept(tx, source, &page, req.as_of)?;
         if source == Source::Kad {
             self.profile = card.profile.clone();
+        }
+        if !req.chat.permitted() {
+            for id in self.hearings(tx)? {
+                tx.retire(&id)?;
+            }
+            return Ok(());
         }
         if first {
             received.push(self.summary(tx, req)?);
@@ -316,7 +315,7 @@ pub fn run(path: &OsStr, db: &Path) -> std::result::Result<String, String> {
     let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример дела.")?;
     let req: Request = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|_| "Проверьте формат примера дела.")?;
-    if req.action == Action::Schedule && req.chat.permitted() {
+    if req.action == Action::Schedule && req.chat.owner_channel() {
         let mut store = Store::open(db).map_err(|_| "Не удалось открыть учебную базу.")?;
         let report = req
             .schedule(&mut store)

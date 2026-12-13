@@ -38,7 +38,7 @@ impl Case {
             .collect()
     }
 
-    fn hearings(&self, tx: &CaseSession<'_>) -> Result<Vec<Identity>> {
+    pub(super) fn hearings(&self, tx: &CaseSession<'_>) -> Result<Vec<Identity>> {
         let ids = tx.identities(&format!("{}.", self.profile.key()))?;
         for id in &ids {
             if id.number != self.profile.number || id.court != self.profile.court {

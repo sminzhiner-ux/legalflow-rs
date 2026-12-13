@@ -850,7 +850,7 @@ fn failed_delivery_rolls_back_the_entire_mixed_case_update_and_can_be_retried() 
         let tx = db.case_session().unwrap();
         tx.check(&id, &kad).unwrap();
         let result = tx.include(&id, "owner", "2030-12-11T06:00:00Z", "Итог", None);
-        assert!(result.is_err());
+        assert!(legalflow_storage::is_database_error(&*result.unwrap_err()));
     }
     drop(db);
     raw.execute_batch("DROP TRIGGER interrupt").unwrap();

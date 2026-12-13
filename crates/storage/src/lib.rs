@@ -15,6 +15,10 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub struct Store(Connection);
 
+pub fn is_database_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<rusqlite::Error>()
+}
+
 pub struct RecordedChange {
     pub change: Change,
     pub resolved_by_act: bool,

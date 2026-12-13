@@ -38,10 +38,13 @@ impl Context {
 
 impl Chat {
     pub fn permitted(&self) -> bool {
+        self.owner_channel() && self.subscribed
+    }
+
+    pub fn owner_channel(&self) -> bool {
         self.recipient == "owner"
             && self.confirmed_private_chat
             && self.access
-            && self.subscribed
             && self.channel_allowed
     }
 }
