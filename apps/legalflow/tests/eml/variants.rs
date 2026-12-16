@@ -45,7 +45,12 @@ fn bad_date_and_wrong_card_leave_the_other_rows_intact() {
     let warnings = report["review"].to_string();
     assert!(warnings.contains("дату судебного акта"));
     assert!(warnings.contains("принадлежность ссылки"));
-    for (case, event) in report["cases"].as_array().unwrap().iter().zip(["711", "904"]) {
+    for (case, event) in report["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["711", "904"])
+    {
         assert_eq!(case["mail_count"], 1);
         assert_eq!(case["documents"].as_array().unwrap().len(), 1);
         assert_eq!(case["documents"][0]["event"], event);
@@ -86,6 +91,7 @@ fn filing_alone_does_not_decide_a_motion_or_move_the_hearing() {
     assert_eq!(case["mail_count"], 0);
     assert_eq!(case["documents"], json!([]));
     let filing = &case["filings"][0];
+    assert_eq!(filing["service"], "Мой арбитр");
     assert_eq!(filing["submission"], "2030-118");
     assert_eq!(filing["document"], "Ходатайство об ознакомлении");
     assert_eq!(filing["applicant"], "ООО «Ромашка»");
@@ -113,6 +119,42 @@ fn a_second_matching_proceeding_keeps_only_that_case_on_review() {
     for warning in report["review"].as_array().unwrap() {
         assert_eq!(warning["choices"].as_array().unwrap().len(), 2);
     }
+}
+
+#[test]
+fn two_hearings_at_the_same_old_time_do_not_select_one_by_position() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut input = first();
+    let events = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
+    let mut other = events.last().unwrap().clone();
+    other["id"] = json!("b40");
+    other["hearing"]["id"] = json!("other_session");
+    events.push(other);
+    run(root, &input);
+    only(root, 17);
+    let report = run(root, &inbox());
+    assert!(report["review"].to_string().contains("прежнюю дату"));
+    assert_eq!(report["calls"], json!(["Почта"]));
+    assert_eq!(report["received"], json!([]));
+    assert_eq!(report["cases"][0]["mail_count"], 0);
+}
+
+#[test]
+fn crlf_and_reversed_alternatives_keep_the_same_three_acts() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    edit(root, 11, |s| {
+        let mut parts: Vec<_> = s.split("--sample-alt").collect();
+        parts.swap(1, 2);
+        parts.join("--sample-alt").replace('\n', "\r\n")
+    });
+    let report = run(root, &inbox());
+    assert_eq!(report["review"], json!([]));
+    assert_eq!(report["received"].as_array().unwrap().len(), 3);
+    super::check_documents(root, &report["cases"][0], &report["cases"][1]);
 }
 
 #[test]
@@ -178,7 +220,10 @@ fn unknown_structure_damaged_mime_or_active_html_is_not_interpreted() {
         only(root, 11);
         edit(root, 11, |raw| match scenario {
             "closing" => raw.replace("--sample-mixed--", ""),
-            "script" => raw.replace("<body>", "<body><script src=\"https://example.org\"></script>"),
+            "script" => raw.replace(
+                "<body>",
+                "<body><script src=\"https://example.org\"></script>",
+            ),
             "charset" => raw.replace("charset=utf-8", "charset=unsupported"),
             _ => raw.replace("multipart/mixed", "multipart/digest"),
         });

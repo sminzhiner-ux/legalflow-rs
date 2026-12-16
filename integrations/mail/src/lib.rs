@@ -77,6 +77,7 @@ pub enum Original {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Filing {
     pub uid: u32,
+    pub service: String,
     pub received_at: DateTime<Utc>,
     pub number: String,
     pub court: String,

@@ -1,10 +1,11 @@
 //! В учебной таблице одна строка описывает один акт. Содержимое соседних
 //! ячеек не склеиваем. Браузера, выполнения сценариев и запросов ресурсов нет.
+use super::bulletin::Block;
 use html5gum::{Token, Tokenizer};
 
 #[derive(Default)]
 struct Table {
-    blocks: Vec<Vec<String>>,
+    blocks: Vec<Block>,
     cell: String,
     href: Option<String>,
 }
@@ -13,14 +14,13 @@ impl Table {
     fn start(&mut self, name: &str, parent: &str) -> Option<()> {
         match (name, parent) {
             ("html", "") | ("body", "" | "html") | ("tbody", "table") => {}
-            ("h2", "body" | "") => self.blocks.push(Vec::new()),
-            ("p", "body" | "") => {
-                if self.blocks.is_empty() {
-                    self.blocks.push(Vec::new());
+            ("h2", "body" | "") => self.blocks.push(Block::new(true)),
+            ("p" | "table", "body" | "") => {
+                if self.blocks.last().is_none_or(|b| !b.heading) {
+                    self.blocks.push(Block::new(true));
                 }
             }
-            ("table", "body" | "") if !self.blocks.is_empty() => {}
-            ("tr", "table" | "tbody") => self.blocks.push(Vec::new()),
+            ("tr", "table" | "tbody") => self.blocks.push(Block::new(false)),
             ("td", "tr") | ("a", "td") => {}
             ("span" | "b" | "strong", "p" | "td" | "h2") => {}
             _ => return None,
@@ -36,14 +36,14 @@ impl Table {
                 Some(_) => "Неясное назначение ссылки".into(),
                 None => text.to_owned(),
             };
-            self.blocks.last_mut()?.push(value);
+            self.blocks.last_mut()?.lines.push(value);
             self.cell.clear();
         }
         Some(())
     }
 }
 
-pub(super) fn blocks(html: &str) -> Option<Vec<Vec<String>>> {
+pub(super) fn blocks(html: &str) -> Option<Vec<Block>> {
     let mut table = Table::default();
     let mut stack = Vec::<String>::new();
     for token in Tokenizer::new(html) {

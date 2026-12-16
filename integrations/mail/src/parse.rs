@@ -42,17 +42,22 @@ pub(super) fn hearing(line: &str, title: &str) -> Option<Hearing> {
     })
 }
 
-pub(super) fn consistent(title: &str, change: &Change) -> bool {
-    let title = title.to_lowercase();
-    let Some(action) = title.strip_prefix("определение ") else {
-        return false;
-    };
-    let action = action
+fn action(title: &str) -> &str {
+    let action = title.strip_prefix("определение ").unwrap_or_default();
+    action
         .strip_suffix(" судебного заседания")
-        .unwrap_or(action);
+        .unwrap_or(action)
+}
+
+pub(super) fn transfer_title(title: &str) -> bool {
+    matches!(action(&title.to_lowercase()), "об отложении" | "о переносе")
+}
+
+fn consistent(title: &str, change: &Change) -> bool {
+    let title = title.to_lowercase();
     match change {
-        Change::Cancelled => action == "об отмене",
-        _ => matches!(action, "о назначении" | "об отложении" | "о переносе"),
+        Change::Cancelled => action(&title) == "об отмене",
+        _ => action(&title) == "о назначении" || transfer_title(&title),
     }
 }
 

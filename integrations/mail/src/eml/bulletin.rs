@@ -10,25 +10,48 @@ const COURT: &str = "Проверьте номер дела, суд, инста�
 const DATE: &str = "Проверьте дату судебного акта.";
 const TIME: &str = "Проверьте дату, время и основание переноса заседания.";
 const LINK: &str = "Проверьте адрес документа и его принадлежность записи.";
-const DIFFERENT: &str = "Текстовая и HTML-версии письма расходятся.";
 
-type Blocks = Vec<Vec<String>>;
+pub(super) struct Block {
+    pub heading: bool,
+    pub lines: Vec<String>,
+}
 
-pub(super) fn paragraphs(text: &str) -> Blocks {
+impl Block {
+    pub fn new(heading: bool) -> Self {
+        Self {
+            heading,
+            lines: Vec::new(),
+        }
+    }
+
+    fn paragraph(lines: Vec<String>) -> Self {
+        // Обрывок реквизитов следующего дела закрывает предыдущую группу.
+        let heading = lines.iter().any(|s| {
+            [CASE, DOCUMENT, "Суд: ", "Инстанция: ", "Истец: ", "Ответчик: "]
+                .iter()
+                .any(|prefix| s.starts_with(prefix))
+        }) || !lines.iter().any(|s| {
+            s.starts_with("Скачать: ") || s.starts_with("Вложение: ") || s.contains(" от ")
+        });
+        Self { heading, lines }
+    }
+}
+
+pub(super) fn paragraphs(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut lines = Vec::new();
     for line in text.lines().map(str::trim) {
         if (line.is_empty() || line.starts_with(CASE) || line.starts_with(DOCUMENT))
             && !lines.is_empty()
         {
-            blocks.push(std::mem::take(&mut lines));
+            blocks.push(Block::paragraph(std::mem::take(&mut lines)));
         }
         if !line.is_empty() {
             lines.push(line.to_owned());
         }
     }
     if !lines.is_empty() {
-        blocks.push(lines);
+        blocks.push(Block::paragraph(lines));
     }
     blocks
 }
@@ -66,6 +89,7 @@ fn filing(uid: u32, at: DateTime<Utc>, n: &str, lines: &[String]) -> Option<Fili
     }
     Some(Filing {
         uid,
+        service: service.clone(),
         received_at: at,
         number: n.into(),
         court: value(court, "Суд: ")?,
@@ -122,7 +146,7 @@ fn transfer(line: &str, title: &str) -> Option<Hearing> {
     let previous = local(before)?;
     let next = local(after)?;
     let change = Change::Scheduled(next, "Europe/Moscow".into(), Some(format!("зал {room}")));
-    if previous == next || !parse::consistent(title, &change) {
+    if previous == next || !parse::transfer_title(title) {
         return None;
     }
     Some(Hearing::Transfer { previous, change })
@@ -179,6 +203,8 @@ impl CaseBlock {
             && line.starts_with("Перенесено")
         {
             (Some(transfer(line, &title).ok_or(TIME)?), tail)
+        } else if parse::transfer_title(&title) {
+            return Err(TIME);
         } else {
             (None, rest)
         };
@@ -206,53 +232,35 @@ pub(super) fn parse(
     uid: u32,
     at: DateTime<Utc>,
     kind: &Subject,
-    mut versions: Vec<Blocks>,
+    blocks: &[Block],
 ) -> Result<Letter> {
-    let blocks = versions.pop().ok_or(FORMAT)?;
-    let alternative = versions.first();
-    if !(1..=512).contains(&blocks.len()) || alternative.is_some_and(|v| v.len() != blocks.len()) {
+    if !(1..=512).contains(&blocks.len()) {
         return Err(BOUNDS);
     }
     let mut letter = Letter::default();
-    if let Subject::Accepted(n) = kind {
-        if blocks.len() != 1 || alternative.is_some_and(|v| *v != blocks) {
-            return Err(DIFFERENT);
+    let (prefix, service) = match kind {
+        Subject::Digest => (CASE, "Электронный страж"),
+        Subject::Act(_) if blocks.len() == 2 => (DOCUMENT, "Мой арбитр"),
+        Subject::Accepted(n) if blocks.len() == 1 => {
+            letter.filing = Some(filing(uid, at, n, &blocks[0].lines).ok_or(FORMAT)?);
+            return Ok(letter);
         }
-        letter.filing = Some(filing(uid, at, n, &blocks[0]).ok_or(FORMAT)?);
-        return Ok(letter);
-    }
+        _ => return Err(FORMAT),
+    };
     let mut current = None;
     let mut row = 0;
-    let mut empty = false;
-    for (index, lines) in blocks.iter().enumerate() {
-        let other = alternative.map(|v| &v[index]).unwrap_or(lines);
-        let header = |block: &[String]| {
-            block
-                .first()
-                .is_some_and(|s| s.starts_with(CASE) || s.starts_with(DOCUMENT))
-        };
-        if header(lines) || header(other) {
-            if empty {
-                return Err(BOUNDS);
-            }
-            let prefix = if matches!(kind, Subject::Act(_)) {
-                DOCUMENT
-            } else {
-                CASE
-            };
-            current = case_block(lines, prefix);
-            if lines != other || current.is_none() {
-                current = None;
+    for (index, block) in blocks.iter().enumerate() {
+        if block.heading {
+            current = case_block(&block.lines, prefix);
+            if current.is_none() || blocks.get(index + 1).is_none_or(|next| next.heading) {
                 letter.warnings.push(Warning {
-                    number: None,
+                    number: current.as_ref().map(|c| c.number.clone()),
                     row: 0,
-                    reason: if lines == other { COURT } else { DIFFERENT },
+                    reason: COURT,
                 });
             }
-            empty = true;
             continue;
         }
-        empty = false;
         row += 1;
         let Some(case) = &current else {
             if letter.warnings.is_empty() {
@@ -260,17 +268,12 @@ pub(super) fn parse(
             }
             continue;
         };
-        let service = match kind {
-            Subject::Digest => "Электронный страж",
-            Subject::Act(n) if *n == case.number => "Мой арбитр",
-            _ => return Err(FORMAT),
-        };
-        let record = if lines == other {
-            case.notice(uid, at, service, lines)
-        } else {
-            Err(DIFFERENT)
-        };
-        match record {
+        if let Subject::Act(n) = kind
+            && *n != case.number
+        {
+            return Err(FORMAT);
+        }
+        match case.notice(uid, at, service, &block.lines) {
             Ok(notice) => letter.notices.push(notice),
             Err(reason) => letter.warnings.push(Warning {
                 number: Some(case.number.clone()),
@@ -278,9 +281,6 @@ pub(super) fn parse(
                 reason,
             }),
         }
-    }
-    if empty || matches!(kind, Subject::Act(_)) && row != 1 {
-        return Err(BOUNDS);
     }
     Ok(letter)
 }

@@ -65,6 +65,21 @@ fn only(root: &Path, uid: u32) {
     fs::write(mail.join("inbox.json"), manifest.to_string()).unwrap();
 }
 
+fn check_documents(root: &Path, one: &Value, two: &Value) {
+    assert_eq!(one["documents"].as_array().unwrap().len(), 2);
+    assert_eq!(two["documents"].as_array().unwrap().len(), 1);
+    for (key, doc, event, mark) in [
+        ("romashka11", &one["documents"][0], "a41", "move"),
+        ("romashka11", &one["documents"][1], "701", "evidence"),
+        ("second", &two["documents"][0], "902", "decision"),
+    ] {
+        assert_eq!(doc["event"], event);
+        assert_eq!(doc["uid"], 11);
+        let path = root.join(key).join(doc["path"].as_str().unwrap());
+        assert_eq!(fs::read(path).unwrap(), sample::pdf(mark));
+    }
+}
+
 #[test]
 fn whole_digest_routes_three_acts_and_keeps_submission_separate() {
     let tmp = setup();
@@ -80,18 +95,7 @@ fn whole_digest_routes_three_acts_and_keeps_submission_separate() {
     assert_eq!(report["mail_results"][1]["status"], "Полностью");
     assert_eq!(report["review"], json!([]));
     assert_eq!(report["calls"], json!(["Почта", "PDF"]));
-    assert_eq!(one["documents"].as_array().unwrap().len(), 2);
-    assert_eq!(two["documents"].as_array().unwrap().len(), 1);
-    for (key, doc, event, mark) in [
-        ("romashka11", &one["documents"][0], "a41", "move"),
-        ("romashka11", &one["documents"][1], "701", "evidence"),
-        ("second", &two["documents"][0], "902", "decision"),
-    ] {
-        assert_eq!(doc["event"], event);
-        assert_eq!(doc["uid"], 11);
-        let path = root.join(key).join(doc["path"].as_str().unwrap());
-        assert_eq!(fs::read(path).unwrap(), sample::pdf(mark));
-    }
+    check_documents(root, one, two);
     let messages = report["received"].as_array().unwrap();
     assert_eq!(messages.len(), 3);
     let files: Vec<_> = messages

@@ -1,12 +1,12 @@
 //! Заголовки читаем отдельно. Только после проверки получаем целое письмо.
 //! Вложения декодируем по запросу загрузчика, не по порядку частей MIME.
+mod attachments;
 mod bulletin;
 mod html;
 
 use super::{AUTH, DIGEST, GUARD, Letter, Original, Result, UNAVAILABLE, Warning};
 use chrono::{DateTime, Utc};
 use mail_parser::{Message, MessageParser, MessagePart};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
@@ -15,6 +15,7 @@ use std::path::Path;
 const MIME: &str = "Проверьте структуру и кодировку письма.";
 const FORMAT: &str = "Формат уведомления пока не поддерживается.";
 const BOUNDS: &str = "Неясны границы дел или событий в сводке.";
+const DIFFERENT: &str = "Текстовая и HTML-версии письма расходятся.";
 const FILE: &str = "Проверьте, к какому акту относится вложение.";
 const LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -38,9 +39,17 @@ fn number(value: &str) -> bool {
 }
 
 fn identify(header: &Message<'_>) -> Result<Subject> {
+    let root = header.root_part();
+    check_structure(root)?;
+    if !root.is_content_type("text", "plain")
+        && !root.is_content_type("text", "html")
+        && !root.is_content_type("multipart", "alternative")
+        && !root.is_content_type("multipart", "mixed")
+    {
+        return Err(FORMAT);
+    }
     let fields = header.headers();
-    if header.root_part().has_problems()
-        || fields.all("From").count() != 1
+    if fields.all("From").count() != 1
         || fields.all("Subject").count() != 1
         || fields.get("Sender").is_some()
         || fields.get("Resent-From").is_some()
@@ -121,8 +130,7 @@ pub(super) fn open(
         return Err(UNAVAILABLE);
     }
     let message = parser.parse_owned(data).ok_or(MIME)?;
-    let mut letter = parse(&message, &subject, uid, at)?;
-    associate(&message, &mut letter);
+    let letter = parse(&message, &subject, uid, at)?;
     Ok(Opened { message, letter })
 }
 
@@ -177,7 +185,7 @@ fn parse(message: &Message<'_>, kind: &Subject, uid: u32, at: DateTime<Utc>) -> 
         return Err(MIME);
     }
     let mut types = BTreeSet::new();
-    let mut versions = Vec::new();
+    let mut result = None;
     for part in variants {
         let markup = part.is_content_type("text", "html");
         if !markup && !part.is_content_type("text", "plain")
@@ -197,74 +205,47 @@ fn parse(message: &Message<'_>, kind: &Subject, uid: u32, at: DateTime<Utc>) -> 
         } else {
             bulletin::paragraphs(&text)
         };
-        versions.push(blocks);
-    }
-    bulletin::parse(uid, at, kind, versions)
-}
-
-fn pdfs<'m>(message: &'m Message<'_>) -> impl Iterator<Item = MessagePart<'m>> {
-    message
-        .parts()
-        .filter(|part| part.is_content_type("application", "pdf"))
-}
-
-fn associate(message: &Message<'_>, letter: &mut Letter) {
-    let mut repeated = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    for notice in &letter.notices {
-        if let Original::Attachment(name) = &notice.original
-            && !names.insert(name.clone())
-        {
-            repeated.insert(name.clone());
-        }
-    }
-    let mut row = 0;
-    letter.notices.retain_mut(|notice| {
-        row += 1;
-        let Original::Attachment(name) = &notice.original else {
-            return true;
-        };
-        let mut matches = pdfs(message).filter(|p| p.attachment_name() == Some(name.as_str()));
-        if !repeated.contains(name)
-            && let Some(part) = matches.next()
-            && matches.next().is_none()
-            && part
-                .content_type()
-                .and_then(|c| c.attribute("name"))
-                .is_none_or(|n| n == name)
-        {
-            notice.original = Original::Embedded {
-                name: name.clone(),
-                sha256: format!("{:x}", Sha256::digest(part.raw_body())),
-            };
-            return true;
-        }
-        letter.warnings.push(Warning {
-            number: Some(notice.number.clone()),
-            row,
-            reason: FILE,
-        });
-        false
-    });
-    if pdfs(message).any(|p| p.attachment_name().is_none_or(|n| !names.contains(n))) {
-        letter.warnings.push(Warning {
-            number: None,
-            row: 0,
-            reason: FILE,
+        let mut letter = bulletin::parse(uid, at, kind, &blocks)?;
+        attachments::associate(message, &blocks, &mut letter);
+        result = Some(match result {
+            None => letter,
+            Some(first) => reconcile(first, letter)?,
         });
     }
+    result.ok_or(FORMAT)
 }
 
-impl Opened {
-    pub fn attachment(&self, name: &str) -> Result<Vec<u8>> {
-        let part = pdfs(&self.message)
-            .find(|p| p.attachment_name() == Some(name))
-            .ok_or(FILE)?;
-        let (bytes, errors) = part.decoded_checked();
-        if errors.is_empty() && bytes.len() <= 32 * 1024 * 1024 {
-            Ok(bytes.into_owned())
+// Сравниваем записи со всеми реквизитами, независимо от места в сводке.
+// Нельзя дополнить одну версию фрагментом другой.
+fn reconcile(mut a: Letter, b: Letter) -> Result<Letter> {
+    if a.filing != b.filing {
+        return Err(DIFFERENT);
+    }
+    let mut disputed = BTreeSet::new();
+    for notice in &b.notices {
+        if !a.notices.contains(notice) {
+            disputed.insert(notice.number.clone());
+        }
+    }
+    a.notices.retain(|notice| {
+        if b.notices.contains(notice) {
+            true
         } else {
-            Err(MIME)
+            disputed.insert(notice.number.clone());
+            false
+        }
+    });
+    for warning in b.warnings {
+        if !a.warnings.contains(&warning) {
+            a.warnings.push(warning);
         }
     }
+    for number in disputed {
+        a.warnings.push(Warning {
+            number: Some(number),
+            row: 0,
+            reason: DIFFERENT,
+        });
+    }
+    Ok(a)
 }
