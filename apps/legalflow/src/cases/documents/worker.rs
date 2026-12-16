@@ -325,4 +325,60 @@ mod tests {
         assert!(calls.is_empty());
         Ok(())
     }
+
+    #[test]
+    fn an_attachment_published_before_interruption_recovers_without_mail() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let db = root.join("db");
+        let folder = root.join("Дело");
+        std::fs::create_dir(&folder)?;
+        let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mail");
+        let mut open: Request =
+            serde_json::from_str(include_str!("../../../../../examples/case.json"))?;
+        open.folder = Some(folder.clone());
+        let mut store = Store::open(&db)?;
+        let mut view = open.process(&mut store, &mut vec![], &mut vec![], |_| unreachable!())?;
+        open.start_downloads(&db, &mut store, &mut view);
+        let form = include_str!("../../../../../examples/inbox.json");
+        let lock = exclusive(&db, true)?;
+        let input: Request = serde_json::from_str(form)?;
+        let first: Value = serde_json::from_str(&input.inbox(&db, &server)?)?;
+        assert_eq!(first["received"].as_array().unwrap().len(), 1);
+        drop(lock);
+        let mut retry: Request = serde_json::from_str(form)?;
+        retry.query = view["link"].as_str().unwrap().into();
+        retry.action = Action::MailFiles;
+        let batch = Batch {
+            root: folder.clone(),
+            count: 2,
+            generation: 0,
+        };
+        let tx = store.case_session()?;
+        let case = Case::read(&tx, &retry.query)?.unwrap();
+        let attachment = &case.archive.entries[1];
+        assert_eq!(attachment.mail.as_ref().unwrap().uid, 2);
+        tx.finish()?;
+        let data = b"saved attachment";
+        let dir = attachment.folder.as_deref().unwrap();
+        let plan = prepare(&folder, dir, &attachment.title, data)?;
+        assert!(retry.begin_publication(&mut store, &batch, 1, &plan)?);
+        plan.publish()?;
+        drop(store);
+
+        let missing = root.join("offline");
+        std::fs::create_dir(&missing)?;
+        let mut store = Store::open(&db)?;
+        let tx = store.case_session()?;
+        tx.pause("2030-01-15T10:00:00Z", PAUSED)?;
+        tx.finish()?;
+        drop(store);
+        let result: Value = serde_json::from_str(&retry.inbox(&db, &missing)?)?;
+        assert_eq!(result["mail_log"], json!([]));
+        assert_eq!(result["received"], json!([]));
+        let path = result["cases"][0]["documents"][1]["path"].as_str().unwrap();
+        assert_eq!(std::fs::read(folder.join(path))?, data);
+        assert_eq!(std::fs::read_dir(folder.join("03 Суд").join(dir))?.count(), 1);
+        Ok(())
+    }
 }

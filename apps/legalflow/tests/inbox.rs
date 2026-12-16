@@ -525,3 +525,117 @@ fn filing_status_from_the_same_address_is_not_a_court_decision() {
     assert_eq!(report["received"], json!([]));
     assert!(!report.to_string().contains("BODY "));
 }
+
+#[test]
+fn digest_with_a_query_inside_an_identifier_does_not_store_the_query() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    let mut form = inbox();
+    form["as_of"] = json!("2030-01-15T09:01:00Z");
+    fs::write(
+        root.join("mail/1.headers"),
+        "From: guard@arbitr.ru\nSubject: Обновления в картотеке арбитражных дел\nContent-Type: text/html; charset=utf-8\nContent-Transfer-Encoding: 8bit\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("mail/1.txt"),
+        r#"<html><body>
+        <h2>Новая информация по делу <a href="https://kad.arbitr.ru/Card/romashka11.first.demo">Д-011/2030</a></h2>
+        <p>Суд: Учебный суд Москвы</p><p>Первая инстанция</p>
+        <p>Истцы</p><p>ООО «Ромашка»</p>
+        <p>Ответчики</p><p>ООО «Учебный покупатель»</p>
+        <p>Определение от 14.01.2030</p>
+        <a href="https://kad.arbitr.ru/PdfDocument/romashka11/a41?private-example/move.pdf">Об отложении</a>
+        </body></html>"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let report = run(root, &form);
+        assert_eq!(report["review"].as_array().unwrap().len(), 1);
+        assert_eq!(report["calls"], json!(["Почта"]));
+        assert!(!report.to_string().contains("private-example"));
+    }
+    let bytes = fs::read(root.join("db")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("private-example"));
+}
+
+#[test]
+fn an_act_without_a_date_and_its_full_copy_give_one_message_in_either_order() {
+    for uid in [1, 2] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &example());
+        replace(
+            &root.join(format!("mail/{uid}.txt")),
+            "Заседание: session | 3 | 30.01.2030 11:00 | Europe/Moscow | зал 7\n",
+            "",
+        );
+        let report = run(root, &inbox());
+        assert_eq!(report["received"].as_array().unwrap().len(), 1);
+        assert_eq!(report["received"][0]["files"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn later_cancellation_survives_a_disputed_order_when_mail_arrived_first() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    for uid in [1, 2] {
+        let file = root.join(format!("mail/{uid}.txt"));
+        replace(&file, "session | 3", "session | 2");
+    }
+    run(root, &inbox());
+    let next = kad_move(root, true);
+    assert_eq!(next["kad_count"], 42);
+    let last = next["received"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["files"], json!([]));
+    assert_eq!(kad_move(root, true)["received"], json!([]));
+}
+
+#[test]
+fn partial_read_cannot_hide_a_delayed_cancellation() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    let file = root.join("mail/2.txt");
+    let body = fs::read_to_string(&file)
+        .unwrap()
+        .replace("a41", "a42")
+        .replace("об отложении", "об отмене")
+        .replace("3 | 30.01.2030 11:00 | Europe/Moscow | зал 7", "4 | отменено");
+    fs::remove_file(&file).unwrap();
+    run(root, &inbox());
+    fs::write(file, body).unwrap();
+    let mut retry = inbox();
+    retry["as_of"] = json!("2030-01-15T09:45:00Z");
+    let late = run(root, &retry);
+    retry["as_of"] = json!("2030-01-15T11:00:00Z");
+    let last = run(root, &retry);
+    let count = |v: &Value| v["received"].as_array().unwrap().len();
+    let total = count(&late) + count(&last);
+    assert_eq!(total, 1);
+    let mut db = legalflow_storage::Store::read_only(&root.join("db")).unwrap();
+    let history = db.load(&identity()).unwrap();
+    assert_eq!(
+        history.hearing().status(),
+        legalflow_hearings::Status::Cancelled
+    );
+}
+
+#[test]
+fn missing_folder_rule_does_not_hide_a_known_hearing() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut input = example();
+    input["cards"][0]["stage"] = json!("Обособленный спор");
+    run(root, &input);
+    for uid in [1, 2] {
+        let file = root.join(format!("mail/{uid}.txt"));
+        replace(&file, "Первая инстанция", "Обособленный спор");
+    }
+    let report = run(root, &inbox());
+    assert_eq!(report["received"].as_array().unwrap().len(), 1);
+    assert!(report["cases"][0]["documents"][0]["error"].is_string());
+}

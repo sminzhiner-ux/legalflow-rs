@@ -160,7 +160,8 @@ impl Mailbox {
             ("Электронный страж", None)
         } else if let Some(n) = subject.strip_prefix("Электронный страж - ") {
             ("Электронный страж", Some(n))
-        } else if let Some(n) = subject.strip_prefix("Мой арбитр - судебный акт ") {
+        } else if let Some(n) = subject.strip_prefix("Мой арбитр - судебный акт ")
+        {
             ("Мой арбитр", Some(n))
         } else {
             return Err("Проверьте вид уведомления. Судебный акт не установлен.");
