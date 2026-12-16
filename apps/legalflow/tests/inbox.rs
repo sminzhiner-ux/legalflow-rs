@@ -192,10 +192,14 @@ fn mail_only_retries_missing_original_without_a_card_request() {
 }
 
 fn kad_move(root: &Path, cancel: bool) -> Value {
+    kad_move_at(root, cancel, "2030-01-15T09:00:00Z")
+}
+
+fn kad_move_at(root: &Path, cancel: bool, at: &str) -> Value {
     let mut input = example();
     input["action"] = json!("poll");
     input["query"] = json!("https://kad.arbitr.ru/Card/romashka11.first.demo");
-    input["as_of"] = json!("2030-01-15T09:00:00Z");
+    input["as_of"] = json!(at);
     let rows = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
     let mut moved = rows.last().unwrap().clone();
     moved["id"] = json!("a41");
@@ -628,7 +632,8 @@ fn a_cancellation_or_a_refusal_with_a_new_date_requires_review() {
 
 #[test]
 fn a_higher_disputed_position_cannot_keep_a_calendar_after_cancellation() {
-    for cancel in [false, true] {
+    let cases = [(true, true), (true, false), (false, true), (false, false)];
+    for (mail_first, cancel) in cases {
         let tmp = setup();
         let root = tmp.path();
         run(root, &example());
@@ -636,13 +641,28 @@ fn a_higher_disputed_position_cannot_keep_a_calendar_after_cancellation() {
             let file = root.join(format!("mail/{uid}.txt"));
             replace(&file, "session | 3", "session | 5");
         }
-        run(root, &inbox());
-        let next = kad_move(root, cancel);
+        let next = if mail_first {
+            run(root, &inbox());
+            kad_move(root, cancel)
+        } else {
+            kad_move(root, cancel);
+            run(root, &inbox())
+        };
         assert_eq!(next["received"].as_array().unwrap().len(), 1);
         let notice = &next["received"][0];
         assert!(notice["text"].as_str().unwrap().contains("сверк"));
         assert_eq!(notice["files"], json!([]));
         assert_eq!(kad_move(root, cancel)["received"], json!([]));
+        assert_eq!(run(root, &inbox())["received"], json!([]));
+        if !cancel {
+            let at = "2030-01-15T12:00:00Z";
+            let later = kad_move_at(root, true, at);
+            assert_eq!(later["kad_count"], 42);
+            for message in later["received"].as_array().unwrap() {
+                assert_eq!(message["files"], json!([]));
+            }
+            assert_eq!(kad_move_at(root, true, at)["received"], json!([]));
+        }
         let mut db = legalflow_storage::Store::read_only(&root.join("db")).unwrap();
         let history = db.load(&identity()).unwrap();
         let now = "2030-01-15T12:00:00Z".parse().unwrap();

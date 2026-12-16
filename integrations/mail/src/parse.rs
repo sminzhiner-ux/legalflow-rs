@@ -35,7 +35,9 @@ pub(super) fn hearing(line: &str, title: &str) -> Option<Hearing> {
     // или переносе. Отказ и отмена с новой датой требуют сверки.
     let title = title.to_lowercase();
     let action = title.strip_prefix("определение ")?;
-    let action = action.strip_suffix(" судебного заседания").unwrap_or(action);
+    let action = action
+        .strip_suffix(" судебного заседания")
+        .unwrap_or(action);
     let consistent = match change {
         Change::Cancelled => action == "об отмене",
         _ => matches!(action, "о назначении" | "об отложении" | "о переносе"),
