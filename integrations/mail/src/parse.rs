@@ -54,6 +54,10 @@ pub(super) fn transfer_title(title: &str) -> bool {
 }
 
 impl Notice {
+    pub fn cancellation(&self) -> bool {
+        action(&self.title.to_lowercase()) == "об отмене"
+    }
+
     pub fn unlinked_hearing(&self) -> bool {
         self.proceeding.is_none()
             && self.hearing.is_none()

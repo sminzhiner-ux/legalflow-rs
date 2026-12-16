@@ -252,6 +252,10 @@ impl Archive {
         (self.current.clone(), self.layout.clone())
     }
 
+    pub(super) fn notices(&self) -> impl Iterator<Item = &Notice> {
+        self.entries.iter().filter_map(|doc| doc.mail.as_ref())
+    }
+
     pub(super) fn has_sections(&self) -> bool {
         !self.sections.is_empty() || !self.layout.is_empty()
     }

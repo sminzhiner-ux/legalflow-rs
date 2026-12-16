@@ -17,6 +17,7 @@ impl Case {
         Page {
             current,
             inbox: true,
+            reviews: Vec::new(),
             events: self
                 .mail
                 .history()
@@ -264,11 +265,14 @@ impl Request {
                             "row":warning.row, "warning":warning.reason
                         }));
                     }
-                    for notice in letter.notices {
+                    let notices = letter.notices.into_iter().map(|n| (n, false));
+                    let disputed = letter.disputed.into_iter().map(|n| (n, true));
+                    for (notice, disputed) in notices.chain(disputed) {
                         if let Some(index) = self.locate(&cases, &notice, &mut outcome.warnings) {
                             queues[index].push(Item {
                                 letter: outcomes.len(),
                                 notice,
+                                disputed,
                             });
                         }
                     }
@@ -285,7 +289,7 @@ impl Request {
             let last = case.mail.success();
             let mut page = case.mail_page();
             let batch = case.prepare(&tx, self, &mut page, items, &mut outcomes)?;
-            if page.events.len() != case.mail.len() {
+            if page.events.len() != case.mail.len() || !page.reviews.is_empty() {
                 let profile = case.profile.clone();
                 case.apply_page(&tx, self, &profile, Source::Mail, &page, received)?;
                 if incomplete {
@@ -298,9 +302,6 @@ impl Request {
                     page
                 };
                 case.mail.advance(&page, Source::Mail, self.as_of)?;
-                if batch.flagged && self.chat.permitted() {
-                    case.deliver(&tx, self, received)?;
-                }
             }
             batch.report(&tx, case, &mut outcomes)?;
             case.put(&tx, self, &received[start..])?;

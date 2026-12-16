@@ -279,7 +279,10 @@ fn two_incompatible_acts_with_the_same_document_id_both_need_review() {
     assert_eq!(report["cases"][0]["mail_count"], 0);
     assert_eq!(report["cases"][1]["mail_count"], 1);
     assert_eq!(report["calls"], json!(["Почта"]));
-    assert_eq!(report["received"].as_array().unwrap().len(), 1);
+    let text = report["received"].to_string();
+    assert_eq!(text.matches("О взыскании долга").count(), 1);
+    assert!(text.contains("приостановлен"));
+    assert_eq!(report["received"].as_array().unwrap().len(), 2);
     assert!(report["review"].to_string().contains("акт"));
 }
 

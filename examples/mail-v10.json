@@ -1,0 +1,124 @@
+{
+  "archive": {
+    "directory": null,
+    "entries": [
+      {
+        "mail": {
+          "uid": 2,
+          "sender": "guard@arbitr.ru",
+          "service": "Мой арбитр",
+          "received_at": "2030-01-15T09:02:00Z",
+          "number": "Д-011/2030",
+          "court": "Учебный суд Москвы",
+          "stage": "Первая инстанция",
+          "parties": [
+            [
+              "истец",
+              "ООО «Ромашка»"
+            ],
+            [
+              "ответчик",
+              "ООО «Учебный покупатель»"
+            ]
+          ],
+          "proceeding": "romashka11.first.demo",
+          "event": "a41",
+          "date": "2030-01-14",
+          "title": "Определение об отложении",
+          "hearing": {
+            "session": "session",
+            "order": 3,
+            "change": {
+              "Scheduled": [
+                "2030-01-30T11:00:00",
+                "Europe/Moscow",
+                "зал 7"
+              ]
+            }
+          },
+          "original": {
+            "Attachment": "order.pdf"
+          }
+        },
+        "event": "a41",
+        "source": "Письмо № 2",
+        "original_name": "order.pdf",
+        "title": "2030-01-14 Определение",
+        "folder": "01 Первая инстанция",
+        "published": null,
+        "received_at": null,
+        "file": null,
+        "error": null
+      }
+    ],
+    "gaps": {},
+    "sections": [],
+    "layout": [],
+    "current": null,
+    "generation": 0
+  },
+  "confirmed": [],
+  "profile": {
+    "case_id": "romashka11",
+    "proceeding_id": "first",
+    "court_id": "demo",
+    "number": "Д-011/2030",
+    "court": "Учебный суд Москвы",
+    "stage": "Первая инстанция",
+    "title": "Долг по договору поставки № 17",
+    "parties": [
+      {
+        "id": "seller",
+        "name": "ООО «Ромашка»",
+        "role": "истец"
+      },
+      {
+        "id": "buyer",
+        "name": "ООО «Учебный покупатель»",
+        "role": "ответчик"
+      }
+    ],
+    "deadlines": [
+      {
+        "party": "seller",
+        "action": "Представить расчёт",
+        "due": "до 22.01.2030"
+      }
+    ]
+  },
+  "client": "seller",
+  "mode": "mail_only",
+  "kad": {
+    "entries": [],
+    "progress": null,
+    "first_attempt": null
+  },
+  "mail": {
+    "entries": [
+      {
+        "event": {
+          "id": "a41",
+          "date": "2030-01-14",
+          "title": "Определение об отложении",
+          "hearing": {
+            "id": "session",
+            "order": 3,
+            "decision": {
+              "kind": "scheduled",
+              "local": "2030-01-30T11:00:00",
+              "zone": "Europe/Moscow",
+              "room": "зал 7"
+            }
+          }
+        },
+        "received_at": "2030-01-15T10:00:00Z"
+      }
+    ],
+    "progress": {
+      "attempted": "2030-01-15T10:00:00Z",
+      "success": "2030-01-15T10:00:00Z",
+      "error": null
+    },
+    "first_attempt": "2030-01-15T10:00:00Z"
+  }
+}

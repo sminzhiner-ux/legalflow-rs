@@ -1,6 +1,6 @@
 //! Проверяем новые записи сразу по всему производству. Отчёт сохраняем
 //! по каждому письму после сверки с единой историей заседаний.
-use super::{Case, CaseSession, Notice, Page, Request, Result, Source};
+use super::{Case, CaseSession, Notice, Page, Request, Result, Source, resolve};
 use legalflow_hearings::{Decision, Status};
 use legalflow_kad::pdf;
 use legalflow_mail::{Hearing, Original};
@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 pub(super) struct Item {
     pub letter: usize,
     pub notice: Notice,
+    pub disputed: bool,
 }
 
 #[derive(Default)]
@@ -73,12 +74,14 @@ pub(super) fn warning(notice: &Notice, reason: &str, choices: Vec<Value>) -> Val
     row
 }
 
-fn conflicts(items: &[Item]) -> BTreeMap<String, Reason> {
+fn conflicts<'a>(
+    saved: impl Iterator<Item = &'a Notice>,
+    items: &'a [Item],
+) -> BTreeMap<String, Reason> {
     let mut acts = BTreeMap::new();
     let mut bases = BTreeMap::new();
     let mut review = BTreeMap::new();
-    for row in items {
-        let n = &row.notice;
+    for n in saved.chain(items.iter().map(|row| &row.notice)) {
         if n.proceeding.is_some() {
             continue;
         }
@@ -108,7 +111,6 @@ struct Accepted {
 #[derive(Default)]
 pub(super) struct Batch {
     accepted: Vec<Accepted>,
-    pub flagged: bool,
 }
 
 impl Batch {
@@ -139,47 +141,87 @@ impl Batch {
 }
 
 impl Case {
-    // Запрещаем выдачу только по затронутым основаниям. Номер нового
-    // определения или его связь с конкретным заседанием не придумываем.
-    fn flag(
-        &self,
-        tx: &CaseSession<'_>,
-        page: &Page,
-        n: &Notice,
-        reason: Reason,
-    ) -> Result<bool> {
+    fn linked(&self, page: &Page, n: &Notice) -> bool {
         let Ok(instance) = self.section(page, n) else {
-            return Ok(false);
+            return false;
+        };
+        self.evidence(page).any(|e| {
+            e.instance == instance
+                && e.id.rsplit(':').next() == Some(n.event.as_str())
+                && e.date == n.date
+                && e.hearing.as_ref().is_some_and(|h| {
+                    matches!(
+                        (&h.decision, n.cancellation()),
+                        (Decision::Scheduled { .. }, false) | (Decision::Cancelled {}, true)
+                    )
+                })
+        })
+    }
+
+    // Проверяем только выбранное рассмотрение. Если прежний акт уже
+    // опознан, вопрос о нём не меняет соседние заседания.
+    fn flag(&self, page: &mut Page, n: &Notice, reason: Reason) {
+        let Ok(instance) = self.section(page, n) else {
+            return;
         };
         let mut targets = BTreeMap::new();
-        if let Ok(h) = self.anchor(page, instance.as_ref(), n) {
-            targets.insert(&h.id, h.order);
+        let same_id = |id: &str| id.rsplit(':').next() == Some(n.event.as_str());
+        for e in self.evidence(page).filter(|e| e.instance == instance) {
+            if same_id(&e.id)
+                && let Some(h) = &e.hearing
+            {
+                targets.insert(h.id.clone(), h.order);
+            }
         }
+        if targets.is_empty()
+            && let Ok(h) = self.anchor(page, instance.as_ref(), n)
+        {
+            targets.insert(h.id.clone(), h.order);
+        }
+        let cancellation = n.cancellation() && targets.is_empty();
         for e in self.evidence(page).filter(|e| e.instance == instance) {
             let Some(h) = &e.hearing else {
                 continue;
             };
             if e.date <= n.date
                 && matches!(h.decision, Decision::Scheduled { .. })
-                && (n.unlinked_hearing() || targets.contains_key(&h.id))
+                && (cancellation || targets.contains_key(&h.id))
             {
-                let order = targets.entry(&h.id).or_default();
+                let order = targets.entry(h.id.clone()).or_default();
                 *order = (*order).max(h.order);
             }
         }
-        for (session, order) in &targets {
-            tx.review(
-                &self.profile.identity(session),
+        for (session, order) in targets {
+            page.reviews.push((
+                session,
                 Review {
                     source: Source::Mail,
                     reference: format!("Письмо № {}", n.uid),
                     received_at: n.received_at,
-                    through_order: *order,
+                    act_date: n.date,
+                    through_order: order,
                     reason,
                 },
-            )?;
+            ));
         }
-        Ok(!targets.is_empty())
+    }
+
+    fn competing(&self, page: &Page, n: &Notice) -> bool {
+        let Ok(instance) = self.section(page, n) else {
+            return false;
+        };
+        let Ok(anchor) = self.anchor(page, instance.as_ref(), n) else {
+            return false;
+        };
+        self.evidence(page).any(|e| {
+            e.instance == instance
+                && e.date <= n.date
+                && e.hearing.as_ref().is_some_and(|h| {
+                    h.id == anchor.id
+                        && h.order > anchor.order
+                        && matches!(h.decision, Decision::Scheduled { .. })
+                })
+        })
     }
 
     pub(super) fn prepare(
@@ -203,7 +245,7 @@ impl Case {
                 histories.push(tx.hearing(&id)?.0);
             }
         }
-        let disputed = conflicts(&items);
+        let disputed = conflicts(self.archive.notices(), &items);
         // Старые строки источника остаются на своих местах. Внутри нового
         // приёма следующий перенос опирается на более раннее определение.
         items.sort_by_key(|i| (i.notice.date, i.notice.unlinked_hearing()));
@@ -211,11 +253,13 @@ impl Case {
             let n = &item.notice;
             let outcome = &mut outcomes[item.letter];
             let mut reason = disputed.get(&n.event).copied();
-            if n.unlinked_hearing() {
+            if item.disputed {
+                reason = Some(Reason::Act);
+            } else if n.unlinked_hearing() && !self.linked(page, n) {
                 reason = Some(Reason::Unlinked);
             }
             let result = if let Some(reason) = reason {
-                batch.flagged |= self.flag(tx, page, n, reason)?;
+                self.flag(page, n, reason);
                 Err(reason.message())
             } else {
                 self.resolve(page, n, &histories).and_then(|event| {
@@ -231,6 +275,13 @@ impl Case {
                     result,
                 }),
                 Err(message) => {
+                    if reason.is_none() && n.proceeding.is_none() {
+                        if message == resolve::SESSION && self.competing(page, n) {
+                            self.flag(page, n, Reason::Transfers);
+                        } else if message == resolve::ACT && self.linked(page, n) {
+                            self.flag(page, n, Reason::Act);
+                        }
+                    }
                     let choices = vec![req.choose(&self.profile)];
                     outcome.warnings.push(warning(n, message, choices));
                 }

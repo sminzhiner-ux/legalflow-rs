@@ -35,6 +35,7 @@ pub struct Review {
     pub source: Source,
     pub reference: String,
     pub received_at: DateTime<Utc>,
+    pub act_date: NaiveDate,
     pub through_order: u32,
     pub reason: Reason,
 }
@@ -72,6 +73,7 @@ pub struct Record {
 
 pub struct History {
     hearing: Hearing,
+    review_through: Option<(NaiveDate, Reason)>,
     legacy: BTreeMap<String, u32>,
     records: Vec<(Record, Link)>,
 }
@@ -95,6 +97,7 @@ impl History {
     pub fn new(id: Identity) -> Result<Self, &'static str> {
         Ok(Self {
             hearing: Hearing::new(id)?,
+            review_through: None,
             legacy: BTreeMap::new(),
             records: Vec::new(),
         })
@@ -115,14 +118,34 @@ impl History {
         })
     }
 
+    pub fn needs_review(&self, review: &Review) -> bool {
+        let Some(current) = self.hearing.current_order() else {
+            return false;
+        };
+        current <= review.through_order
+            || self.confirmed().any(|r| {
+                r.order == Some(current)
+                    && r.act_date <= review.act_date
+                    && matches!(r.decision, Some(Decision::Scheduled { .. }))
+            })
+    }
+
     pub fn apply(&mut self, entry: Entry) -> Result<Option<Change>, &'static str> {
         let record = match entry {
             Entry::Review(review) => {
                 if !valid(&review.reference) || review.through_order > MAX_ORDER {
                     return Err("Проверьте основание сверки");
                 }
-                self.hearing
-                    .dispute_order(review.through_order, review.reason.message());
+                if self.needs_review(&review) {
+                    let order = self.hearing.current_order().unwrap_or(review.through_order);
+                    self.hearing.dispute_order(order, review.reason.message());
+                    if self
+                        .review_through
+                        .is_none_or(|(day, _)| day < review.act_date)
+                    {
+                        self.review_through = Some((review.act_date, review.reason));
+                    }
+                }
                 return Ok(None);
             }
             Entry::Edit(edit) => {
@@ -144,6 +167,18 @@ impl History {
         }
         let (change, link) = match self.identify(&record) {
             Ok(Matched { report, warning }) => {
+                // Пришедшая позднее копия более раннего назначения не
+                // объясняет противоречие или возможную последующую отмену.
+                if let Some((day, reason)) = self.review_through
+                    && self.hearing.current_order() < Some(report.order)
+                {
+                    if record.act_date <= day && !matches!(report.decision, Decision::Cancelled {})
+                    {
+                        self.hearing.dispute_order(report.order, reason.message());
+                    } else {
+                        self.review_through = None;
+                    }
+                }
                 (self.hearing.apply(report)?, Link::Confirmed { warning })
             }
             Err(why) => {

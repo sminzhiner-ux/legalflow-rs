@@ -2,6 +2,8 @@ use legalflow_storage::Store;
 use rusqlite::Connection;
 use std::path::Path;
 
+const OLD_CASE: &str = include_str!("../../../examples/mail-v10.json");
+
 fn version(path: &Path) -> i64 {
     Connection::open(path)
         .unwrap()
@@ -17,9 +19,9 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     {
         let mut db = Store::open(&path).unwrap();
         let tx = db.case_session().unwrap();
-        tx.put("first", "[1]").unwrap();
+        tx.put("first", OLD_CASE).unwrap();
         tx.put("second", "[2]").unwrap();
-        tx.record_mail(4, Some("[]")).unwrap();
+        tx.record_mail(2, Some("[]")).unwrap();
         tx.finish().unwrap();
     }
     // Те же таблицы, до появления статусов подачи в карточках.
@@ -42,9 +44,9 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     }
     let mut db = Store::open(&path).unwrap();
     let tx = db.case_session().unwrap();
-    assert_eq!(tx.load("first").unwrap().as_deref(), Some("[1]"));
+    assert_eq!(tx.load("first").unwrap().as_deref(), Some(OLD_CASE));
     assert_eq!(tx.load("second").unwrap().as_deref(), Some("[2]"));
-    assert_eq!(tx.mail_receipts().unwrap(), vec![(4, Some("[]".into()))]);
+    assert_eq!(tx.mail_receipts().unwrap(), vec![(2, Some("[]".into()))]);
     tx.record_mail(11, None).unwrap();
     tx.record_mail(12, None).unwrap();
     tx.put("first", "[1,3]").unwrap();
@@ -57,4 +59,11 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     assert_eq!(tx.load("second").unwrap().as_deref(), Some("[2,4]"));
     assert_eq!(tx.mail_receipts().unwrap().len(), 3);
     assert_eq!(version(&copy), 10);
+    let saved: String = Connection::open(&copy)
+        .unwrap()
+        .query_row("SELECT payload FROM cases WHERE key='first'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(saved, OLD_CASE);
 }

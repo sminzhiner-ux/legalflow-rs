@@ -217,6 +217,7 @@ impl Page {
             sections: Vec::new(),
             current: None,
             inbox: false,
+            reviews: Vec::new(),
             events: Vec::new(),
             error: Some(reason.into()),
         }

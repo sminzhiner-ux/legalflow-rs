@@ -59,15 +59,19 @@ impl CaseSession<'_> {
     /// записей источника и ручных правок при этом не сдвигаются.
     pub fn review(&self, id: &Identity, review: Review) -> Result<()> {
         let (mut history, total) = restore(&self.0, id, &id.key())?;
-        let Some(order) = history.hearing().current_order() else {
-            return Ok(());
-        };
-        if order > review.through_order {
+        if !history.needs_review(&review) {
             return Ok(());
         }
         let warn = history.hearing().order_warning().is_none();
         let entry = Entry::Review(review);
         let payload = serde_json::to_string(&entry)?;
+        if self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM reports WHERE hearing=?1 AND payload=?2)",
+            params![id.key(), payload],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
         let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
         super::save(&self.0, id, &mut history, next, &entry, &payload)?;
         if warn && self.pending(id)?.is_empty() {

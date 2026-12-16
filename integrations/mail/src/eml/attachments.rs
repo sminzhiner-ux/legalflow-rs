@@ -18,6 +18,7 @@ pub(super) fn associate(
 ) -> Letter {
     let mut letter = Letter {
         notices: Vec::new(),
+        disputed: Vec::new(),
         warnings: parsed.warnings,
         filing: parsed.filing,
     };
@@ -43,11 +44,7 @@ pub(super) fn associate(
     for (row, mut notice) in parsed.rows {
         let key = (notice.number.clone(), notice.event.clone());
         if conflicts.contains(&key) {
-            letter.warnings.push(Warning {
-                number: Some(notice.number.clone()),
-                row,
-                reason: "Одному номеру документа соответствуют разные акты.",
-            });
+            letter.disputed.push(notice);
             continue;
         }
         if !listed.insert(key) {

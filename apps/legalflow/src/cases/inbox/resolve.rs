@@ -9,8 +9,8 @@ use legalflow_mail::{Change, Hearing, Original};
 use legalflow_matching::History;
 
 pub(super) const REVIEW: &str = "Сверьте производство, реквизиты акта и ссылку на оригинал.";
-const SESSION: &str = "Сверьте прежнюю дату заседания и последовательность определений.";
-const ACT: &str = "Проверьте вид, дату и принадлежность акта выбранному рассмотрению.";
+pub(super) const SESSION: &str = "Сверьте прежнюю дату заседания и последовательность определений.";
+pub(super) const ACT: &str = "Проверьте вид, дату и принадлежность акта выбранному рассмотрению.";
 const LINK: &str = "Проверьте принадлежность ссылки на документ этому делу и акту.";
 type Check<T> = Result<T, &'static str>;
 

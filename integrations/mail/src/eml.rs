@@ -245,6 +245,11 @@ fn reconcile(mut a: Letter, b: Letter) -> Result<Letter> {
     if a.filing != b.filing {
         return Err(DIFFERENT);
     }
+    for item in b.disputed {
+        if !a.disputed.contains(&item) {
+            a.disputed.push(item);
+        }
+    }
     let mut disputed = BTreeSet::new();
     for notice in &b.notices {
         if !a.notices.contains(notice) {
