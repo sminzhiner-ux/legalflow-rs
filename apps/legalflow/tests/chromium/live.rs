@@ -11,9 +11,11 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/kad/tests/driver.cjs");
     let package = serde_json::to_string(&fixture).unwrap();
-    let driver = dir.join("driver.cjs");
+    let driver = dir.join(format!("driver-{mode}.cjs"));
     let script = format!("module.exports = require({package})('{mode}');");
-    fs::write(&driver, script).unwrap();
+    if !driver.exists() {
+        fs::write(&driver, script).unwrap();
+    }
     let path = dir.join("input.json");
     fs::write(&path, input.to_string()).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
@@ -56,6 +58,8 @@ fn pdf_limit_pauses_all_kad_checks_and_alerts_once() {
     open["mode"] = json!("monitor");
     let result = read(dir, &open, "pdf");
     assert_eq!(result["documents"][0]["original_name"], "order.pdf");
+    assert_eq!(result["documents"][0]["folder"], "01 Первая инстанция");
+    assert_eq!(result["document_gaps"].as_object().unwrap().len(), 1);
     assert!(file(&result).contains("DTSTART:20300128T080000Z"));
     open["action"] = json!("documents");
     let retry = read(dir, &open, "pdf");

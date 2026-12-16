@@ -9,16 +9,13 @@ const INVALID: Failure = Failure::Unavailable("нужно проверить с�
 const MISSING: Failure = Failure::Unavailable("оригинал КАД недоступен");
 const LIMIT: u64 = 32 * 1024 * 1024;
 
-pub fn act_title(kind: &str, title: &str) -> Option<String> {
+pub fn act_kind(kind: &str) -> Option<&'static str> {
     let kinds = ["Определение", "Решение", "Постановление", "Судебный приказ"];
-    let label = kinds.into_iter().find(|&label| {
-        kind.strip_prefix(label)
+    let words = kind.split_whitespace().collect::<Vec<_>>().join(" ");
+    let kind = words.to_lowercase();
+    kinds.into_iter().find(|&label| {
+        kind.strip_prefix(&label.to_lowercase())
             .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
-    })?;
-    Some(if title.starts_with(label) {
-        title.into()
-    } else {
-        format!("{label} - {title}")
     })
 }
 
@@ -111,25 +108,8 @@ pub fn fetch(link: &Link, pages: Option<&Path>) -> Result<Vec<u8>, Failure> {
         }
         None => live::download(&link.url)?,
     };
-    if !data.starts_with(b"%PDF-") {
-        let text = String::from_utf8_lossy(&data).to_lowercase();
-        if [
-            "captcha",
-            "не робот",
-            "введите текст с картинки",
-            "confirm",
-            "капча",
-            "подтвердите",
-            "проверка безопасности",
-            "доступ ограничен",
-            "проверка браузера",
-            "challenge",
-        ]
-        .iter()
-        .any(|prompt| text.contains(prompt))
-        {
-            return Err(Failure::Confirmation(None));
-        }
+    if !data.starts_with(b"%PDF-") && super::browser::challenge(&data)? {
+        return Err(Failure::Confirmation(None));
     }
     if !complete(&data) {
         return Err(Failure::Unavailable(
@@ -167,6 +147,12 @@ fn complete(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uppercase_act() {
+        assert!(act_kind("ОПРЕДЕЛЕНИЕ").is_some());
+        assert!(act_kind("Ходатайство").is_none());
+    }
 
     #[test]
     fn rejects_wrong_card_row_host_and_encoded_separators() {

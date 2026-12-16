@@ -89,7 +89,9 @@ fn stopping_control_preserves_history_and_prevents_another_lookup() {
     let input = example();
     let initial = run(dir, &input);
     let link = &initial["link"];
-    let stopped = run(dir, &action(&input, "stop", link));
+    let mut stop = action(&input, "stop", link);
+    stop["chat"]["subscribed"] = json!(false);
+    let stopped = run(dir, &stop);
     assert_eq!(stopped["mode"], "mail_only");
     assert_eq!(stopped["calls"], json!([]));
     assert_eq!(stopped["received"], json!([]));

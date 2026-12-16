@@ -177,3 +177,43 @@ fn renamed_pdf_keeps_both_sources_and_ignores_filings() {
     let file = dir.join("Дело").join(records[1]["path"].as_str().unwrap());
     assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn visible_challenge_instead_of_pdf_stops_the_batch_and_another_case() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let acts = SOURCE.replace(">Документ<", ">Решение<");
+    let html = linked(&linked(&acts, "a40", "one.pdf"), "a3", "two.pdf");
+    fs::write(dir.join(SNAPSHOT), html).unwrap();
+    fs::create_dir(dir.join("Дело")).unwrap();
+    fs::write(source(dir, "a40", "one.pdf"), pdf("one")).unwrap();
+    let reply = source(dir, "a3", "two.pdf");
+    let prompt = "Введите <b>текст</b>\nс картинки";
+    fs::write(&reply, format!("<p hidden>{prompt}</p>")).unwrap();
+    let case = control(dir, PUBLIC);
+    let link = &case["link"];
+    let docs = task(link, "documents");
+    let started = std::time::Instant::now();
+    while !dir.join("db.pdf-lock").exists() {
+        assert!(started.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let first = run(dir, &docs);
+    assert!(first["paused_since"].is_null());
+    assert_eq!(saved(dir, &first["documents"][0]), pdf("one"));
+    let relative = first["documents"][0]["path"].as_str().unwrap();
+    let missing = dir.join("Дело").join(relative);
+    fs::remove_file(&missing).unwrap();
+    fs::write(&reply, format!("<p>{prompt}</p>")).unwrap();
+    let paused = run(dir, &docs);
+    assert!(paused["paused_since"].is_string());
+    assert_eq!(paused["calls"], json!(["PDF"]));
+    assert_eq!(paused["received"].as_array().unwrap().len(), 1);
+    assert!(!missing.exists());
+    let mut preview = request();
+    preview["query"] = json!(super::super::OTHER);
+    let other = run(dir, &preview);
+    assert_eq!(other["calls"], json!([]));
+    assert_eq!(other["received"], json!([]));
+}

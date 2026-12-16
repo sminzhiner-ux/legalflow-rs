@@ -944,4 +944,9 @@ fn version_eight_keeps_pauses_and_defers_only_new_background_alerts() {
     let tx = db.case_session().unwrap();
     assert!(tx.take_alerts().unwrap().is_empty());
     assert_eq!(tx.pauses().unwrap().len(), 2);
+    tx.resume("3", "4").unwrap();
+    tx.pause("5", "Новый перерыв").unwrap();
+    tx.defer_alert().unwrap();
+    tx.resume("5", "6").unwrap();
+    assert!(tx.take_alerts().unwrap().is_empty());
 }

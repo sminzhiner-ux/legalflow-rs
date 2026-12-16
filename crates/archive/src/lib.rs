@@ -81,6 +81,7 @@ fn search(root: &Path, file: &Original, bytes: Option<&[u8]>) -> io::Result<Opti
     directory(root)?;
     let mut pending = vec![root.to_owned()];
     let mut found = None;
+    let mut multiple = false;
     while let Some(folder) = pending.pop() {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -100,12 +101,12 @@ fn search(root: &Path, file: &Original, bytes: Option<&[u8]>) -> io::Result<Opti
                     return Ok(Some(relative));
                 }
                 if found.replace(relative).is_some() {
-                    return Err(invalid());
+                    multiple = true;
                 }
             }
         }
     }
-    Ok(found)
+    if multiple { Err(invalid()) } else { Ok(found) }
 }
 
 /// После прерывания или ручного переименования сверяем локальный экземпляр.

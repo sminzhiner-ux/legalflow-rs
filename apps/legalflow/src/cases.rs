@@ -104,6 +104,12 @@ struct Case {
 }
 
 impl Case {
+    fn superseded(&self, at: DateTime<Utc>) -> Value {
+        let mut view = self.view(at, false);
+        view["superseded"] = json!(true);
+        view
+    }
+
     fn initial(profile: &Profile, client: String, mode: Option<Mode>) -> Self {
         Self {
             archive: documents::Archive::default(),
@@ -250,7 +256,7 @@ impl Request {
                     self.pause(&tx, received)?;
                 }
                 tx.finish()?;
-                return Ok(case.view(self.as_of, false));
+                return Ok(case.superseded(self.as_of));
             }
             // Подтверждение относится ко всему источнику. Параллельное
             // успешное включение контроля не отменяет уже полученную форму.
@@ -267,11 +273,9 @@ impl Request {
                     let controlled = case.mode == Some(Mode::Monitor);
                     if action == Action::Stop {
                         let mut case = case;
-                        if case.mode.is_some() {
-                            case.mode = Some(Mode::MailOnly);
-                            case.archive.stop();
-                            case.save(tx, self, &[])?;
-                        }
+                        case.mode = Some(Mode::MailOnly);
+                        case.archive.stop();
+                        case.save(tx, self, &[])?;
                         return Ok(case.view(self.as_of, false));
                     }
                     if (action == Action::Poll && !controlled)
@@ -371,6 +375,11 @@ impl Request {
             received.clear();
             let tx = store.case_session()?;
             let saved = Case::read(&tx, &key)?;
+            if let Some(current) = &saved
+                && case.archive.generation != current.archive.generation
+            {
+                return Ok(current.superseded(self.as_of));
+            }
             let reason = "карточка не принята, требуется сверка";
             if first_open && saved.is_none() {
                 let clean = Case::initial(profile, case.client, self.mode);
@@ -496,7 +505,7 @@ pub fn run(
     req.pages = pages;
     let allowed = match req.action {
         Action::Documents if worker => req.chat.owner_channel(),
-        Action::Schedule | Action::Mail => req.chat.owner_channel(),
+        Action::Schedule | Action::Mail | Action::Stop => req.chat.owner_channel(),
         _ => req.chat.permitted(),
     };
     let mut calls = Vec::new();
@@ -543,7 +552,9 @@ pub fn run(
             view
         };
         if !worker {
-            alerts = req.alerts(&mut store).map_err(|_| "Проверьте журнал КАД.")?;
+            alerts = req
+                .alerts(&mut store)
+                .map_err(|_| "Проверьте журнал КАД.")?;
         }
         view
     };

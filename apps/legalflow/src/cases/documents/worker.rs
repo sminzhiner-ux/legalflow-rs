@@ -93,7 +93,9 @@ impl Request {
                         self.update(store, &batch, index, |d| d.error = Some(DISK.into()))?;
                         continue;
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        self.update(store, &batch, index, |d| d.error = Some(DISK.into()))?;
+                    }
                 }
             }
             if self.stale(store)? {
@@ -274,6 +276,13 @@ mod tests {
         let file = dir.join(view["documents"][0]["path"].as_str().unwrap());
         assert_eq!(std::fs::read(&file)?, data);
         assert_eq!(std::fs::read_dir(file.parent().unwrap())?.count(), 1);
+        std::fs::write(file, b"manual")?;
+        let changed = req.download(&db, &mut store, &mut calls, &mut messages)?;
+        let missing = &changed["documents"][0];
+        assert!(missing["error"].is_string());
+        assert!(missing["path"].is_null());
+        assert_eq!(missing["last_path"], view["documents"][0]["path"]);
+        assert!(calls.is_empty());
         Ok(())
     }
 }

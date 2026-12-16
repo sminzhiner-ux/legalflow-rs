@@ -97,14 +97,25 @@ impl Archive {
     }
 
     pub(super) fn record(&mut self, profile: &Profile, page: &Page, live: bool) {
-        let order: Vec<_> = page.sections.iter().map(|s| s.id.clone()).collect();
+        let mut order = Vec::new();
+        self.gaps.clear();
+        for section in &page.sections {
+            let selected = profile.proceeding_id.strip_prefix("kad-");
+            if live && selected != Some(section.id.as_str()) {
+                self.gaps.insert(
+                    section.id.clone(),
+                    format!("{} - для загрузки выберите это рассмотрение.", section.stage),
+                );
+            } else {
+                order.push(section.id.clone());
+            }
+        }
         let stable = order.starts_with(&self.sections);
         if stable {
             self.sections = order;
         }
-        self.gaps.clear();
         for row in &page.events {
-            let Some(title) = pdf::act_title(&row.document_kind, &row.title) else {
+            let Some(title) = pdf::act_kind(&row.document_kind) else {
                 continue;
             };
             if live && !row.belongs_to(&profile.proceeding_id) {
@@ -149,7 +160,7 @@ impl Archive {
 }
 
 impl Request {
-    fn bind(&self, db: &mut Store, link: &str) -> Result<bool> {
+    fn bind(&self, db: &mut Store, link: &str, generation: &Value) -> Result<bool> {
         let Some(path) = &self.folder else {
             return Ok(false);
         };
@@ -161,7 +172,7 @@ impl Request {
         let Some(mut case) = Case::read(&tx, link)? else {
             return Ok(false);
         };
-        if case.mode != Some(Mode::Monitor) {
+        if case.mode != Some(Mode::Monitor) || generation.as_u64() != Some(case.archive.generation) {
             return Ok(false);
         }
         if let Some(bound) = &case.archive.directory {
@@ -190,6 +201,7 @@ impl Request {
             return;
         }
         if view["preview"] == true
+            || view["superseded"] == true
             || view["mode"] != "monitor"
             || (self.action == Action::Open
                 && (self.mode != Some(Mode::Monitor)
@@ -199,7 +211,8 @@ impl Request {
         }
         if self.folder.is_some() && matches!(self.action, Action::Monitor | Action::Open) {
             let link = view["link"].as_str().unwrap_or_default();
-            if !matches!(self.bind(store, link), Ok(true)) {
+            let bound = self.bind(store, link, &view["generation"]);
+            if !matches!(bound, Ok(true)) {
                 view["archive_error"] = json!("Не удалось связать папку с делом.");
                 return;
             }

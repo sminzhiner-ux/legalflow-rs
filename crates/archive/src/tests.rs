@@ -27,6 +27,21 @@ fn repeats_renames_and_different_bytes_under_the_same_name() -> io::Result<()> {
 }
 
 #[test]
+fn known_path_precedes_multiple_identical_copies() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = &tmp.path().canonicalize()?;
+    let plan = prepare(root, "01 Первая инстанция", "2030-01-10 Акт", b"same")?;
+    let saved = plan.file.clone();
+    plan.publish()?;
+    fs::write(root.join("one.pdf"), b"same")?;
+    fs::write(root.join("two.pdf"), b"same")?;
+    assert_eq!(recover(root, &saved)?, Some(saved.path.clone()));
+    fs::remove_file(root.join(&saved.path))?;
+    assert!(recover(root, &saved).is_err());
+    Ok(())
+}
+
+#[test]
 fn publication_never_replaces_a_concurrent_file_or_follows_a_link() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = &tmp.path().canonicalize()?;

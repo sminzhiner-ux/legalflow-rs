@@ -1,5 +1,6 @@
 // Отдельный процесс с временным профилем. В stdout только результат протокола.
 const { chromium } = require(process.env.LEGALFLOW_PLAYWRIGHT);
+if (typeof chromium?.launch !== "function") throw Error("driver");
 const { readFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");

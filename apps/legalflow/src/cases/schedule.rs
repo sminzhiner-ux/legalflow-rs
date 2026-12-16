@@ -49,6 +49,7 @@ impl Request {
             view["mode"] = json!(case.mode);
             view["link"] = json!(case.profile.link());
             view["client"] = json!(case.client);
+            view["generation"] = json!(case.archive.generation);
         } else {
             tx.finish()?;
         }

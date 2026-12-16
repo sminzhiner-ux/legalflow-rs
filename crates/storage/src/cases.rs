@@ -167,7 +167,7 @@ impl CaseSession<'_> {
 
     pub fn resume(&self, started: &str, resumed: &str) -> Result<()> {
         self.0.execute(
-            "UPDATE kad_pauses SET resumed=?2 WHERE started=?1 AND resumed IS NULL",
+            "UPDATE kad_pauses SET resumed=?2, pending=0 WHERE started=?1 AND resumed IS NULL",
             params![started, resumed],
         )?;
         Ok(())

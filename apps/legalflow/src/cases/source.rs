@@ -266,13 +266,18 @@ mod control_tests {
 
     #[test]
     fn stop_during_first_read_wins_over_the_old_monitor_request() -> Result<()> {
+        stopped(None)?;
+        stopped(Some(Mode::MailOnly))
+    }
+
+    fn stopped(mode: Option<Mode>) -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("cases.db");
         let mut db = Store::open(&path)?;
         let mut other = Store::open(&path)?;
         let raw = include_str!("../../../../examples/case.json");
         let mut input: Request = serde_json::from_str(raw)?;
-        input.mode = Some(Mode::MailOnly);
+        input.mode = mode;
         let view = input.process(&mut db, &mut vec![], &mut vec![], |_| unreachable!())?;
         input.action = Action::Monitor;
         input.query = view["link"].as_str().unwrap().into();
