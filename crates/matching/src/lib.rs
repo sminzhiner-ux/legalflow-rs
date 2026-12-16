@@ -112,7 +112,14 @@ impl History {
                     && record.act_id.as_deref().is_some_and(valid)
                     && record.decision.is_some()
                 {
-                    self.hearing.dispute_order(order, why);
+                    // Спор затрагивает обе позиции одного акта, в том числе
+                    // когда первым поступил вариант с большим номером.
+                    let limit = self
+                        .confirmed()
+                        .filter(|old| old.act_id == record.act_id)
+                        .filter_map(|old| old.order)
+                        .fold(order, u32::max);
+                    self.hearing.dispute_order(limit, why);
                 }
                 (None, Link::Unconfirmed(why))
             }

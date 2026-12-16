@@ -10,7 +10,7 @@ pub(super) fn id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-pub(super) fn hearing(line: &str) -> Option<Hearing> {
+pub(super) fn hearing(line: &str, title: &str) -> Option<Hearing> {
     let fields: Vec<_> = line.strip_prefix("Заседание: ")?.split(" | ").collect();
     let [session, order, rest @ ..] = fields.as_slice() else {
         return None;
@@ -31,6 +31,18 @@ pub(super) fn hearing(line: &str) -> Option<Hearing> {
         }
         _ => return None,
     };
+    // В обоих шаблонах время допустимо только в строке о назначении
+    // или переносе. Отказ и отмена с новой датой требуют сверки.
+    let title = title.to_lowercase();
+    let action = title.strip_prefix("определение ")?;
+    let action = action.strip_suffix(" судебного заседания").unwrap_or(action);
+    let consistent = match change {
+        Change::Cancelled => action == "об отмене",
+        _ => matches!(action, "о назначении" | "об отложении" | "о переносе"),
+    };
+    if !consistent {
+        return None;
+    }
     let order = order.parse().ok()?;
     (id(session) && order > 0 && order <= i32::MAX as u32).then(|| Hearing {
         session: session.to_string(),
@@ -78,7 +90,7 @@ pub(super) fn notice(
     let date = NaiveDate::parse_from_str(date, "%d.%m.%Y").ok()?;
     let mut tail = lines.next()?;
     let session = if tail.starts_with("Заседание: ") {
-        let parsed = hearing(tail)?;
+        let parsed = hearing(tail, title)?;
         tail = lines.next()?;
         Some(parsed)
     } else {

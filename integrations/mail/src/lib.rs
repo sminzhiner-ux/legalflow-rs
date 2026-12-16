@@ -13,7 +13,7 @@ const GUARD: &str = "guard@arbitr.ru";
 const DIGEST: &str = "Обновления в картотеке арбитражных дел";
 pub const UNAVAILABLE: &str = "Не удалось прочитать учебную почту.";
 const AUTH: &str = "Проверьте отправителя, подпись и заголовки судебного письма.";
-const FORMAT: &str = "Проверьте формат уведомления и адрес документа.";
+const FORMAT: &str = "Проверьте вид акта, сведения о заседании и адрес документа.";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Deserialize)]

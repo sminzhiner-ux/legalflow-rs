@@ -51,7 +51,8 @@ impl Event {
     pub(super) fn compatible(&self, other: &Self) -> bool {
         self.date == other.date
             && match (&self.hearing, &other.hearing) {
-                (Some(a), Some(b)) => a.id == b.id && a.order == b.order,
+                // Порядок внутри одного заседания сверяет History.
+                (Some(a), Some(b)) => a.id == b.id,
                 _ => true,
             }
     }
@@ -270,14 +271,6 @@ impl Case {
             for old in other.entries.iter().filter(|s| s.event.id == event.id) {
                 same = true;
                 if !old.event.compatible(event) {
-                    // Противоречие в порядке внутри того же заседания
-                    // обрабатывает общая сверка актов в History.
-                    if let (Some(a), Some(b)) = (&old.event.hearing, &event.hearing)
-                        && a.id == b.id
-                        && a.order != b.order
-                    {
-                        continue;
-                    }
                     // Не переносим чужую привязку на другое заседание и не
                     // останавливаем всю страницу из-за одной спорной строки.
                     let mut warning = event.clone();
@@ -322,6 +315,15 @@ impl Case {
             let history = tx.check(&id, &check)?;
             let hearing = history.hearing();
             let mut pending = !tx.pending(&id)?.is_empty();
+            // Новый спор о порядке может закрыть прежнее приглашение
+            // без изменения самой даты. Предупреждаем один раз.
+            if !pending
+                && before.hearing().order_warning().is_none()
+                && hearing.order_warning().is_some()
+            {
+                tx.enqueue_latest(&id)?;
+                pending = true;
+            }
             // Назначение могло прийти раньше отмены. Для той же даты изменение
             // видно только при сравнении всей страницы с прежним приглашением.
             if !pending
