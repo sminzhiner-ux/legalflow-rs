@@ -20,8 +20,7 @@ struct Batch {
 impl Batch {
     fn current(&self, tx: &CaseSession<'_>, key: &str) -> Result<Option<Case>> {
         Ok(Case::read(tx, key)?.filter(|case| {
-            case.mode == Some(Mode::Monitor)
-                && case.archive.directory.as_ref() == Some(&self.root)
+            case.archive.directory.as_ref() == Some(&self.root)
                 && case.archive.generation == self.generation
         }))
     }
@@ -55,13 +54,16 @@ impl Request {
         let Some(root) = case.archive.directory.clone() else {
             return Ok(case.view(self.as_of, false));
         };
-        if case.mode != Some(Mode::Monitor) || self.pages.is_none() {
+        let generation = case.archive.generation;
+        let count = case.archive.entries.len();
+        let (expected, limit) = self.batch.unwrap_or((generation, count));
+        if generation != expected || limit > count || self.pages.is_none() {
             return Ok(case.view(self.as_of, false));
         }
         let batch = Batch {
             root,
-            generation: case.archive.generation,
-            count: case.archive.entries.len(),
+            generation,
+            count: limit,
         };
         tx.finish()?;
         for index in (0..batch.count).rev() {
@@ -98,8 +100,12 @@ impl Request {
                 break;
             }
             let tx = store.case_session()?;
-            if tx.paused_since()?.is_some() || batch.current(&tx, &self.query)?.is_none() {
-                break;
+            if tx.paused_since()?.is_some()
+                || batch
+                    .current(&tx, &self.query)?
+                    .is_none_or(|case| case.mode != Some(Mode::Monitor))
+            {
+                continue;
             }
             tx.finish()?;
             calls.push("PDF");
@@ -112,11 +118,12 @@ impl Request {
                     let tx = store.case_session()?;
                     if tx.paused_since()?.is_none() && self.pause(&tx, received)? {
                         let mut case = Case::read(&tx, &self.query)?.ok_or(DISK)?;
-                        case.archive.alert = self.background;
+                        if self.background {
+                            tx.defer_alert()?;
+                        }
                         case.archive.entries[index].error = Some(PAUSED.into());
                         case.save(tx, self, &[])?;
                     }
-                    break;
                 }
             }
         }
@@ -139,6 +146,13 @@ impl Request {
         let link = pdf::link(&self.query, &doc.event, &doc.source, dir.is_none())?;
         let data = pdf::fetch(&link, dir)?;
         let folder = doc.folder.as_deref().ok_or(Failure::Unavailable(DISK))?;
+        if let Some(file) = &doc.file
+            && !file.matches(&data)
+        {
+            return Err(Failure::Unavailable(
+                "КАД вернул другой файл. Сверьте его с прежним оригиналом.",
+            ));
+        }
         prepare(root, folder, &doc.title, &data).map_err(|_| Failure::Unavailable(DISK))
     }
 
@@ -161,37 +175,105 @@ impl Request {
     fn publish(&self, store: &mut Store, batch: &Batch, index: usize, plan: Plan) -> Result<()> {
         // До публикации запоминаем путь и отпечаток. После аварии можно
         // подтвердить уже целый файл даже без доступа к КАД.
-        if !self.update(store, batch, index, |doc| {
-            doc.file = Some(plan.file.clone());
-            doc.received_at = Some(self.as_of);
-            doc.error = Some(PUBLISHING.into());
-        })? {
+        if !self.begin_publication(store, batch, index, &plan)? {
             return Ok(());
         }
-        let tx = store.case_session()?;
-        let Some(mut current) = batch.current(&tx, &self.query)? else {
-            return Ok(());
-        };
-        current.archive.entries[index].error = plan.publish().err().map(|_| DISK.into());
-        current.save(tx, self, &[])
+        let error = plan.publish().err().map(|_| DISK.into());
+        self.update(store, batch, index, |doc| doc.error = error)?;
+        Ok(())
+    }
+
+    fn begin_publication(
+        &self,
+        store: &mut Store,
+        batch: &Batch,
+        index: usize,
+        plan: &Plan,
+    ) -> Result<bool> {
+        self.update(store, batch, index, |doc| {
+            doc.file = Some(plan.file.clone());
+            doc.received_at.get_or_insert(self.as_of);
+            doc.error = Some(PUBLISHING.into());
+        })
     }
 
     // Фоновый процесс не пишет в поток уже отправленного ответа. Один раз
     // отдаём предупреждение через следующий разрешённый запрос владельца.
-    pub(in crate::cases) fn alert(&self, store: &mut Store) -> Result<Option<Receipt>> {
-        if self.background {
-            return Ok(None);
-        }
+    pub(in crate::cases) fn alerts(&self, store: &mut Store) -> Result<Vec<Receipt>> {
         let tx = store.case_session()?;
-        for key in tx.keys()? {
-            if let Some(mut case) = Case::read(&tx, &key)?
-                && case.archive.alert
-            {
-                case.archive.alert = false;
-                case.save(tx, self, &[])?;
-                return Ok(Some(self.receipt(PAUSED.into(), Vec::new())));
-            }
+        let pending = tx.take_alerts()?;
+        tx.finish()?;
+        Ok(pending
+            .into_iter()
+            .map(|text| self.receipt(text, Vec::new()))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cases::Action;
+
+    #[test]
+    fn interrupted_publication_recovers_offline_even_after_stop() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let db = root.join("demo.db");
+        let mut store = Store::open(&db)?;
+        let mut req: Request =
+            serde_json::from_str(include_str!("../../../../../examples/case.json"))?;
+        let mut messages = Vec::new();
+        let opened = req.process(&mut store, &mut vec![], &mut messages, |_| unreachable!())?;
+        req.query = opened["link"].as_str().unwrap().into();
+        let tx = store.case_session()?;
+        let mut case = Case::read(&tx, &req.query)?.unwrap();
+        let dir = root.join("Дело");
+        std::fs::create_dir(&dir)?;
+        case.archive.directory = Some(dir.clone());
+        let title = "2030-01-10 Определение";
+        let folder = "01 Первая инстанция";
+        for id in ["a40", "a41"] {
+            case.archive.entries.push(Document {
+                title: title.into(),
+                event: id.into(),
+                folder: Some(folder.into()),
+                source: format!("https://kad.arbitr.ru/PdfDocument/romashka11/{id}/a.pdf"),
+                original_name: "a.pdf".into(),
+                file: None,
+                error: None,
+                published: None,
+                received_at: None,
+            });
         }
-        Ok(None)
+        case.save(tx, &req, &[])?;
+        let batch = Batch {
+            root: dir.clone(),
+            count: 2,
+            generation: 0,
+        };
+        let data = b"original";
+        let plan = prepare(&dir, folder, title, data)?;
+        assert!(req.begin_publication(&mut store, &batch, 0, &plan)?);
+        plan.publish()?;
+        drop(store);
+
+        let mut store = Store::open(&db)?;
+        let tx = store.case_session()?;
+        tx.pause("2030-01-15T06:00:00Z", PAUSED)?;
+        tx.finish()?;
+        req.action = Action::Stop;
+        req.process(&mut store, &mut vec![], &mut vec![], |_| unreachable!())?;
+        req.action = Action::Documents;
+        req.pages = Some(Pages::Local(root));
+        let mut calls = Vec::new();
+        let view = req.download(&db, &mut store, &mut calls, &mut messages)?;
+        assert!(calls.is_empty());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(view["confirmed"], opened["confirmed"]);
+        let file = dir.join(view["documents"][0]["path"].as_str().unwrap());
+        assert_eq!(std::fs::read(&file)?, data);
+        assert_eq!(std::fs::read_dir(file.parent().unwrap())?.count(), 1);
+        Ok(())
     }
 }

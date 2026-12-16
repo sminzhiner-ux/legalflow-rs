@@ -71,6 +71,10 @@ fn background_archive_recovers_only_gaps_and_never_repeats_the_move() {
     let docs = task(&initial["link"], "documents");
     let missing = run(dir, &docs);
     assert!(missing["documents"][0]["error"].is_string());
+    // Занята только очередь PDF. До её освобождения должны вернуться
+    // и сам перенос, и повторный обход с добавленной ссылкой.
+    let busy = fs::File::open(dir.join("db.pdf-lock")).unwrap();
+    busy.lock().unwrap();
     let html = linked(&changed(), "a40", "initial.pdf");
     fs::write(&path, &html).unwrap();
     let noon = run(dir, &schedule("2030-01-15T09:00:00Z"));
@@ -81,6 +85,13 @@ fn background_archive_recovers_only_gaps_and_never_repeats_the_move() {
     fs::write(&path, linked(&html, "a41", "move.pdf")).unwrap();
     let late = run(dir, &schedule("2030-01-15T15:00:00Z"));
     assert_eq!(late["received"], json!([]));
+    assert_eq!(fs::read_dir(&acts).unwrap().count(), 0);
+    drop(busy);
+    let started = std::time::Instant::now();
+    while fs::read_dir(&acts).unwrap().count() == 0 {
+        assert!(started.elapsed().as_secs() < 10, "Загрузка не началась");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     let result = run(dir, &docs);
     let doc = &result["documents"][1];
     assert_eq!(doc["event"], "again:a41");
@@ -113,7 +124,8 @@ fn stop_drops_pending_requests_without_erasing_saved_originals() {
     let tmp = pages();
     let dir = tmp.path();
     fs::create_dir(dir.join("Дело")).unwrap();
-    let html = linked(&linked(SOURCE, "a1", "one.pdf"), "a3", "one.pdf");
+    let acts = SOURCE.replace(">Документ<", ">Решение<");
+    let html = linked(&linked(&acts, "a1", "one.pdf"), "a3", "one.pdf");
     fs::write(dir.join(SNAPSHOT), html).unwrap();
     fs::write(source(dir, "a1", "one.pdf"), pdf("one")).unwrap();
     let link = &control(dir, PUBLIC)["link"];
@@ -135,4 +147,33 @@ fn stop_drops_pending_requests_without_erasing_saved_originals() {
     assert_eq!(stopped["calls"], json!([]));
     assert_eq!(saved(dir, done), pdf("one"));
     assert!(!dir.join("Дело/03 Суд/02 Апелляция").exists());
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn renamed_pdf_keeps_both_sources_and_ignores_filings() {
+    let tmp = pages();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("Дело")).unwrap();
+    let name = "first.pdf";
+    let html = linked(&linked(SOURCE, "a40", name), "a1", "pleading.pdf");
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, &html).unwrap();
+    fs::write(source(dir, "a40", name), pdf("one")).unwrap();
+    let initial = control(dir, PUBLIC);
+    let docs = task(&initial["link"], "documents");
+    let first = run(dir, &docs);
+    assert_eq!(first["documents"].as_array().unwrap().len(), 1);
+    fs::write(source(dir, "a40", "renamed.pdf"), pdf("one")).unwrap();
+    fs::write(&path, html.replace(name, "renamed.pdf")).unwrap();
+    let noon = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert_eq!(noon["received"], json!([]));
+    let after = run(dir, &docs);
+    let records = after["documents"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0]["source"], records[1]["source"]);
+    assert_eq!(records[0]["path"], records[1]["path"]);
+    assert_eq!(saved(dir, &records[1]), pdf("one"));
+    let file = dir.join("Дело").join(records[1]["path"].as_str().unwrap());
+    assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
 }

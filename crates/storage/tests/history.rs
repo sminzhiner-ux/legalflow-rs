@@ -299,13 +299,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 9] {
+    for version in [0, 10] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=9"
+            "PRAGMA user_version=10"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -530,7 +530,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 8)] {
+    for (file, expected) in [(&copy, 2), (&path, 9)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -909,4 +909,39 @@ fn version_seven_case_and_pause_receipt_survive_reopen_and_rollback() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, 7);
+}
+
+#[test]
+fn version_eight_keeps_pauses_and_defers_only_new_background_alerts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("demo.db");
+    let mut db = Store::open(&path).unwrap();
+    db.case_session().unwrap().save("demo", "[1]").unwrap();
+    drop(db);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE kad_pauses DROP COLUMN pending;
+             INSERT INTO kad_pauses(started, text, resumed) VALUES ('1','Прежняя пауза','2');
+             PRAGMA user_version=8",
+        )
+        .unwrap();
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
+    assert!(tx.take_alerts().unwrap().is_empty());
+    tx.pause("3", "Фоновая загрузка").unwrap();
+    tx.defer_alert().unwrap();
+    tx.finish().unwrap();
+    let aborted = db.case_session().unwrap();
+    assert_eq!(aborted.take_alerts().unwrap(), ["Фоновая загрузка"]);
+    drop(aborted);
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.take_alerts().unwrap(), ["Фоновая загрузка"]);
+    tx.finish().unwrap();
+    let tx = db.case_session().unwrap();
+    assert!(tx.take_alerts().unwrap().is_empty());
+    assert_eq!(tx.pauses().unwrap().len(), 2);
 }

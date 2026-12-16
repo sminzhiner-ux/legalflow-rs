@@ -21,7 +21,11 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
     if mode == "configured" {
         command.env("LEGALFLOW_KAD_ZONES", r#"{"demo":"Europe/Moscow"}"#);
     }
-    command.arg("case").arg(path).arg("--db").arg(dir.join("db"));
+    command
+        .arg("case")
+        .arg(path)
+        .arg("--db")
+        .arg(dir.join("db"));
     command.arg("--kad-live");
     if mode == "pdf" && input["action"] == "open" {
         fs::create_dir_all(dir.join("Дело")).unwrap();

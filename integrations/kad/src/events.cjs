@@ -59,7 +59,7 @@ function events(rows, group, selected, zone, hash) {
         if (!/^[a-z0-9_-]+$/i.test(source)) throw Error();
         const title = [row.kind, row.title, ...row.details].join(" · ");
         const event = {id: group.id + ":" + source, date, title, instance, pdfs: row.pdfs};
-        event.expects_pdf = /^(Определение|Решение|Постановление|Судебный приказ)$/i.test(row.kind);
+        event.document_kind = row.kind;
         if (row.publication.length) {
             const dates = row.publication.map(line => iso(line.match(/\d\d\.\d\d\.\d{4}/)?.[0]));
             if (new Set(dates).size !== 1) throw Error();

@@ -172,4 +172,18 @@ impl CaseSession<'_> {
         )?;
         Ok(())
     }
+
+    pub fn defer_alert(&self) -> Result<()> {
+        self.0
+            .execute("UPDATE kad_pauses SET pending=1 WHERE resumed IS NULL", [])?;
+        Ok(())
+    }
+
+    pub fn take_alerts(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .0
+            .prepare("UPDATE kad_pauses SET pending=0 WHERE pending=1 RETURNING text")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }

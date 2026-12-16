@@ -103,20 +103,15 @@ function history(mode, key, n) {
     return (mode === "moved" ? move : "") + initial + pager;
 }
 
+// Запросы PDF из Node.js тоже никогда не выходят в сеть.
+globalThis.fetch = async (url, options) => {
+    const target = "https://kad.arbitr.ru/PdfDocument/" + id +
+        "/00000000-0000-4000-8000-000000000040/order.pdf";
+    if (url !== target || options.redirect !== "manual" || options.method !== "GET") throw Error();
+    return new Response("Доступ ограничен", {status: 429});
+};
+
 module.exports = mode => ({
-    request: {
-        async newContext() {
-            return {
-                dispose: async () => {},
-                async get(url, options) {
-                    const target = "https://kad.arbitr.ru/PdfDocument/" + id +
-                        "/00000000-0000-4000-8000-000000000040/order.pdf";
-                    if (url !== target || options.maxRedirects !== 0) throw Error();
-                    return {status: () => 429};
-                }
-            };
-        }
-    },
     chromium: {
         async launch(options) {
             const browser = await chromium.launch({...options, args: ["--host-resolver-rules=MAP * ~NOTFOUND"]});

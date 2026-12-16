@@ -9,9 +9,24 @@ const INVALID: Failure = Failure::Unavailable("нужно проверить с�
 const MISSING: Failure = Failure::Unavailable("оригинал КАД недоступен");
 const LIMIT: u64 = 32 * 1024 * 1024;
 
+pub fn act_title(kind: &str, title: &str) -> Option<String> {
+    let kinds = ["Определение", "Решение", "Постановление", "Судебный приказ"];
+    let label = kinds.into_iter().find(|&label| {
+        kind.strip_prefix(label)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
+    })?;
+    Some(if title.starts_with(label) {
+        title.into()
+    } else {
+        format!("{label} - {title}")
+    })
+}
+
 pub struct Link {
     pub url: String,
     pub name: String,
+    card: String,
+    document: String,
 }
 
 fn decode(encoded: &str) -> Option<String> {
@@ -38,7 +53,8 @@ pub fn link(case: &str, event: &str, href: &str, online: bool) -> Result<Link, F
     let name = decode(encoded).ok_or(INVALID)?;
     if card != id
         || (online && (!uuid(id) || !uuid(document)))
-        || (!source.starts_with("text-") && !document.eq_ignore_ascii_case(source))
+        || source.starts_with("text-")
+        || !document.eq_ignore_ascii_case(source)
         || document.is_empty()
         || !document
             .bytes()
@@ -60,6 +76,8 @@ pub fn link(case: &str, event: &str, href: &str, online: bool) -> Result<Link, F
     Ok(Link {
         url: format!("{ORIGIN}{path}"),
         name,
+        card: card.to_owned(),
+        document: document.to_owned(),
     })
 }
 
@@ -79,7 +97,18 @@ pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, Failure> {
 
 pub fn fetch(link: &Link, pages: Option<&Path>) -> Result<Vec<u8>, Failure> {
     let data = match pages {
-        Some(dir) => read_file(&dir.join(&link.name))?,
+        Some(dir) => {
+            let mut path = dir.canonicalize().map_err(|_| MISSING)?;
+            for part in [&link.card, &link.document] {
+                path.push(part);
+                if !path.symlink_metadata().is_ok_and(|m| m.is_dir())
+                    || path.canonicalize().map_err(|_| MISSING)? != path
+                {
+                    return Err(MISSING);
+                }
+            }
+            read_file(&path.join(&link.name))?
+        }
         None => live::download(&link.url)?,
     };
     if !data.starts_with(b"%PDF-") {
@@ -88,7 +117,13 @@ pub fn fetch(link: &Link, pages: Option<&Path>) -> Result<Vec<u8>, Failure> {
             "captcha",
             "не робот",
             "введите текст с картинки",
-            "id=\"confirm\"",
+            "confirm",
+            "капча",
+            "подтвердите",
+            "проверка безопасности",
+            "доступ ограничен",
+            "проверка браузера",
+            "challenge",
         ]
         .iter()
         .any(|prompt| text.contains(prompt))
@@ -118,9 +153,13 @@ fn complete(bytes: &[u8]) -> bool {
     let Some(index) = offset.and_then(|n| body.get(n..)) else {
         return false;
     };
+    let contains = |token: &[u8]| bytes.windows(token.len()).any(|part| part == token);
     bytes.starts_with(b"%PDF-")
+        && contains(b" obj")
+        && contains(b"endobj")
+        && contains(b"/Root")
         && end.next() == Some(b"startxref")
-        && (index.starts_with(b"xref")
+        && ((index.starts_with(b"xref") && contains(b"trailer") && contains(b"/Page"))
             || (index.first().is_some_and(u8::is_ascii_digit)
                 && index.windows(5).any(|part| part == b"/XRef")))
 }

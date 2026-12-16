@@ -17,6 +17,12 @@ pub struct Original {
     pub sha256: String,
 }
 
+impl Original {
+    pub fn matches(&self, data: &[u8]) -> bool {
+        self.size == data.len() as u64 && self.sha256 == checksum(data)
+    }
+}
+
 pub struct Plan {
     pub file: Original,
     root: PathBuf,

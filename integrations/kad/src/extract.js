@@ -72,8 +72,9 @@ function eventRow(row) {
     const event = {id: requireField(row.id), date: text(row, "time"),
         title: text(row, "b"), published: text(row, "em"),
         pdfs: [...row.querySelectorAll(":scope > a[href]")].map(a => a.getAttribute("href"))};
+    event.document_kind = event.title;
     if (row.matches(".hearing")) {
-        event.expects_pdf = true;
+        event.document_kind = "Определение";
         requireField(row.childElementCount === 4 + event.pdfs.length);
         event.hearing = hearing(one(row, "section"));
     } else {

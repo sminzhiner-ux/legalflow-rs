@@ -58,7 +58,7 @@ function chronologyRow(row, section, current, zone) {
     const event = {
         id: section.id + ":" + token(row.dataset.id), date: dateFromKad(row.dataset.date),
         title, instance: section,
-        expects_pdf: /^(Определение|Решение|Постановление|Судебный приказ)$/i.test(kind),
+        document_kind: kind,
         pdfs: [...row.querySelectorAll("a[href]")].map(a => a.getAttribute("href"))
     };
     if (row.querySelector(".js-case-publish_info")) {

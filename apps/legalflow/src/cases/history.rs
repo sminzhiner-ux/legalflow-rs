@@ -29,7 +29,7 @@ pub(super) struct Event {
     #[serde(default, skip_serializing)]
     pub pdfs: Vec<String>,
     #[serde(default, skip_serializing)]
-    pub expects_pdf: bool,
+    pub document_kind: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<Instance>,
@@ -149,7 +149,7 @@ impl Stream {
         // Ссылки дополняют опись документов и не меняют основание заседания.
         for event in &mut events {
             event.pdfs.clear();
-            event.expects_pdf = false;
+            event.document_kind.clear();
         }
         if !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
             // При смене страницы прежние строки могут сдвинуться. Сначала
@@ -308,7 +308,7 @@ impl Case {
                 notices.push(Event {
                     id: key.clone(),
                     pdfs: Vec::new(),
-                    expects_pdf: false,
+                    document_kind: String::new(),
                     title,
                     date: record.act_date,
                     published: None,

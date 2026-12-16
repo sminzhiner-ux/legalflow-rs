@@ -64,6 +64,7 @@ struct Request {
     folder: Option<PathBuf>,
     #[serde(skip)]
     background: bool,
+    batch: Option<(u64, usize)>,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +144,7 @@ impl Case {
             "documents": self.archive.documents(),
             "document_gaps": self.archive.gaps(),
             "archive_bound": self.archive.bound(),
+            "generation": self.archive.generation,
         });
         if behind || self.kad.warning().is_some() {
             view["gap"] = self.gap(at);
@@ -235,8 +237,21 @@ impl Request {
         mut read: impl FnMut(&mut Store) -> Result<source::Reply>,
     ) -> Result<Value> {
         let mut reply = None;
+        let mut generation = None;
         let (tx, source, saved, raw) = loop {
             let tx = store.case_session()?;
+            if let Some(start) = generation
+                && let Some(case) = Case::read(&tx, &self.query)?
+                && start != case.archive.generation
+            {
+                if matches!(reply, Some(Err(Failure::Confirmation(_))))
+                    && tx.paused_since()?.is_none()
+                {
+                    self.pause(&tx, received)?;
+                }
+                tx.finish()?;
+                return Ok(case.view(self.as_of, false));
+            }
             // Подтверждение относится ко всему источнику. Параллельное
             // успешное включение контроля не отменяет уже полученную форму.
             if let Some(Err(Failure::Confirmation(profile))) = &reply {
@@ -252,7 +267,7 @@ impl Request {
                     let controlled = case.mode == Some(Mode::Monitor);
                     if action == Action::Stop {
                         let mut case = case;
-                        if controlled {
+                        if case.mode.is_some() {
                             case.mode = Some(Mode::MailOnly);
                             case.archive.stop();
                             case.save(tx, self, &[])?;
@@ -282,6 +297,9 @@ impl Request {
             calls.push(source_name(source));
             if self.pages.is_none() {
                 break (tx, source, saved, self.supplied(&self.query, source));
+            }
+            if self.action == Action::Monitor {
+                generation = saved.as_ref().map(|case| case.archive.generation);
             }
             tx.finish()?;
             reply = Some(read(store)?);
@@ -467,7 +485,7 @@ pub fn run(
         serde_json::from_reader(std::io::BufReader::new(file))
     }
     .map_err(|_| "Проверьте формат примера дела.")?;
-    if worker && req.action != Action::Documents {
+    if worker != req.batch.is_some() || (worker && req.action != Action::Documents) {
         return Err("Неизвестное задание загрузки.".into());
     }
     req.background = worker;
@@ -483,7 +501,7 @@ pub fn run(
     };
     let mut calls = Vec::new();
     let mut received = Vec::new();
-    let mut alert = None;
+    let mut alerts = Vec::new();
     let open_page = req.action == Action::Open && req.pages.is_some();
     if open_page
         && let Some(number) = req.query.strip_prefix(legalflow_kad::BY_NUMBER)
@@ -505,8 +523,7 @@ pub fn run(
         let (mut store, _guard) = req
             .open_source(db)
             .map_err(|_| "Не удалось открыть базу. Для сайта КАД нужна отдельная база.")?;
-        alert = req.alert(&mut store).map_err(|_| "Проверьте журнал КАД.")?;
-        if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
+        let view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
             json!({"warning": "Время запроса раньше восстановления доступа к КАД."})
         } else if req.action == Action::Documents {
             req.download(db, &mut store, &mut calls, &mut received)
@@ -524,16 +541,18 @@ pub fn run(
             drop(_guard);
             req.start_downloads(db, &mut store, &mut view);
             view
+        };
+        if !worker {
+            alerts = req.alerts(&mut store).map_err(|_| "Проверьте журнал КАД.")?;
         }
+        view
     };
     if !result["calls"].is_array() {
         result["calls"] = json!(calls);
         result["received"] = json!(received);
     }
-    if let Some(message) = alert
-        && let Some(messages) = result["received"].as_array_mut()
-    {
-        messages.push(json!(message));
+    if let Some(messages) = result["received"].as_array_mut() {
+        messages.extend(alerts.into_iter().map(|message| json!(message)));
     }
     serde_json::to_string_pretty(&result).map_err(|_| "Не удалось вывести отчёт.".into())
 }

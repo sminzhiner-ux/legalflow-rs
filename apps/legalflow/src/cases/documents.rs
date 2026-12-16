@@ -24,9 +24,7 @@ pub(super) struct Archive {
     gaps: BTreeMap<String, String>,
     sections: Vec<String>,
     #[serde(default)]
-    generation: u64,
-    #[serde(default)]
-    alert: bool,
+    pub(super) generation: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -56,12 +54,17 @@ impl Archive {
                     "published": doc.published, "received_at": doc.received_at,
                     "title": doc.title, "folder": doc.folder, "error": doc.error,
                 });
-                if doc.error.is_none() {
-                    if let Some(file) = &doc.file {
-                        view["path"] = json!(file.path);
-                        view["size"] = json!(file.size);
-                        view["sha256"] = json!(file.sha256);
-                    } else if self.directory.is_none() {
+                if let Some(file) = &doc.file {
+                    let key = if doc.error.is_some() {
+                        "last_path"
+                    } else {
+                        "path"
+                    };
+                    view[key] = json!(file.path);
+                    view["size"] = json!(file.size);
+                    view["sha256"] = json!(file.sha256);
+                } else if doc.error.is_none() {
+                    if self.directory.is_none() {
                         view["error"] = json!(UNBOUND);
                     } else {
                         view["error"] = json!(WAIT);
@@ -101,14 +104,14 @@ impl Archive {
         }
         self.gaps.clear();
         for row in &page.events {
+            let Some(title) = pdf::act_title(&row.document_kind, &row.title) else {
+                continue;
+            };
             if live && !row.belongs_to(&profile.proceeding_id) {
                 continue;
             }
             let folder = stable.then(|| self.folder(profile, page, row)).flatten();
-            if row.pdfs.is_empty()
-                && row.expects_pdf
-                && !self.entries.iter().any(|doc| doc.event == row.id)
-            {
+            if row.pdfs.is_empty() && !self.entries.iter().any(|doc| doc.event == row.id) {
                 self.gaps
                     .insert(row.id.clone(), "Нет ссылки на PDF.".into());
             }
@@ -133,7 +136,7 @@ impl Archive {
                     event: row.id.clone(),
                     source: link.url,
                     original_name: link.name,
-                    title: format!("{} {}", row.date, row.title),
+                    title: format!("{} {title}", row.date),
                     folder: folder.clone(),
                     published: row.published,
                     received_at: None,
@@ -216,6 +219,7 @@ impl Request {
         }
         let job = json!({
             "action": "documents", "query": view["link"], "chat": self.chat, "as_of": self.as_of,
+            "batch": [view["generation"], view["documents"].as_array().map(Vec::len)],
         });
         if self.spawn(db, &job).is_err() {
             view["archive_error"] = json!("Фоновая загрузка не запущена. Повторите проверку.");
