@@ -14,13 +14,22 @@ fn main() -> ExitCode {
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
         (Some(command @ ("replay" | "calendar" | "deliver" | "case")), [path, options @ ..]) => {
+            let (options, pages) = match options {
+                [_, _, flag, dir] if command == "case" && flag == "--kad-pages" => {
+                    (&options[..2], Some(cases::Pages::Local(dir.into())))
+                }
+                [_, _, flag] if command == "case" && flag == "--kad-live" => {
+                    (&options[..2], Some(cases::Pages::Live))
+                }
+                _ => (options, None),
+            };
             let db = match options {
                 [] if matches!(command, "replay" | "calendar") => None,
                 [flag, file] if flag == "--db" => Some(std::path::Path::new(file)),
                 _ => return usage_error(),
             };
             let output = match (command, db) {
-                ("case", Some(file)) => cases::run(path, file),
+                ("case", Some(file)) => cases::run(path, file, pages),
                 ("deliver", Some(file)) => telegram::run(path, file),
                 _ => replay::run(path, command == "calendar", db),
             };
@@ -46,7 +55,7 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!(
-                "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  deliver ФАЙЛ --db БАЗА      Передать итог в имитацию Telegram\n  case ФАЙЛ --db БАЗА         Добавить дело или проверить учебный источник\n  --version                   Показать версию и платформу"
+                "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  deliver ФАЙЛ --db БАЗА      Передать итог в имитацию Telegram\n  case ФАЙЛ --db БАЗА         Добавить дело или проверить учебный источник\n    --kad-pages ПАПКА         Читать учебные HTML-страницы через Chromium\n    --kad-live                Открыть публичную карточку КАД через Chromium\n  --version                   Показать версию и платформу"
             );
         }
         _ => return usage_error(),

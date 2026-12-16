@@ -1,5 +1,5 @@
-//! Один шаг учебных часов. Решение о чтении принимаем под блокировкой дела.
-use super::{Action, Card, Case, Mode, Page, Receipt, Request, Result, challenge};
+//! Один шаг учебных часов. До и после чтения сверяем состояние дела.
+use super::{Card, Case, Failure, Mode, Page, Receipt, Request, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use legalflow_hearings::Source;
 use legalflow_storage::{CaseSession, Store};
@@ -42,16 +42,7 @@ impl Request {
     pub(super) fn paused_view(&self, tx: CaseSession<'_>, saved: Option<Case>) -> Result<Value> {
         let since = tx.paused_since()?;
         let mut view = json!({"warning": PAUSED, "paused_since": since});
-        // Выбор возможен только для ранее сохранённого производства с клиентом.
-        let by_link = super::valid_link(&self.query);
-        let selected = match self.action {
-            Action::Monitor => saved,
-            Action::Open if by_link && self.mode == Some(Mode::Monitor) => {
-                Case::read(&tx, &self.query)?.filter(|case| case.mode.is_none())
-            }
-            _ => None,
-        };
-        if let Some(mut case) = selected {
+        if let Some(mut case) = self.selected(&tx, saved)? {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
             case.save(tx, self, &[])?;
@@ -76,7 +67,7 @@ impl Request {
         let mut calls = Vec::new();
         let mut received = Vec::new();
         for link in &keys {
-            let tx = store.case_session()?;
+            let mut tx = store.case_session()?;
             if tx.paused_since()?.is_some() {
                 break;
             }
@@ -87,14 +78,41 @@ impl Request {
                 continue;
             }
             calls.push(link);
-            let matches = self.lookup(link);
-            if challenge(&matches) {
+            let raw = if self.pages.is_some() {
+                tx.finish()?;
+                let reply = self.lookup(store, link)?;
+                tx = store.case_session()?;
+                if tx.paused_since()?.is_some() {
+                    break;
+                }
+                reply
+            } else {
+                self.supplied(link, Source::Kad)
+            };
+            if let Err(Failure::Confirmation(_)) = raw {
                 if self.pause(&tx, &mut received)? {
                     tx.finish()?;
                     break;
                 }
                 continue;
             }
+            if self.pages.is_some() {
+                let Some(current) = Case::read(&tx, link)? else {
+                    continue;
+                };
+                if !current.behind(round) || current.kad.attempted() == Some(self.as_of) {
+                    continue;
+                }
+                case = current;
+            }
+            let matches = match raw {
+                Ok(rows) => rows,
+                Err(Failure::Unavailable(reason)) => {
+                    self.failed(tx, Some(case), reason)?;
+                    continue;
+                }
+                Err(Failure::Confirmation(_)) => unreachable!(),
+            };
             let mut messages = Vec::new();
             match case.read_card(&tx, self, &matches, &mut messages) {
                 Ok(()) => {
@@ -110,11 +128,7 @@ impl Request {
                         && saved.behind(round)
                         && saved.kad.attempted() < Some(self.as_of)
                     {
-                        let failure = Page {
-                            complete: false,
-                            events: Vec::new(),
-                            error: Some("карточка не принята, требуется сверка".into()),
-                        };
+                        let failure = Page::failure("карточка не принята, требуется сверка");
                         saved.kad.advance(&failure, Source::Kad, self.as_of)?;
                         saved.save(tx, self, &[])?;
                     }
@@ -129,13 +143,9 @@ impl Request {
             if let Some(case) = Case::read(&tx, link)?
                 && case.mode == Some(Mode::Monitor)
             {
-                let mut view = case.view();
-                if case.behind(round) || case.kad.warning().is_some() {
-                    let end = case.kad.attempted().unwrap_or(self.as_of).max(self.as_of);
-                    view["gap"] = json!({"from": case.kad.gap_start(), "to": end});
-                    if paused.is_some() {
-                        view["pause"] = json!(PAUSED);
-                    }
+                let mut view = case.view(self.as_of, case.behind(round));
+                if view["gap"].is_object() && paused.is_some() {
+                    view["pause"] = json!(PAUSED);
                 }
                 cases.push(view);
             }
@@ -161,13 +171,13 @@ impl Case {
         &mut self,
         tx: &CaseSession<'_>,
         req: &Request,
-        matches: &[&Value],
+        matches: &[Value],
         messages: &mut Vec<Receipt>,
     ) -> Result<()> {
         let [raw] = matches else {
             return Err("Нет однозначного ответа по карточке".into());
         };
-        let card = Card::deserialize(*raw)?;
+        let card = Card::deserialize(raw)?;
         card.profile.validate()?;
         if !self.profile.same_case(&card.profile) {
             return Err("Реквизиты карточки требуют сверки".into());

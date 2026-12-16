@@ -1,10 +1,9 @@
 //! Реквизиты производства и выбор представляемой стороны.
 use super::{Case, Result};
 use legalflow_hearings::Identity;
+use legalflow_kad::CARD;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-const CARD: &str = "https://kad.arbitr.ru/Card/";
 
 // Запрос подтверждения может прийти вместо реквизитов производства.
 pub(super) fn matches(raw: &serde_json::Value, query: &str) -> bool {
@@ -37,8 +36,10 @@ pub(super) struct Deadline {
 #[serde(deny_unknown_fields)]
 pub(super) struct Profile {
     case_id: String,
-    proceeding_id: String,
+    pub(super) proceeding_id: String,
     court_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_url: Option<String>,
     pub number: String,
     pub court: String,
     pub stage: String,
@@ -55,17 +56,7 @@ pub(super) fn valid_number(query: &str) -> bool {
 }
 
 pub(super) fn valid_link(query: &str) -> bool {
-    let Some(key) = query.strip_prefix(CARD) else {
-        return false;
-    };
-    let mut parts = key.split('.');
-    parts.clone().count() == 3
-        && parts.all(|id| {
-            !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
+    legalflow_kad::key(query).is_some()
 }
 
 impl Profile {
@@ -77,8 +68,17 @@ impl Profile {
         format!("{CARD}{}", self.key())
     }
 
+    pub fn court_link(&self) -> String {
+        self.source_url.clone().unwrap_or_else(|| self.link())
+    }
+
     pub fn validate(&self) -> Result<()> {
         let mut ids = BTreeSet::new();
+        if let Some(url) = self.source_url.as_deref()
+            && legalflow_kad::public_id(url) != Some(self.case_id.as_str())
+        {
+            return Err("Проверьте адрес карточки КАД".into());
+        }
         if !valid_link(&self.link())
             || self.parties.is_empty()
             || self.parties.iter().any(|p| {
@@ -139,15 +139,19 @@ impl Case {
     }
 
     pub fn heading(&self) -> String {
+        self.heading_for(&self.profile.stage, &self.profile.court)
+    }
+
+    pub(super) fn heading_for(&self, stage: &str, court: &str) -> String {
         let p = &self.profile;
         format!(
             "{} · {}\n{}\n{} · {}\n{}",
             p.number,
             p.title,
             self.parties(),
-            p.stage,
-            p.court,
-            p.link()
+            stage,
+            court,
+            p.court_link()
         )
     }
 }

@@ -58,6 +58,26 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  chromium:
+    needs: architecture
+    name: Chromium / Linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Install pinned Chromium driver
+        working-directory: integrations/kad
+        run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Read changing court pages in isolated Chromium
+        run: |
+          export LEGALFLOW_NODE="$(command -v node)"
+          export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
+          "$LEGALFLOW_CHROMIUM" --version
+          cargo +stable test --locked -p legalflow --test chromium -- --ignored --test-threads=1
+
   dsm:
     needs: architecture
     name: DSM / Linux amd64

@@ -1,5 +1,6 @@
 /target/
 /dist/
+/integrations/kad/node_modules/
 **/.env
 **/.env.*
 *.pem
@@ -9,6 +10,7 @@
 *.sqlite*
 *.db
 *.db-*
+*.kad-lock
 *.log
 *.zip
 *.pdf

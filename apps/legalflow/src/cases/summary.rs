@@ -141,8 +141,8 @@ impl Case {
                 hearing: id,
                 as_of: req.as_of,
                 parties: self.parties(),
-                title: self.profile.title.clone(),
-                link: Some(self.profile.link()),
+                title: format!("{} · {}", self.profile.title, self.profile.stage),
+                link: Some(self.profile.court_link()),
                 chat: req.chat.clone(),
             };
             let message = notifications::message(&context, hearing, &title);

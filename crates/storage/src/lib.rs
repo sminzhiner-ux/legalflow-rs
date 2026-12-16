@@ -26,14 +26,19 @@ pub struct RecordedChange {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::connect(path, true)
+        Self::connect(path, true, 0x4c464853)
     }
 
     pub fn read_only(path: &Path) -> Result<Self> {
-        Self::connect(path, false)
+        Self::connect(path, false, 0x4c464853)
     }
 
-    fn connect(path: &Path, writable: bool) -> Result<Self> {
+    /// Отдельный тип файла для открытых карточек. Чужая база не переименовывается.
+    pub fn open_live(path: &Path) -> Result<Self> {
+        Self::connect(path, true, 0x4c464b44)
+    }
+
+    fn connect(path: &Path, writable: bool, expected: i64) -> Result<Self> {
         if path.as_os_str().is_empty() || path == Path::new(":memory:") {
             return Err("Нужен путь к файлу базы".into());
         }
@@ -54,7 +59,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (0x4c464853, 1..=8) => {}
+            (id, 1..=8) if id == expected => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -64,6 +69,7 @@ impl Store {
                     return Err("Файл уже содержит другую базу".into());
                 }
                 tx.execute_batch(include_str!("schema.sql"))?;
+                tx.pragma_update(None, "application_id", expected)?;
             }
             _ => return Err("Неизвестная база или версия схемы".into()),
         }

@@ -1,0 +1,385 @@
+use super::{file, only, request, schedule};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const PUBLIC: &str = "https://kad.arbitr.ru/Card/00000000-0000-4000-8000-000000000015";
+const SELLER: &str = "00000000-0000-4000-8000-000000000019";
+
+fn read(dir: &Path, input: &Value, mode: &str) -> Value {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/kad/tests/driver.cjs");
+    let package = serde_json::to_string(&fixture).unwrap();
+    let driver = dir.join("driver.cjs");
+    let script = format!("module.exports = require({package})('{mode}');");
+    fs::write(&driver, script).unwrap();
+    let path = dir.join("input.json");
+    fs::write(&path, input.to_string()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
+    command.env_remove("LEGALFLOW_KAD_ZONES");
+    if mode == "configured" {
+        command.env("LEGALFLOW_KAD_ZONES", r#"{"demo":"Europe/Moscow"}"#);
+    }
+    let output = command
+        .env("LEGALFLOW_PLAYWRIGHT", driver)
+        .arg("case")
+        .arg(path)
+        .arg("--db")
+        .arg(dir.join("db"))
+        .arg("--kad-live")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn expands_the_selected_live_card_and_recovers_after_wrong_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut open = request();
+    open["query"] = json!("А00-001/2030");
+    let found = read(dir, &open, "first");
+    assert_eq!(
+        found["choices"].as_array().map(Vec::len),
+        Some(2),
+        "{found}"
+    );
+    let first = &found["choices"][0];
+    assert_ne!(first["link"], found["choices"][1]["link"]);
+    assert_ne!(first["title"], found["choices"][1]["title"]);
+    assert_eq!(first["parties"][0]["name"], "ООО «Ромашка»");
+    open["query"] = first["link"].clone();
+    open["client"] = json!(SELLER);
+    open["mode"] = json!("monitor");
+    let initial = read(dir, &open, "first");
+    assert_eq!(initial["kad_count"], 3, "{initial}");
+    assert!(file(&initial).contains("DTSTART:20300128T080000Z"));
+    let noon = schedule("2030-01-15T09:00:00Z");
+    let failed = read(dir, &noon, "wrong");
+    let case = &failed["cases"][0];
+    assert!(case["warning"].is_string());
+    assert_eq!(case["kad_history"], initial["kad_history"]);
+    assert_eq!(failed["received"], json!([]));
+    let retry = schedule("2030-01-15T09:05:00Z");
+    let moved = read(dir, &retry, "moved");
+    assert_eq!(moved["cases"][0]["kad_count"], 4, "{moved}");
+    assert!(file(&moved).contains("DTSTART:20300130T080000Z"));
+    let text = only(&moved)["text"].as_str().unwrap();
+    assert!(text.contains(PUBLIC) && text.contains("28.01.2030") && text.contains("30.01.2030"));
+    let repeat = read(dir, &schedule("2030-01-15T15:00:00Z"), "moved");
+    assert_eq!(repeat["received"], json!([]));
+    let pause = read(dir, &schedule("2030-01-16T03:30:00Z"), "challenge");
+    assert!(pause["paused_since"].is_string(), "{pause}");
+    assert_eq!(only(&pause)["files"], json!([]));
+    assert_eq!(read(dir, &open, "first")["calls"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn rejects_foreign_links_and_mismatched_live_cards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut open = request();
+    for invalid in [
+        "https://kad.arbitr.ru.example.org/Card?number=A00-001/2030",
+        "https://kad.arbitr.ru/Card?number=A00-001/2030&query=x",
+        "https://kad.arbitr.ru/Card/romashka11.first.demo",
+        "Д-011/2030",
+    ] {
+        open["query"] = json!(invalid);
+        let response = read(tmp.path(), &open, "first");
+        assert_eq!(response["calls"], json!([]), "{invalid}");
+    }
+    open["query"] = json!(PUBLIC);
+    let mismatch = read(tmp.path(), &open, "mismatch");
+    assert!(mismatch["warning"].is_string());
+    assert!(mismatch["choices"].is_null());
+    assert_eq!(mismatch["received"], json!([]));
+}
+
+fn selected() -> Value {
+    let mut open = request();
+    open["query"] = json!(format!(
+        "{PUBLIC}.kad-00000000-0000-4000-8000-000000000016.demo"
+    ));
+    open["client"] = json!(SELLER);
+    open["mode"] = json!("monitor");
+    open
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn different_dates_without_a_transfer_require_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let answer = read(tmp.path(), &selected(), "overlap");
+    let message = only(&answer);
+    assert_eq!(message["files"], json!([]), "{answer}");
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("28.01.2030") && text.contains("30.01.2030"));
+    assert!(text.contains("сверки"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn unknown_court_time_zone_requires_review_even_if_publication_is_moscow_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let answer = read(tmp.path(), &selected(), "nozone");
+    let message = only(&answer);
+    assert_eq!(message["files"], json!([]), "{answer}");
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("часовой пояс") && text.contains("28.01.2030"));
+    let retry = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "configured");
+    assert!(retry["cases"][0]["warning"].is_null(), "{retry}");
+    assert_eq!(retry["cases"][0]["kad_success"], "2030-01-15T09:00:00Z");
+    let fresh = tempfile::tempdir().unwrap();
+    let answer = read(fresh.path(), &selected(), "configured");
+    assert!(file(&answer).contains("20300128T080000Z"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn rate_limit_during_loading_pauses_following_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let answer = read(tmp.path(), &selected(), "limit");
+    assert!(answer["paused_since"].is_string(), "{answer}");
+    assert_eq!(only(&answer)["files"], json!([]));
+    assert_eq!(read(tmp.path(), &selected(), "first")["calls"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn confirmed_profile_survives_a_failed_first_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = read(tmp.path(), &selected(), "wrong");
+    assert_eq!(first["mode"], "monitor", "{first}");
+    assert_eq!(first["kad_count"], 0);
+    let retry = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "first");
+    assert!(file(&retry).contains("20300128T080000Z"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn two_selections_send_the_transfer_only_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut other = selected();
+    other["query"] = json!(other["query"].as_str().unwrap().replace("16.", "17."));
+    assert_eq!(read(tmp.path(), &other, "first")["kad_count"], 3);
+    assert_eq!(read(tmp.path(), &selected(), "first")["kad_count"], 3);
+    let noon = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "moved");
+    assert_eq!(noon["cases"][1]["kad_count"], 4);
+    assert!(file(&noon).contains("20300130T080000Z"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn late_earlier_order_does_not_break_the_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = read(tmp.path(), &selected(), "later");
+    assert!(file(&first).contains("20300130T080000Z"));
+    let noon = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "overlap");
+    assert_eq!(noon["cases"][0]["kad_count"], 4, "{noon}");
+    let msg = only(&noon);
+    assert_eq!(msg["files"], json!([]));
+    let text = msg["text"].as_str().unwrap();
+    assert!(text.contains("28.01.2030") && text.contains("30.01.2030"));
+    let next = read(tmp.path(), &schedule("2030-01-15T15:00:00Z"), "overlap");
+    assert_eq!(next["received"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn unknown_first_zone_and_denied_hearing_do_not_confirm_a_date() {
+    for mode in ["mixed", "negative", "negative_note", "unknown_time"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = read(tmp.path(), &selected(), mode);
+        let msg = only(&first);
+        assert_eq!(msg["files"], json!([]), "{mode}");
+        assert!(msg["text"].as_str().unwrap().contains("28.01.2030"));
+    }
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn next_appointment_after_past_hearing_gets_its_own_calendar_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut early = selected();
+    early["as_of"] = json!("2030-01-10T12:00:00Z");
+    let past = read(tmp.path(), &early, "past");
+    let new = read(tmp.path(), &schedule("2030-01-15T09:00:00Z"), "separate");
+    let uid = |v: &Value| {
+        file(v)
+            .replace("\r\n ", "")
+            .lines()
+            .find(|s| s.starts_with("UID:"))
+            .unwrap()
+            .to_string()
+    };
+    assert_ne!(uid(&past), uid(&new));
+    assert!(!only(&new)["text"].as_str().unwrap().contains("перенесено"));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn live_database_and_restored_session_reject_unrelated_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let paused = read(dir, &selected(), "busy");
+    assert!(paused["paused_since"].is_string(), "{paused}");
+    let mut resume = schedule("2030-01-15T09:00:00Z");
+    resume["restore"] = paused["paused_since"].clone();
+    let restored = read(dir, &resume, "first");
+    assert!(restored["paused_since"].is_null());
+    assert_eq!(restored["cases"][0]["kad_count"], 3, "{restored}");
+    assert!(file(&restored).contains("20300128T080000Z"));
+    let old = read(dir, &selected(), "limit");
+    assert_eq!(old["calls"], json!([]), "{old}");
+    let mut fake = selected();
+    fake["cards"] = json!([]);
+    let path = dir.join("fake.json");
+    fs::write(&path, fake.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+        .arg("case")
+        .arg(path)
+        .arg("--db")
+        .arg(dir.join("db"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn offline_database_cannot_be_reused_for_website_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut input = selected();
+    input["cards"] = json!([]);
+    let path = tmp.path().join("request.json");
+    fs::write(&path, input.to_string()).unwrap();
+    let call = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
+        command.arg("case").arg(&path).arg("--db");
+        command.arg(tmp.path().join("db"));
+        command
+    };
+    assert!(call().output().unwrap().status.success());
+    fs::write(&path, schedule("2030-01-15T09:00:00Z").to_string()).unwrap();
+    let output = call().arg("--kad-live").output().unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn same_day_cancellation_and_appointment_require_review_in_any_id_order() {
+    for mode in [
+        "cancel_first",
+        "cancel_last",
+        "cancel_first_new",
+        "cancel_last_new",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let answer = read(tmp.path(), &selected(), mode);
+        let message = only(&answer);
+        assert_eq!(message["files"], json!([]), "{mode}");
+        assert!(message["text"].as_str().unwrap().contains("сверки"));
+        if mode.ends_with("_new") {
+            let text = message["text"].as_str().unwrap();
+            assert!(text.contains("28.01.2030") && text.contains("30.01.2030"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn conflicting_times_in_one_event_block_the_calendar_file() {
+    for mode in ["two_times", "two_dates", "title_time"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let answer = read(tmp.path(), &selected(), mode);
+        let message = only(&answer);
+        assert_eq!(message["files"], json!([]), "{mode}");
+        let text = message["text"].as_str().unwrap();
+        assert!(text.contains("сверки") && text.contains("11:00") && text.contains("12:30"));
+    }
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn clear_cancellation_in_details_is_reported_once_without_a_file() {
+    for mode in ["revoked", "revoked_hearing"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(file(&read(dir, &selected(), "first")).contains("20300128T080000Z"));
+        let report = read(dir, &schedule("2030-01-15T09:00:00Z"), mode);
+        let message = only(&report);
+        let text = message["text"].as_str().unwrap();
+        assert!(
+            text.contains("Отменено заседание") && text.contains("28.01.2030"),
+            "{text}"
+        );
+        assert_eq!(message["files"], json!([]));
+        let repeat = read(dir, &schedule("2030-01-15T15:00:00Z"), mode);
+        assert_eq!(repeat["received"], json!([]));
+    }
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn cancellation_with_new_date_preserves_history_until_corrected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let initial = read(dir, &selected(), "first");
+    for (at, mode) in [
+        ("2030-01-15T09:00:00Z", "revoked_conflict"),
+        ("2030-01-15T09:05:00Z", "revoked_conflict_hearing"),
+        ("2030-01-15T09:06:00Z", "revoked_combined_hearing"),
+        ("2030-01-15T09:07:00Z", "revoked_split_hearing"),
+        ("2030-01-15T09:08:00Z", "revoked_title_hearing"),
+    ] {
+        let report = read(dir, &schedule(at), mode);
+        let case = &report["cases"][0];
+        assert_eq!(report["received"], json!([]), "{mode}");
+        assert_eq!(case["kad_success"], initial["kad_success"]);
+        assert_eq!(case["kad_history"], initial["kad_history"]);
+        assert!(case["warning"].as_str().unwrap().contains("заседани"));
+    }
+    let fixed = read(dir, &schedule("2030-01-15T09:10:00Z"), "revoked");
+    assert_eq!(fixed["cases"][0]["kad_count"], 4);
+    assert!(only(&fixed)["text"].as_str().unwrap().contains("Отменено"));
+    assert_eq!(only(&fixed)["files"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn visible_picture_prompt_alone_pauses_all_requests_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut other = selected();
+    other["query"] = json!(other["query"].as_str().unwrap().replace("16.", "17."));
+    let initial = read(dir, &selected(), "hidden_picture");
+    assert!(file(&initial).contains("20300128T080000Z"));
+    assert_eq!(read(dir, &other, "first")["kad_count"], 3);
+    let paused = read(dir, &schedule("2030-01-15T09:00:00Z"), "picture");
+    assert!(paused["paused_since"].is_string());
+    assert_eq!(paused["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(paused["cases"][0]["kad_success"], initial["kad_success"]);
+    assert_eq!(only(&paused)["files"], json!([]));
+    let repeat = read(dir, &schedule("2030-01-15T15:00:00Z"), "first");
+    assert_eq!(repeat["calls"], json!([]));
+    assert_eq!(repeat["received"], json!([]));
+    assert_eq!(repeat["paused_since"], paused["paused_since"]);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn visible_picture_prompt_takes_priority_over_navigation_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paused = read(tmp.path(), &selected(), "picture_timeout");
+    assert!(paused["paused_since"].is_string(), "{paused}");
+    assert_eq!(only(&paused)["files"], json!([]));
+    assert_eq!(read(tmp.path(), &selected(), "first")["calls"], json!([]));
+}

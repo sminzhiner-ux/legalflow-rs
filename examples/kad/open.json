@@ -1,0 +1,12 @@
+{
+  "action": "open",
+  "query": "Д-011/2030",
+  "as_of": "2030-01-15T06:30:00+03:00",
+  "chat": {
+    "recipient": "owner",
+    "confirmed_private_chat": true,
+    "access": true,
+    "subscribed": true,
+    "channel_allowed": true
+  }
+}
