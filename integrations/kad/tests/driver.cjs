@@ -50,6 +50,21 @@ function history(mode, key, n) {
     const move = row("00000000-0000-4000-8000-000000000041", "14.01.2030", "Определение",
         "Об отложении судебного заседания", "Дата и время судебного заседания 30.01.2030, 11:00 МСК, Зал судебных заседаний № 7");
     const independent = move.replace("Об отложении", "О назначении");
+    if (mode === "two_times") return initial.replace("</div>",
+        '<p class="additional-info">Время судебного заседания 12:30 МСК</p></div>') + pager;
+    if (mode === "two_dates") return initial.replace('<p class="additional-info">',
+        '<p class="additional-info">Судебное заседание 30.01.2030 в 12:30, зал 7</p><p class="additional-info">') + pager;
+    if (mode === "picture") return "<p>Введите текст с картинки</p>" + initial + pager;
+    if (mode === "hidden_picture") return "<p hidden>Введите текст с картинки</p>" + initial + pager;
+    if (mode.startsWith("revoked")) {
+        const hearing = mode.endsWith("_hearing");
+        const title = mode === "revoked_hearing" ? "Судебное заседание" : "Об отмене судебного заседания";
+        const details = mode === "revoked_conflict" ? "Дата и время судебного заседания 30.01.2030, 11:00 МСК" :
+            mode === "revoked_conflict_hearing" ? "Судебное заседание 30.01.2030 в 11:00, зал 7" :
+            "Судебное заседание отменено";
+        return row("00000000-0000-4000-8000-000000000041", "14.01.2030",
+            hearing ? "Судебное заседание" : "Определение", title, details) + initial + pager;
+    }
     if (mode.startsWith("cancel_")) {
         const order = mode.startsWith("cancel_first") ? "039" : "041";
         const next = mode.endsWith("_new") ? independent.replace("000041", "000042") : "";
