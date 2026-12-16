@@ -1,7 +1,7 @@
 use super::{first, fs, inbox, json, only, run, sample, setup};
 use std::path::Path;
 
-fn edit(root: &Path, uid: u32, change: impl FnOnce(String) -> String) {
+pub(super) fn edit(root: &Path, uid: u32, change: impl FnOnce(String) -> String) {
     let path = root.join(format!("mail/{uid}.eml"));
     let old = fs::read_to_string(&path).unwrap();
     let new = change(old.clone());
@@ -187,7 +187,7 @@ fn authentication_is_external_and_rejection_precedes_body_and_attachments() {
 
 #[test]
 fn unsafe_url_or_different_html_version_does_not_change_other_acts() {
-    for scenario in ["host", "query", "html"] {
+    for scenario in ["host", "query", "foreign", "html"] {
         let tmp = setup();
         let root = tmp.path();
         run(root, &first());
@@ -195,6 +195,7 @@ fn unsafe_url_or_different_html_version_does_not_change_other_acts() {
         edit(root, 11, |raw| match scenario {
             "host" => raw.replace("kad.arbitr.ru", "kad.arbitr.ru.untrusted.invalid"),
             "query" => raw.replace("move.pdf", "move.pdf?private-example"),
+            "foreign" => raw.replace("romashka11/a41", "second/private-example"),
             _ => raw.replacen("30.01.2030 11:00", "30.01.2030 12:00", 1),
         });
         let report = run(root, &inbox());
@@ -203,6 +204,8 @@ fn unsafe_url_or_different_html_version_does_not_change_other_acts() {
         assert_eq!(report["cases"][0]["documents"][0]["event"], "701");
         assert_eq!(report["cases"][1]["documents"][0]["event"], "902");
         assert_eq!(report["received"].as_array().unwrap().len(), 2);
+        let repeated = run(root, &inbox());
+        assert_eq!(repeated["review"], report["review"]);
         let db = fs::read(root.join("db")).unwrap();
         for forbidden in ["untrusted.invalid", "private-example"] {
             assert!(!report.to_string().contains(forbidden));

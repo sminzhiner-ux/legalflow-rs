@@ -87,7 +87,7 @@ fn identify(header: &Message<'_>) -> Result<Subject> {
 }
 
 // Не читаем начало текста в буфер даже для проверки заголовков.
-fn headers(file: &mut File) -> Result<Vec<u8>> {
+fn headers(file: &mut impl Read) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut byte = [0];
     while bytes.len() < 64 * 1024 {
@@ -100,6 +100,16 @@ fn headers(file: &mut File) -> Result<Vec<u8>> {
         }
     }
     Err(MIME)
+}
+
+#[test]
+fn header_filter_never_reads_past_the_blank_line() {
+    for end in ["\n\n", "\r\n\r\n", "\n\r\n", "\r\n\n"] {
+        let raw = format!("Subject: Other{end}private text\n\n");
+        let mut unread = raw.as_bytes();
+        let _ = headers(&mut unread);
+        assert_eq!(unread, b"private text\n\n");
+    }
 }
 
 pub(super) fn open(

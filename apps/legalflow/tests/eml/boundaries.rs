@@ -1,0 +1,158 @@
+use super::{first, fs, inbox, json, only, run, sample, setup, variants::edit};
+
+#[test]
+fn case_details_inside_a_row_end_the_previous_group() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    edit(root, 11, |mut raw| {
+        let begin = raw.find("--sample-alt\nContent-Type: text/plain").unwrap();
+        let end = raw.find("--sample-alt\nContent-Type: text/html").unwrap();
+        raw.replace_range(begin..end, "");
+        let begin = raw.find("</table>").unwrap();
+        let end = begin + raw[begin..].find("<tr>").unwrap();
+        raw.replace_range(
+            begin..end,
+            "<tr><td>Новая информация по делу № Д-012/2030</td></tr>",
+        );
+        raw
+    });
+    let report = run(root, &inbox());
+    assert_eq!(report["mail_results"][0]["status"], "Частично");
+    assert_eq!(report["cases"][0]["mail_count"], 2);
+    assert_eq!(report["cases"][1]["mail_count"], 0);
+    assert!(!report.to_string().contains("decision.pdf"));
+}
+
+#[test]
+fn a_missing_first_heading_does_not_hide_the_complete_second_group() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    edit(root, 11, |mut raw| {
+        let begin = raw.find("Новая информация").unwrap();
+        let end = raw.find("Определение от").unwrap();
+        raw.replace_range(begin..end, "");
+        raw
+    });
+    let report = run(root, &inbox());
+    assert_eq!(report["mail_results"][0]["status"], "Частично");
+    assert_eq!(report["cases"][0]["mail_count"], 0);
+    assert_eq!(report["cases"][1]["mail_count"], 1);
+    assert_eq!(report["cases"][1]["documents"][0]["event"], "902");
+    assert_eq!(report["calls"], json!(["Почта"]));
+}
+
+#[test]
+fn damaged_act_rows_do_not_promote_the_next_field_to_a_title() {
+    for replacement in ["Документ № 701\n", "", "Вложение: other.pdf\n"] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 17);
+        edit(root, 17, |mut raw| {
+            let begin = raw.find("Об отложении").unwrap();
+            let end = if replacement.is_empty() {
+                raw.find("Перенесено").unwrap()
+            } else {
+                raw.find("Скачать:").unwrap()
+            };
+            raw.replace_range(begin..end, replacement);
+            raw
+        });
+        let report = run(root, &inbox());
+        assert_eq!(report["mail_results"][0]["status"], "На сверке");
+        assert_eq!(report["calls"], json!(["Почта"]));
+        assert_eq!(report["received"], json!([]));
+        assert_eq!(report["cases"][0]["documents"], json!([]));
+    }
+}
+
+#[test]
+fn a_named_or_attached_container_cannot_supply_the_main_body() {
+    for (place, disposition) in [
+        ("sample-alt", "\nContent-Disposition: attachment"),
+        ("sample-alt", "; name=\"forwarded.eml\""),
+        ("sample-mixed", "\nContent-Disposition: attachment"),
+    ] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 11);
+        edit(root, 11, |raw| {
+            let boundary = format!("boundary=\"{place}\"");
+            raw.replace(&boundary, &format!("{boundary}{disposition}"))
+        });
+        let report = run(root, &inbox());
+        assert_eq!(report["mail_results"][0]["status"], "На сверке");
+        assert_eq!(report["calls"], json!(["Почта"]));
+        assert_eq!(report["received"], json!([]));
+        if place == "sample-mixed" {
+            assert!(!report["mail_log"].to_string().contains("BODY"));
+        }
+    }
+}
+
+#[test]
+fn rejected_record_numbers_survive_attachment_matching_and_restart() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    edit(root, 11, |mut raw| {
+        let begin = raw.rfind("--sample-mixed\n").unwrap();
+        let end = raw.find("--sample-mixed--").unwrap();
+        raw.replace_range(begin..end, "");
+        raw.replace("14.01.2030", "31.02.2030")
+            .replace("Решение от 31.02.2030", "Решение от 14.01.2030")
+    });
+    let report = run(root, &inbox());
+    assert_eq!(report["review"][0]["row"], 1);
+    assert_eq!(report["review"][1]["row"], 2);
+    assert_eq!(report["review"].as_array().unwrap().len(), 2);
+    assert_eq!(run(root, &inbox())["review"], report["review"]);
+}
+
+#[test]
+fn changing_only_the_encoding_before_first_publication_stops_the_retry() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    let original = String::from_utf8(sample::pdf("decision"))
+        .unwrap()
+        .replace("startxref", "% =41\nstartxref");
+    edit(root, 11, |mut raw| {
+        let start = raw.find("Content-Transfer-Encoding: base64").unwrap();
+        let end = start + raw[start..].find("--sample-mixed").unwrap();
+        let part = format!("Content-Transfer-Encoding: 8bit\n\n{original}\n");
+        raw.replace_range(start..end, &part);
+        raw
+    });
+    let lock = root.join("db.pdf-lock");
+    fs::create_dir(&lock).unwrap();
+    let first = run(root, &inbox());
+    assert_eq!(first["review"], json!([]));
+    assert!(first["cases"][1]["archive_error"].is_string());
+    fs::remove_dir(lock).unwrap();
+    let eml = root.join("mail/11.eml");
+    let saved = fs::read(&eml).unwrap();
+    edit(root, 11, |s| {
+        s.replace("8bit\n\n%PDF", "quoted-printable\n\n%PDF")
+    });
+    let mut retry = inbox();
+    retry["action"] = json!("mail_files");
+    let changed = run(root, &retry);
+    assert!(changed["cases"][1]["documents"][0]["path"].is_null());
+    assert!(changed["cases"][0]["documents"][1]["path"].is_string());
+    fs::write(eml, saved).unwrap();
+    let restored = run(root, &retry);
+    let path = restored["cases"][1]["documents"][0]["path"]
+        .as_str()
+        .unwrap();
+    let bytes = fs::read(root.join("second").join(path)).unwrap();
+    assert_eq!(bytes, original.as_bytes());
+    assert_eq!(restored["received"], json!([]));
+}

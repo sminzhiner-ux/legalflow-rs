@@ -9,6 +9,12 @@ mod sample;
 #[path = "eml/variants.rs"]
 mod variants;
 
+#[path = "eml/boundaries.rs"]
+mod boundaries;
+
+#[path = "eml/chronology.rs"]
+mod chronology;
+
 fn first() -> Value {
     serde_json::from_str(include_str!("../../../examples/case.json")).unwrap()
 }

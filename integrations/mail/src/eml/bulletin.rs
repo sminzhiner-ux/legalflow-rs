@@ -27,9 +27,16 @@ impl Block {
     fn paragraph(lines: Vec<String>) -> Self {
         // Обрывок реквизитов следующего дела закрывает предыдущую группу.
         let heading = lines.iter().any(|s| {
-            [CASE, DOCUMENT, "Суд: ", "Инстанция: ", "Истец: ", "Ответчик: "]
-                .iter()
-                .any(|prefix| s.starts_with(prefix))
+            [
+                CASE,
+                DOCUMENT,
+                "Суд: ",
+                "Инстанция: ",
+                "Истец: ",
+                "Ответчик: ",
+            ]
+            .iter()
+            .any(|prefix| s.starts_with(prefix))
         }) || !lines.iter().any(|s| {
             s.starts_with("Скачать: ") || s.starts_with("Вложение: ") || s.contains(" от ")
         });
