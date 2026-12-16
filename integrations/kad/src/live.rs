@@ -43,9 +43,7 @@ fn program(name: &str) -> std::io::Result<PathBuf> {
         .ok_or(std::io::ErrorKind::NotFound.into())
 }
 
-fn browse(request: &Value) -> std::io::Result<String> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path();
+fn browse(request: &Value, path: &std::path::Path) -> std::io::Result<String> {
     std::fs::write(path.join("read.cjs"), include_str!("read.cjs"))?;
     std::fs::write(path.join("page.cjs"), include_str!("page.cjs"))?;
     std::fs::write(path.join("events.cjs"), include_str!("events.cjs"))?;
@@ -82,7 +80,8 @@ pub fn read(query: &str) -> Result<Vec<Value>, Failure> {
         format!("{BY_NUMBER}{}", number(query).ok_or(UNKNOWN)?)
     };
     let request = json!({"address": address, "selected": choice.map(|v| v.1)});
-    let output = browse(&request).map_err(|e| match e.kind() {
+    let dir = tempfile::tempdir().map_err(|_| UNKNOWN)?;
+    let output = browse(&request, dir.path()).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             Failure::Unavailable("проверьте пути к Node.js, Playwright и Chromium")
         }
@@ -107,6 +106,18 @@ pub fn read(query: &str) -> Result<Vec<Value>, Failure> {
         _ => return Err(UNKNOWN),
     }
     verified(&mut response, query, &address)
+}
+
+pub(super) fn download(address: &str) -> Result<Vec<u8>, Failure> {
+    let error = Failure::Unavailable("не удалось получить PDF из КАД");
+    let dir = tempfile::tempdir().map_err(|_| error.clone())?;
+    let output = browse(&json!({"pdf": address}), dir.path()).map_err(|_| error.clone())?;
+    match output.as_str() {
+        "confirmation" => Err(Failure::Confirmation(None)),
+        "large" => Err(Failure::Unavailable("размер PDF превышает 32 МиБ")),
+        "ok" => super::pdf::read_file(&dir.path().join("original")),
+        _ => Err(error),
+    }
 }
 
 fn verified(response: &mut Value, query: &str, address: &str) -> Result<Vec<Value>, Failure> {

@@ -14,28 +14,34 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Page {
     pub complete: bool,
     pub events: Vec<Event>,
+    #[serde(default)]
+    pub sections: Vec<Instance>,
     pub error: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Event {
-    id: String,
+    pub id: String,
     pub date: NaiveDate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    published: Option<NaiveDate>,
+    pub published: Option<NaiveDate>,
+    #[serde(default, skip_serializing)]
+    pub pdfs: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub expects_pdf: bool,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    instance: Option<Instance>,
+    pub instance: Option<Instance>,
     hearing: Option<Session>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
-struct Instance {
-    id: String,
+pub(super) struct Instance {
+    pub id: String,
     court: String,
-    stage: String,
+    pub stage: String,
 }
 
 impl Event {
@@ -140,6 +146,11 @@ impl Stream {
             return Err(mismatch.into());
         }
         let mut events = page.events.clone();
+        // Ссылки дополняют опись документов и не меняют основание заседания.
+        for event in &mut events {
+            event.pdfs.clear();
+            event.expects_pdf = false;
+        }
         if !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
             // При смене страницы прежние строки могут сдвинуться. Сначала
             // сверяем их в порядке первого получения, затем добавляем новые.
@@ -296,6 +307,8 @@ impl Case {
                 };
                 notices.push(Event {
                     id: key.clone(),
+                    pdfs: Vec::new(),
+                    expects_pdf: false,
                     title,
                     date: record.act_date,
                     published: None,

@@ -14,6 +14,12 @@ fn main() -> ExitCode {
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
         (Some(command @ ("replay" | "calendar" | "deliver" | "case")), [path, options @ ..]) => {
+            let (options, folder) = match options {
+                [rest @ .., flag, dir] if command == "case" && flag == "--case-dir" => {
+                    (rest, Some(std::path::Path::new(dir)))
+                }
+                _ => (options, None),
+            };
             let (options, pages) = match options {
                 [_, _, flag, dir] if command == "case" && flag == "--kad-pages" => {
                     (&options[..2], Some(cases::Pages::Local(dir.into())))
@@ -29,7 +35,7 @@ fn main() -> ExitCode {
                 _ => return usage_error(),
             };
             let output = match (command, db) {
-                ("case", Some(file)) => cases::run(path, file, pages),
+                ("case", Some(file)) => cases::run(path, file, pages, folder),
                 ("deliver", Some(file)) => telegram::run(path, file),
                 _ => replay::run(path, command == "calendar", db),
             };

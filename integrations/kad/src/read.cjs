@@ -150,7 +150,8 @@ async function load(page) {
     await snapshot(page, expected);
     requireValid(!blocked && !network);
     linkAppointments(history);
-    card.kad = {complete: true, events: history};
+    const sections = groups.map(({id, stage, court}) => ({id, stage, court})).reverse();
+    card.kad = {complete: true, events: history, sections};
     return [card];
 }
 
@@ -188,4 +189,26 @@ async function main() {
     process.stdout.write(JSON.stringify(response));
 }
 
-main().catch(() => { process.exitCode = 1; });
+// Отдельный запрос из проверенной строки. Страница не управляет загрузкой.
+async function pdf() {
+    const url = new URL(input.pdf);
+    requireValid(url.origin === origin && !url.username && !url.password &&
+        !url.search && !url.hash && /^\/PdfDocument\/[^/]+\/[^/]+\/[^/]+\.pdf$/i.test(url.pathname));
+    const { request } = require(process.env.LEGALFLOW_PLAYWRIGHT);
+    const client = await request.newContext();
+    try {
+        const response = await client.get(url.href, {maxRedirects: 0, timeout: 18000});
+        const status = response.status();
+        if ([401, 403, 429].includes(status)) return "confirmation";
+        if (status !== 200) return "unavailable";
+        const body = await response.body();
+        if (body.length > 32 * 1024 * 1024) return "large";
+        require("node:fs").writeFileSync("original", body, {flag: "wx"});
+        return "ok";
+    } finally {
+        await client.dispose();
+    }
+}
+
+const operation = input.pdf ? pdf().then(status => process.stdout.write(status)) : main();
+operation.catch(() => { process.exitCode = 1; });

@@ -214,6 +214,7 @@ impl Page {
     pub(super) fn failure(reason: &str) -> Self {
         Self {
             complete: false,
+            sections: Vec::new(),
             events: Vec::new(),
             error: Some(reason.into()),
         }

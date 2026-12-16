@@ -50,14 +50,16 @@ function courtAppointment(row, title, details, instance, zone) {
 
 function chronologyRow(row, section, current, zone) {
     requireField(row.dataset.instance_id === section.id);
-    children(row, "p.case-type, h2, span.js-case-result-text, p.additional-info, p.js-case-publish_info");
+    children(row, "p.case-type, h2, span.js-case-result-text, p.additional-info, p.js-case-publish_info, a[href]");
     const kind = text(row, ".case-type");
     const results = row.querySelectorAll(".js-case-result-text");
     requireField(results.length === 1);
     const title = requireField(results[0].textContent.trim().replace(/\s+/g, " ").replace(/^\[Подписано\]\s*/, ""));
     const event = {
         id: section.id + ":" + token(row.dataset.id), date: dateFromKad(row.dataset.date),
-        title, instance: section
+        title, instance: section,
+        expects_pdf: /^(Определение|Решение|Постановление|Судебный приказ)$/i.test(kind),
+        pdfs: [...row.querySelectorAll("a[href]")].map(a => a.getAttribute("href"))
     };
     if (row.querySelector(".js-case-publish_info")) {
         const publication = text(row, ".js-case-publish_info");
@@ -185,7 +187,7 @@ function chronology(root) {
             for (const row of rows) events.push(row);
         }
         requireField(!responses.size && new Set(events.map(e => e.id)).size === events.length);
-        result.kad = {complete: true, events};
+        result.kad = {complete: true, events, sections: headers.map(instanceInfo).reverse()};
     } catch (cause) {
         const error = cause === unclearAppointment ? unclearAppointment.message :
             "проверьте разделы и страницы истории КАД";

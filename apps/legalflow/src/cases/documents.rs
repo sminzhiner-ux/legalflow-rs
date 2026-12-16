@@ -1,0 +1,242 @@
+//! Очередь принадлежит карточке. Повторное чтение ссылки не меняет заседания.
+mod worker;
+
+use super::{Action, Case, Mode, Page, Pages, Profile, Request, Result, history::Event};
+use chrono::{DateTime, NaiveDate, Utc};
+use legalflow_archive::{Original, instance};
+use legalflow_kad::pdf;
+use legalflow_storage::Store;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const UNBOUND: &str = "Укажите папку дела для сохранения актов.";
+const WAIT: &str = "Ожидается загрузка из КАД.";
+const REVIEW: &str = "Требуется сверка рассмотрения и папки инстанции.";
+
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct Archive {
+    directory: Option<PathBuf>,
+    entries: Vec<Document>,
+    gaps: BTreeMap<String, String>,
+    sections: Vec<String>,
+    #[serde(default)]
+    generation: u64,
+    #[serde(default)]
+    alert: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Document {
+    event: String,
+    source: String,
+    original_name: String,
+    title: String,
+    folder: Option<String>,
+    published: Option<NaiveDate>,
+    received_at: Option<DateTime<Utc>>,
+    file: Option<Original>,
+    error: Option<String>,
+}
+
+impl Archive {
+    pub(super) fn bound(&self) -> bool {
+        self.directory.is_some()
+    }
+
+    pub(super) fn documents(&self) -> Vec<Value> {
+        self.entries
+            .iter()
+            .map(|doc| {
+                let mut view = json!({
+                    "event": doc.event, "source": doc.source, "original_name": doc.original_name,
+                    "published": doc.published, "received_at": doc.received_at,
+                    "title": doc.title, "folder": doc.folder, "error": doc.error,
+                });
+                if doc.error.is_none() {
+                    if let Some(file) = &doc.file {
+                        view["path"] = json!(file.path);
+                        view["size"] = json!(file.size);
+                        view["sha256"] = json!(file.sha256);
+                    } else if self.directory.is_none() {
+                        view["error"] = json!(UNBOUND);
+                    } else {
+                        view["error"] = json!(WAIT);
+                    }
+                }
+                view
+            })
+            .collect()
+    }
+
+    pub(super) fn gaps(&self) -> &BTreeMap<String, String> {
+        &self.gaps
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.generation += 1;
+    }
+
+    fn folder(&self, profile: &Profile, page: &Page, event: &Event) -> Option<String> {
+        let Some(group) = &event.instance else {
+            return instance(&profile.stage, 1, 1);
+        };
+        let index = self.sections.iter().position(|id| id == &group.id)?;
+        let repeat = page.sections.iter().take(index).any(|s| s.stage == group.stage);
+        instance(&group.stage, index + 1, if repeat { 2 } else { 1 })
+    }
+
+    pub(super) fn record(&mut self, profile: &Profile, page: &Page, live: bool) {
+        let order: Vec<_> = page.sections.iter().map(|s| s.id.clone()).collect();
+        let stable = order.starts_with(&self.sections);
+        if stable {
+            self.sections = order;
+        }
+        self.gaps.clear();
+        for row in &page.events {
+            if live && !row.belongs_to(&profile.proceeding_id) {
+                continue;
+            }
+            let folder = stable.then(|| self.folder(profile, page, row)).flatten();
+            if row.pdfs.is_empty()
+                && row.expects_pdf
+                && !self.entries.iter().any(|doc| doc.event == row.id)
+            {
+                self.gaps.insert(row.id.clone(), "Нет ссылки на PDF.".into());
+            }
+            for href in &row.pdfs {
+                let Ok(link) = pdf::link(&profile.link(), &row.id, href, live) else {
+                    self.gaps.insert(row.id.clone(), "Проверьте ссылку КАД.".into());
+                    continue;
+                };
+                if let Some(doc) = self
+                    .entries
+                    .iter_mut()
+                    .find(|d| d.event == row.id && d.source == link.url)
+                {
+                    doc.published = doc.published.or(row.published);
+                    if doc.folder.is_none() {
+                        doc.folder.clone_from(&folder);
+                    }
+                    continue;
+                }
+                self.entries.push(Document {
+                    event: row.id.clone(),
+                    source: link.url,
+                    original_name: link.name,
+                    title: format!("{} {}", row.date, row.title),
+                    folder: folder.clone(),
+                    published: row.published,
+                    received_at: None,
+                    file: None,
+                    error: folder.is_none().then(|| REVIEW.into()),
+                });
+            }
+        }
+    }
+}
+
+impl Request {
+    fn bind(&self, db: &mut Store, link: &str) -> Result<bool> {
+        let Some(path) = &self.folder else {
+            return Ok(false);
+        };
+        let root = path.canonicalize()?;
+        if !path.symlink_metadata()?.is_dir() {
+            return Ok(false);
+        }
+        let tx = db.case_session()?;
+        let Some(mut case) = Case::read(&tx, link)? else {
+            return Ok(false);
+        };
+        if case.mode != Some(Mode::Monitor) {
+            return Ok(false);
+        }
+        if let Some(bound) = &case.archive.directory {
+            return Ok(bound == &root);
+        }
+        for key in tx.keys()? {
+            if let Some(existing) = Case::read(&tx, &key)?.and_then(|c| c.archive.directory)
+                && (existing.starts_with(&root) || root.starts_with(existing))
+            {
+                return Ok(false);
+            }
+        }
+        case.archive.directory = Some(root);
+        case.save(tx, self, &[])?;
+        Ok(true)
+    }
+
+    pub(super) fn start_downloads(&self, db: &Path, store: &mut Store, view: &mut Value) {
+        if self.pages.is_none() || matches!(self.action, Action::Stop | Action::Mail) {
+            return;
+        }
+        if self.action == Action::Schedule {
+            for case in view["cases"].as_array_mut().into_iter().flatten() {
+                self.launch(db, case);
+            }
+            return;
+        }
+        if view["preview"] == true
+            || view["mode"] != "monitor"
+            || (self.action == Action::Open
+                && (self.mode != Some(Mode::Monitor)
+                    || self.client.as_deref() != view["client"].as_str()))
+        {
+            return;
+        }
+        if self.folder.is_some() && matches!(self.action, Action::Monitor | Action::Open) {
+            let link = view["link"].as_str().unwrap_or_default();
+            if !matches!(self.bind(store, link), Ok(true)) {
+                view["archive_error"] = json!("Не удалось связать папку с делом.");
+                return;
+            }
+            view["archive_bound"] = json!(true);
+            for doc in view["documents"].as_array_mut().into_iter().flatten() {
+                if doc["error"] == UNBOUND {
+                    doc["error"] = json!(WAIT);
+                }
+            }
+        }
+        self.launch(db, view);
+    }
+
+    fn launch(&self, db: &Path, view: &mut Value) {
+        if view["archive_bound"] != true || view["documents"].as_array().is_none_or(Vec::is_empty) {
+            return;
+        }
+        let job = json!({
+            "action": "documents", "query": view["link"], "chat": self.chat, "as_of": self.as_of,
+        });
+        if self.spawn(db, &job).is_err() {
+            view["archive_error"] = json!("Фоновая загрузка не запущена. Повторите проверку.");
+        }
+    }
+
+    // Входной файл команды может быть изменён сразу после её возврата.
+    // Передаём только выбранный ключ и время, без исходного файла или страниц.
+    fn spawn(&self, db: &Path, job: &Value) -> Result<()> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command.args(["case", "-", "--db"]).arg(db);
+        match &self.pages {
+            Some(Pages::Live) => command.arg("--kad-live"),
+            Some(Pages::Local(dir)) => command.arg("--kad-pages").arg(dir),
+            None => return Ok(()),
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        child.stdin.take().ok_or("Нет входа")?.write_all(job.to_string().as_bytes())?;
+        Ok(())
+    }
+}
