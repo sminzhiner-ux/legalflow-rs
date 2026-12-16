@@ -3,6 +3,7 @@
 use super::{BOUNDS, FILE, FORMAT, GUARD, Original, Result, Subject, Warning, number};
 use crate::{Change, Filing, Hearing, Notice, parse};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
+use std::collections::BTreeMap;
 
 const CASE: &str = "Новая информация по делу № ";
 const DOCUMENT: &str = "Суд направил документ по делу № ";
@@ -16,6 +17,7 @@ pub(super) struct Block {
     pub ambiguous: bool,
     pub lines: Vec<String>,
     pub rejected_captions: Vec<String>,
+    pub rejected_fields: BTreeMap<usize, String>,
 }
 
 #[derive(Default)]
@@ -54,6 +56,7 @@ impl Block {
             ambiguous: false,
             lines: Vec::new(),
             rejected_captions: Vec::new(),
+            rejected_fields: BTreeMap::new(),
         }
     }
 
@@ -61,7 +64,7 @@ impl Block {
         self.ambiguous = true;
         // Заголовки дел и сведения об отмене важны для сверки.
         if record_field(text) {
-            self.rejected_captions.push(text.into());
+            self.rejected_fields.insert(self.lines.len(), text.into());
             String::new()
         } else {
             text.to_owned()
@@ -213,22 +216,23 @@ fn record_field(text: &str) -> bool {
     .any(|prefix| text.starts_with(prefix))
 }
 
+// Выделяем адрес из отдельного поля. Принадлежность ссылки делу
+// и допустимость загрузки по-прежнему устанавливает pdf::link.
+pub(super) fn download(line: &str) -> Option<(&str, &str)> {
+    let url = line.strip_prefix("Скачать: ")?;
+    if url.contains(['?', '#']) || url.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let path = url.strip_prefix("https://kad.arbitr.ru/PdfDocument/")?;
+    let (card, tail) = path.split_once('/')?;
+    let (event, file) = tail.split_once('/')?;
+    (parse::id(card) && parse::id(event) && parse::filename(file)).then_some((event, url))
+}
+
 fn original(lines: &[String]) -> Result<(String, Original)> {
     match lines {
-        [download] => {
-            let url = download.strip_prefix("Скачать: ").ok_or(LINK)?;
-            if url.contains(['?', '#']) || url.chars().any(char::is_whitespace) {
-                return Err(LINK);
-            }
-            let path = url
-                .strip_prefix("https://kad.arbitr.ru/PdfDocument/")
-                .ok_or(LINK)?;
-            let (_, tail) = path.split_once('/').ok_or(LINK)?;
-            let (event, _) = tail.split_once('/').ok_or(LINK)?;
-            if !parse::id(event) {
-                return Err(LINK);
-            }
-            // Полную ссылку проверит pdf::link с выбранной карточкой и актом.
+        [line] => {
+            let (event, url) = download(line).ok_or(LINK)?;
             Ok((event.into(), Original::Link(url.into())))
         }
         [document, attachment] => {

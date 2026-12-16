@@ -80,6 +80,8 @@ fn attachment_named_in_a_malformed_row_cannot_go_to_the_other_case() {
         "decision.pdf",
         "Вложение: deci&#8203;sion.pdf",
         "Вложение: deci&shy;sion.pdf",
+        "Скачать: decision.pdf",
+        "Скачать: https://example.org/ Вложение: decision.pdf",
     ] {
         let tmp = setup();
         let root = tmp.path();
@@ -112,9 +114,11 @@ fn an_incomplete_name_across_lines_only_blocks_the_ambiguous_file() {
     for (html, label) in [
         (true, "court\tdecision.pdf"),
         (true, "Вложение: court\n  decision.pdf"),
+        (true, "Скачать: court</td><td>decision.pdf"),
         (false, "Вложение: court\n decision.pdf"),
         (false, "Вложение: court deci\nsion.pdf"),
         (false, "Вложение: court deci\u{200b}sion.pdf"),
+        (false, "Скачать: https://example.org/ Вложение: court decision.pdf"),
     ] {
         let tmp = setup();
         let root = tmp.path();
@@ -137,6 +141,20 @@ fn an_incomplete_name_across_lines_only_blocks_the_ambiguous_file() {
         assert!(text.contains("DTSTART:20300130T080000Z"));
         assert_eq!(run(root, &inbox())["received"], json!([]));
     }
+}
+
+#[test]
+fn a_complete_kad_link_does_not_compete_with_an_attachment_of_the_same_name() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    edit(root, 11, |raw| raw.replace("move.pdf", "decision.pdf"));
+    let reply = root.join("mail/romashka11/a41/decision.pdf");
+    fs::write(reply, sample::pdf("move")).unwrap();
+    let report = run(root, &inbox());
+    assert_eq!(report["review"], json!([]));
+    super::check_documents(root, &report["cases"][0], &report["cases"][1]);
 }
 
 #[test]
@@ -314,17 +332,17 @@ fn competing_attachment_reference_before_retry_stops_both_files_until_restored()
 
     let path = root.join("mail/11.eml");
     let saved = fs::read(&path).unwrap();
-    edit(root, 11, |raw| {
-        raw.replace("Вложение: Запрос.pdf", "Вложение: decision.pdf")
-    });
     let mut retry = inbox();
     retry["action"] = json!("mail_files");
-    let conflict = run(root, &retry);
-    assert!(conflict["cases"][0]["documents"][1]["path"].is_null());
-    assert!(conflict["cases"][1]["documents"][0]["path"].is_null());
-    assert!(!conflict["mail_log"].to_string().contains("ATTACHMENT"));
-    assert_eq!(conflict["received"], json!([]));
-    fs::write(path, saved).unwrap();
+    for claim in ["Вложение: decision.pdf", "Скачать: decision.pdf"] {
+        edit(root, 11, |raw| raw.replace("Вложение: Запрос.pdf", claim));
+        let conflict = run(root, &retry);
+        assert!(conflict["cases"][0]["documents"][1]["path"].is_null());
+        assert!(conflict["cases"][1]["documents"][0]["path"].is_null());
+        assert!(!conflict["mail_log"].to_string().contains("ATTACHMENT"));
+        assert_eq!(conflict["received"], json!([]));
+        fs::write(&path, &saved).unwrap();
+    }
     let restored = run(root, &retry);
     super::check_documents(root, &restored["cases"][0], &restored["cases"][1]);
     assert_eq!(restored["received"], json!([]));

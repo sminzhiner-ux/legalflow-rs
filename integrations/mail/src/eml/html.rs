@@ -47,7 +47,7 @@ impl Table {
                     format!("Скачать: {link}")
                 }
                 Some(_) => block.reject_link(text),
-                None if text.starts_with("Скачать:") => String::new(),
+                None if text.starts_with("Скачать:") => block.reject_link(text),
                 None => text.to_owned(),
             };
             block.lines.push(value);

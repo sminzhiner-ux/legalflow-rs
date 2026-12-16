@@ -35,11 +35,13 @@ fn mentions(blocks: &[bulletin::Block]) -> (BTreeMap<String, usize>, String) {
     let mut names = BTreeMap::new();
     let mut fragments = String::new();
     for block in blocks {
-        for line in &block.lines {
-            if let Some(name) = bulletin::attachment_name(line) {
+        for (index, line) in block.lines.iter().enumerate() {
+            if let Some(rejected) = block.rejected_fields.get(&index) {
+                fragments.push_str(&compact(rejected));
+            } else if let Some(name) = bulletin::attachment_name(line) {
                 *names.entry(visible_name(name)).or_default() += 1;
                 fragments.push('\n');
-            } else if line.starts_with("Скачать: https://") {
+            } else if bulletin::download(line).is_some() {
                 fragments.push('\n');
             } else {
                 fragments.push_str(&compact(line));
