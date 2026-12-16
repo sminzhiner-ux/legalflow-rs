@@ -43,6 +43,18 @@ fn case_details(lines: &[String]) -> bool {
     })
 }
 
+// Неполная строка может запретить привязку, но не подтвердить её.
+// Для принятия документа original по-прежнему требует точную подпись.
+fn possible_attachment(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if let Some((label, name)) = line.split_once(':')
+        && label.trim() == "Вложение"
+    {
+        return Some(name.trim());
+    }
+    parse::filename(line).then_some(line)
+}
+
 impl Block {
     pub fn new(heading: bool) -> Self {
         Self {
@@ -56,7 +68,7 @@ impl Block {
     pub fn rejected_caption(&mut self, text: &str) {
         // Имя из спорной подписи исключает автоматическую привязку файла
         // к другому акту, даже если сама эта запись не поддаётся разбору.
-        if let Some(name) = text.strip_prefix("Вложение: ") {
+        if let Some(name) = possible_attachment(text) {
             self.rejected_names.insert(name.into());
         }
     }
@@ -75,7 +87,7 @@ impl Block {
     pub fn attachment_names(&self) -> impl Iterator<Item = &str> {
         self.lines
             .iter()
-            .filter_map(|line| line.strip_prefix("Вложение: "))
+            .filter_map(|line| possible_attachment(line))
             .chain(self.rejected_names.iter().map(String::as_str))
     }
 

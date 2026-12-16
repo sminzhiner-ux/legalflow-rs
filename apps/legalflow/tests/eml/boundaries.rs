@@ -63,31 +63,69 @@ fn download_requires_its_own_caption_and_never_uses_an_address_from_visible_html
 }
 
 #[test]
-fn attachment_named_in_an_invalid_link_cannot_go_to_the_other_case() {
-    let tmp = setup();
-    let root = tmp.path();
-    run(root, &first());
-    only(root, 11);
-    edit(root, 11, |raw| {
-        let name = "Вложение: decision.pdf";
-        let link = format!("<a href=\"https://example.org/\">{name}</a>");
-        html_only(raw)
-            .replace(name, &link)
-            .replace("Вложение: Запрос.pdf", name)
-    });
-    let report = run(root, &inbox());
-    assert_eq!(report["mail_results"][0]["status"], "Частично");
-    assert_eq!(report["cases"][0]["mail_count"], 1);
-    let first = &report["cases"][0]["documents"];
-    assert_eq!(first.as_array().unwrap().len(), 1);
-    assert_eq!(first[0]["event"], "a41");
-    assert_eq!(report["cases"][1]["documents"], json!([]));
-    assert!(!report.to_string().contains("decision.pdf"));
-    let messages = report["received"].to_string();
-    assert!(messages.contains("DTSTART:20300130T080000Z"));
-    let repeat = run(root, &inbox());
-    assert_eq!(repeat["received"], json!([]));
-    assert_eq!(repeat["cases"], report["cases"]);
+fn attachment_named_in_a_malformed_row_cannot_go_to_the_other_case() {
+    for label in [
+        "<a href=\"https://example.org/\">Вложение: decision.pdf</a>",
+        "Вложение: \n  <a href=\"https://example.org/\">decision.pdf</a>",
+        "Вложение:  decision.pdf",
+        "Вложение :&nbsp;decision.pdf",
+        "Вложение:\tdecision.pdf",
+        "decision.pdf",
+    ] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 11);
+        edit(root, 11, |raw| {
+            html_only(raw)
+                .replace("Вложение: decision.pdf", label)
+                .replace("Вложение: Запрос.pdf", "Вложение: decision.pdf")
+        });
+        let report = run(root, &inbox());
+        assert_eq!(report["mail_results"][0]["status"], "Частично");
+        assert_eq!(report["cases"][0]["mail_count"], 1);
+        let documents = &report["cases"][0]["documents"];
+        assert_eq!(documents.as_array().unwrap().len(), 1);
+        assert_eq!(documents[0]["event"], "a41");
+        assert_eq!(report["cases"][1]["documents"], json!([]));
+        assert!(!report.to_string().contains("decision.pdf"));
+        assert!(!report["mail_log"].to_string().contains("ATTACHMENT"));
+        let messages = report["received"].to_string();
+        assert!(messages.contains("DTSTART:20300130T080000Z"));
+        let repeat = run(root, &inbox());
+        assert_eq!(repeat["received"], json!([]));
+        assert_eq!(repeat["cases"], report["cases"]);
+    }
+}
+
+#[test]
+fn two_mime_parts_claiming_the_same_name_cannot_choose_files_by_header_order() {
+    for conflicting_header in [true, false] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 11);
+        edit(root, 11, |mut raw| {
+            if conflicting_header {
+                let mime = "Content-Type: application/pdf";
+                let end = raw.rfind(mime).unwrap() + mime.len();
+                raw.insert_str(end, "; name=\"decision.pdf\"");
+            } else {
+                raw = raw.replace("decision.pdf", "court decision.pdf");
+                let start = raw.rfind("filename=").unwrap();
+                let end = start + raw[start..].find('\n').unwrap();
+                raw.replace_range(start..end, "filename=\"court  decision.pdf\"");
+            }
+            raw
+        });
+        let report = run(root, &inbox());
+        assert_eq!(report["mail_results"][0]["status"], "Частично");
+        assert_eq!(report["cases"][0]["mail_count"], 1);
+        assert_eq!(report["cases"][0]["documents"][0]["event"], "a41");
+        assert_eq!(report["cases"][1]["documents"], json!([]));
+        assert!(!report["mail_log"].to_string().contains("ATTACHMENT"));
+        assert_eq!(run(root, &inbox())["received"], json!([]));
+    }
 }
 
 #[test]

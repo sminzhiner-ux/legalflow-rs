@@ -11,6 +11,45 @@ fn pdfs<'m>(message: &'m Message<'_>) -> impl Iterator<Item = MessagePart<'m>> {
         .filter(|part| part.is_content_type("application", "pdf"))
 }
 
+// Разметка письма может менять число видимых пробелов. Это только ключ
+// проверки неоднозначности. С частью MIME сравниваем исходное имя целиком.
+fn visible_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+type Files<'m> = BTreeMap<String, Option<MessagePart<'m>>>;
+
+fn index<'m>(message: &'m Message<'_>) -> Files<'m> {
+    let mut files = BTreeMap::new();
+    for part in pdfs(message) {
+        let Some(name) = part.attachment_name() else {
+            continue;
+        };
+        // Если filename и name расходятся, ни одно из двух имён
+        // не может служить уникальной ссылкой из текста письма.
+        if let Some(other) = part.content_type().and_then(|c| c.attribute("name"))
+            && other != name
+        {
+            files.insert(visible_name(name), None);
+            files.insert(visible_name(other), None);
+            continue;
+        }
+        files
+            .entry(visible_name(name))
+            .and_modify(|file| *file = None)
+            .or_insert(Some(part));
+    }
+    files
+}
+
+fn exact<'m>(files: &Files<'m>, name: &str) -> Option<MessagePart<'m>> {
+    files
+        .get(&visible_name(name))
+        .copied()
+        .flatten()
+        .filter(|p| p.attachment_name() == Some(name))
+}
+
 pub(super) fn associate(
     message: &Message<'_>,
     blocks: &[bulletin::Block],
@@ -26,7 +65,7 @@ pub(super) fn associate(
     // принадлежность файла может казаться однозначной из-за ошибки в дате.
     let mut names = BTreeMap::new();
     for name in blocks.iter().flat_map(bulletin::Block::attachment_names) {
-        *names.entry(name).or_insert(0) += 1;
+        *names.entry(visible_name(name)).or_insert(0) += 1;
     }
     let mut events = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
@@ -38,6 +77,7 @@ pub(super) fn associate(
             conflicts.insert(key);
         }
     }
+    let files = index(message);
     let mut listed = BTreeSet::new();
     for (row, mut notice) in parsed.rows {
         let key = (notice.number.clone(), notice.event.clone());
@@ -54,14 +94,8 @@ pub(super) fn associate(
             letter.notices.push(notice);
             continue;
         };
-        let mut matches = pdfs(message).filter(|p| p.attachment_name() == Some(name.as_str()));
-        if names.get(name.as_str()) == Some(&1)
-            && let Some(part) = matches.next()
-            && matches.next().is_none()
-            && part
-                .content_type()
-                .and_then(|c| c.attribute("name"))
-                .is_none_or(|n| n == name)
+        if names.get(&visible_name(name)) == Some(&1)
+            && let Some(part) = exact(&files, name)
         {
             notice.original = Original::Embedded {
                 name: name.clone(),
@@ -76,7 +110,8 @@ pub(super) fn associate(
             reason: FILE,
         });
     }
-    if pdfs(message).any(|p| p.attachment_name().is_none_or(|n| !names.contains_key(n))) {
+    let absent = |name: &str| !names.contains_key(&visible_name(name));
+    if pdfs(message).any(|p| p.attachment_name().is_none_or(absent)) {
         letter.warnings.push(Warning {
             number: None,
             row: 0,
@@ -88,9 +123,7 @@ pub(super) fn associate(
 
 impl Opened {
     pub fn attachment(&self, name: &str) -> Result<Vec<u8>> {
-        let part = pdfs(&self.message)
-            .find(|p| p.attachment_name() == Some(name))
-            .ok_or(FILE)?;
+        let part = exact(&index(&self.message), name).ok_or(FILE)?;
         let (bytes, errors) = part.decoded_checked();
         if errors.is_empty() && bytes.len() <= 32 * 1024 * 1024 {
             Ok(bytes.into_owned())
