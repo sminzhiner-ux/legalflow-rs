@@ -7,7 +7,7 @@ const buyer = "00000000-0000-4000-8000-000000000018";
 const seller = "00000000-0000-4000-8000-000000000019";
 
 function page(mode) {
-    if (mode === "picture_timeout") return "<p>Введите текст с картинки</p>";
+    if (mode === "picture_timeout") return '<meta charset="utf-8"><p>Введите текст с картинки</p>';
     const header = (key, date) => `<div class="js-chrono-item-header" data-id="${key}" data-court="demo">
         <div class="js-collapse" onclick="expand(this.parentElement)"><div class="l-col">
         <strong>Первая инстанция</strong> ${date}</div>
