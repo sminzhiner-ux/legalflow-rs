@@ -80,17 +80,21 @@ impl Case {
             .filter(|s| s.review.is_none() && s.event.hearing.is_some())
             .map(|s| &s.event)
             .collect();
-        for question in &self.mail_questions {
-            for (id, order) in question.targets(&facts) {
+        // Список только пополняется. Две строки одного письма с одной датой
+        // должны иметь разные основания и при восстановлении истории.
+        for (index, question) in self.mail_questions.iter().enumerate() {
+            let (targets, resolved_by) = question.targets(&facts);
+            for (id, order) in targets {
                 reviews.push((
                     id,
                     Review {
                         source: Source::Mail,
-                        reference: format!("Письмо № {}", question.uid),
+                        reference: format!("Письмо № {}, основание {}", question.uid, index + 1),
                         received_at: question.received_at,
                         act_date: question.act_date,
                         through_order: order,
                         reason: question.reason,
+                        resolved_by: resolved_by.clone(),
                     },
                 ));
             }
@@ -99,17 +103,22 @@ impl Case {
 }
 
 impl Question {
-    fn targets(&self, facts: &[&Event]) -> BTreeMap<String, u32> {
+    fn targets(&self, facts: &[&Event]) -> (BTreeMap<String, u32>, Option<String>) {
         let mut same_act = BTreeMap::new();
         let mut possible = BTreeMap::<String, u32>::new();
+        let mut resolved_by = None;
         for e in facts.iter().filter(|e| e.instance == self.instance) {
             let Some(h) = &e.hearing else {
                 continue;
             };
             let direct = e.id.rsplit(':').next() == Some(self.event.as_str());
-            if direct && self.cancellation && matches!(h.decision, Decision::Cancelled {}) {
-                // Из карточки уже известно, какое именно заседание отменено.
-                return BTreeMap::new();
+            if direct
+                && self.cancellation
+                && e.date == self.act_date
+                && matches!(h.decision, Decision::Cancelled {})
+            {
+                // Уточнение должно дойти и до остальных возможных заседаний.
+                resolved_by = Some(e.id.clone());
             }
             let Decision::Scheduled { local, zone, .. } = &h.decision else {
                 continue;
@@ -126,10 +135,11 @@ impl Question {
                 *order = (*order).max(h.order);
             }
         }
-        if same_act.is_empty() && (self.cancellation || possible.len() == 1) {
-            possible
+        let indirect = same_act.is_empty() && (self.cancellation || possible.len() == 1);
+        if resolved_by.is_some() || indirect {
+            (possible, resolved_by)
         } else {
-            same_act
+            (same_act, None)
         }
     }
 }

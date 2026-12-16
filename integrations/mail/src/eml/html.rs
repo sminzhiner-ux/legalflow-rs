@@ -1,12 +1,13 @@
 //! В учебной таблице одна строка описывает один акт. Содержимое соседних
 //! ячеек не склеиваем. Браузера, выполнения сценариев и запросов ресурсов нет.
-use super::bulletin::Block;
+use super::bulletin::{Block, record_field};
 use html5gum::{Token, Tokenizer};
 
 #[derive(Default)]
 struct Table {
     blocks: Vec<Block>,
     cell: String,
+    caption: String,
     href: Option<String>,
 }
 
@@ -31,19 +32,28 @@ impl Table {
     fn finish(&mut self, name: &str) -> Option<()> {
         if matches!(name, "p" | "td" | "h2") {
             let text = self.cell.trim();
+            let caption = self.caption.trim();
             let block = self.blocks.last_mut()?;
             let value = match self.href.take() {
-                Some(link) if text == "Скачать" && !link.is_empty() => {
+                Some(link) if text == "Скачать" && caption == text && !link.is_empty() => {
                     format!("Скачать: {link}")
                 }
                 Some(_) => {
                     block.ambiguous = true;
-                    text.to_owned()
+                    // Видимые заголовки дел и сведения об отмене важны для
+                    // сверки. Реквизиты документа из подписи не извлекаем.
+                    if record_field(text) {
+                        String::new()
+                    } else {
+                        text.to_owned()
+                    }
                 }
+                None if text.starts_with("Скачать:") => String::new(),
                 None => text.to_owned(),
             };
             block.lines.push(value);
             self.cell.clear();
+            self.caption.clear();
         }
         Some(())
     }
@@ -81,6 +91,9 @@ pub(super) fn blocks(html: &str) -> Option<Vec<Block>> {
             }
             Token::String(s) => {
                 let text = std::str::from_utf8(&s.value).ok()?;
+                if stack.last().is_some_and(|name| name == "a") {
+                    table.caption.push_str(text);
+                }
                 if matches!(
                     stack.last().map(String::as_str),
                     Some("p" | "td" | "h2" | "a" | "span" | "b" | "strong")

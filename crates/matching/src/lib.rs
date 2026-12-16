@@ -38,6 +38,8 @@ pub struct Review {
     pub act_date: NaiveDate,
     pub through_order: u32,
     pub reason: Reason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -73,7 +75,7 @@ pub struct Record {
 
 pub struct History {
     hearing: Hearing,
-    review_through: Option<(NaiveDate, Reason)>,
+    reviews: BTreeMap<(Source, String), (NaiveDate, Reason)>,
     legacy: BTreeMap<String, u32>,
     records: Vec<(Record, Link)>,
 }
@@ -97,7 +99,7 @@ impl History {
     pub fn new(id: Identity) -> Result<Self, &'static str> {
         Ok(Self {
             hearing: Hearing::new(id)?,
-            review_through: None,
+            reviews: BTreeMap::new(),
             legacy: BTreeMap::new(),
             records: Vec::new(),
         })
@@ -119,6 +121,10 @@ impl History {
     }
 
     pub fn needs_review(&self, review: &Review) -> bool {
+        if review.resolved_by.is_some() {
+            return self.reviews.get(&(review.source, review.reference.clone()))
+                == Some(&(review.act_date, review.reason));
+        }
         let Some(current) = self.hearing.current_order() else {
             return false;
         };
@@ -130,21 +136,33 @@ impl History {
             })
     }
 
+    fn sync_reviews(&mut self, order: u32) {
+        let reason = self
+            .reviews
+            .values()
+            .max_by_key(|(date, _)| *date)
+            .map(|(_, reason)| reason.message());
+        self.hearing.set_review(order, reason);
+    }
+
     pub fn apply(&mut self, entry: Entry) -> Result<Option<Change>, &'static str> {
         let record = match entry {
             Entry::Review(review) => {
-                if !valid(&review.reference) || review.through_order > MAX_ORDER {
+                if !valid(&review.reference)
+                    || review.through_order > MAX_ORDER
+                    || review.resolved_by.as_deref().is_some_and(|id| !valid(id))
+                {
                     return Err("Проверьте основание сверки");
                 }
                 if self.needs_review(&review) {
                     let order = self.hearing.current_order().unwrap_or(review.through_order);
-                    self.hearing.dispute_order(order, review.reason.message());
-                    if self
-                        .review_through
-                        .is_none_or(|(day, _)| day < review.act_date)
-                    {
-                        self.review_through = Some((review.act_date, review.reason));
+                    let key = (review.source, review.reference);
+                    if review.resolved_by.is_some() {
+                        self.reviews.remove(&key);
+                    } else {
+                        self.reviews.insert(key, (review.act_date, review.reason));
                     }
+                    self.sync_reviews(order);
                 }
                 return Ok(None);
             }
@@ -169,14 +187,12 @@ impl History {
             Ok(Matched { report, warning }) => {
                 // Пришедшая позднее копия более раннего назначения не
                 // объясняет противоречие или возможную последующую отмену.
-                if let Some((day, reason)) = self.review_through
-                    && self.hearing.current_order() < Some(report.order)
-                {
-                    if record.act_date <= day && !matches!(report.decision, Decision::Cancelled {})
-                    {
-                        self.hearing.dispute_order(report.order, reason.message());
-                    } else {
-                        self.review_through = None;
+                if self.hearing.current_order() < Some(report.order) {
+                    self.reviews.retain(|_, (day, _)| {
+                        record.act_date <= *day && !matches!(report.decision, Decision::Cancelled {})
+                    });
+                    if !self.reviews.is_empty() {
+                        self.sync_reviews(report.order);
                     }
                 }
                 (self.hearing.apply(report)?, Link::Confirmed { warning })

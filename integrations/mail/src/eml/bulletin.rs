@@ -183,6 +183,18 @@ fn transfer(line: &str, title: &str) -> Option<Hearing> {
     Some(Hearing::Transfer { previous, change })
 }
 
+pub(super) fn record_field(text: &str) -> bool {
+    [
+        "Документ №",
+        "Вложение:",
+        "Скачать:",
+        "Перенесено",
+        "Заседание:",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
 fn original(lines: &[String]) -> Result<(String, Original)> {
     match lines {
         [download] => {
@@ -229,15 +241,7 @@ impl CaseBlock {
         if !field(kind)
             || !field(result)
             || result.contains(" от ")
-            || [
-                "Документ №",
-                "Вложение:",
-                "Скачать:",
-                "Перенесено",
-                "Заседание:",
-            ]
-            .iter()
-            .any(|prefix| result.starts_with(prefix))
+            || record_field(result)
         {
             return Err(BOUNDS);
         }

@@ -184,10 +184,7 @@ fn two_new_mail_uids_with_contradictory_kinds_do_not_borrow_an_act_id() {
     }
 }
 
-#[test]
-fn a_corrected_second_session_at_the_old_time_is_also_a_candidate() {
-    let tmp = setup();
-    let root = tmp.path();
+fn two_sessions() -> Value {
     let mut input = first();
     let events = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
     let mut other = events.last().unwrap().clone();
@@ -195,7 +192,14 @@ fn a_corrected_second_session_at_the_old_time_is_also_a_candidate() {
     other["hearing"]["id"] = json!("other");
     other["hearing"]["decision"]["local"] = json!("2030-01-29T11:00:00");
     events.push(other);
-    run(root, &input);
+    input
+}
+
+#[test]
+fn a_corrected_second_session_at_the_old_time_is_also_a_candidate() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &two_sessions());
     let edit = serde_json::from_value(json!({
         "act_id":"b40", "edited_at":"2030-01-15T08:30:00Z", "author":"Юрист",
         "action":{"kind":"manual", "local":"2030-01-28T11:00:00"}
@@ -292,6 +296,60 @@ fn cancel_without_time(root: &Path) {
         );
         raw.replace("a41", "a42")
     });
+}
+
+#[test]
+fn clarified_cancellation_releases_only_the_unaffected_session_and_only_its_own_hold() {
+    for kad_first in [false, true] {
+        for (second, same_date) in [(false, true), (true, true), (false, false)] {
+            let tmp = setup();
+            let root = tmp.path();
+            let mut input = two_sessions();
+            run(root, &input);
+            let original = calendar(root, "other").unwrap();
+            assert!(original.contains("DTSTART:20300129T080000Z"));
+            cancel_without_time(root);
+            if second {
+                edit(root, 17, |raw| {
+                    let start = raw.find("Определение от").unwrap();
+                    let another = raw[start..].replace("a42", "a43");
+                    format!("{raw}\n{another}")
+                });
+            }
+            input["action"] = json!("poll");
+            input["query"] = json!("https://kad.arbitr.ru/Card/romashka11.first.demo");
+            input["as_of"] = if kad_first {
+                json!("2030-01-15T09:00:00Z")
+            } else {
+                json!("2030-01-15T11:00:00Z")
+            };
+            let events = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
+            let date = if same_date {
+                "2030-01-15"
+            } else {
+                "2030-01-14"
+            };
+            events.push(json!({
+                "id":"a42","date":date,"title":"Определение об отмене судебного заседания",
+                "hearing":{"id":"session","order":3,"decision":{"kind":"cancelled"}}
+            }));
+            if kad_first {
+                run(root, &input);
+            }
+            let mail = run(root, &inbox());
+            assert!(!mail["received"].to_string().contains("BEGIN:VCALENDAR"));
+            if !kad_first {
+                assert!(calendar(root, "session").is_none());
+                assert!(calendar(root, "other").is_none());
+                let poll = run(root, &input);
+                assert!(!poll["received"].to_string().contains("BEGIN:VCALENDAR"));
+            }
+            assert_eq!(run(root, &inbox())["received"], json!([]));
+            assert!(calendar(root, "session").is_none());
+            let expected = (same_date && !second).then_some(original);
+            assert_eq!(calendar(root, "other"), expected);
+        }
+    }
 }
 
 #[test]

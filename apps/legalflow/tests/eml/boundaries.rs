@@ -32,6 +32,37 @@ fn case_details_inside_a_row_end_the_previous_group() {
 }
 
 #[test]
+fn download_requires_its_own_caption_and_never_uses_an_address_from_visible_html() {
+    let url = "https://kad.arbitr.ru/PdfDocument/romashka11/a41/move.pdf";
+    let marker = "private-example";
+    let label = format!("Скачать: {}", url.replace("a41", marker));
+    let valid = format!("<a href=\"{url}\">Скачать</a>");
+    for invalid in [
+        format!("Скачать<a href=\"{url}\"></a>"),
+        format!("<a href=\"{url}\">{label}</a>"),
+        label,
+    ] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 11);
+        edit(root, 11, |s| html_only(s).replace(&valid, &invalid));
+        let report = run(root, &inbox());
+        assert_eq!(report["mail_results"][0]["status"], "Частично");
+        assert_eq!(report["calls"], json!(["Почта"]));
+        assert_eq!(report["cases"][0]["mail_count"], 1);
+        assert_eq!(report["cases"][0]["documents"][0]["event"], "701");
+        assert_eq!(report["cases"][1]["documents"][0]["event"], "902");
+        assert!(!report.to_string().contains(marker));
+        let repeat = run(root, &inbox());
+        assert_eq!(repeat["review"], report["review"]);
+        assert!(!repeat.to_string().contains(marker));
+        let db = fs::read(root.join("db")).unwrap();
+        assert!(!db.windows(marker.len()).any(|w| w == marker.as_bytes()));
+    }
+}
+
+#[test]
 fn a_link_cannot_disguise_a_possible_cancellation_as_an_ordinary_act() {
     let tmp = setup();
     let root = tmp.path();

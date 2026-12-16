@@ -300,6 +300,7 @@ impl Case {
                                 act_date: event.date,
                                 through_order: session.order,
                                 reason: Reason::Act,
+                                resolved_by: None,
                             },
                         ));
                     } else {
