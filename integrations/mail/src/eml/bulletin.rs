@@ -226,7 +226,14 @@ pub(super) fn download(line: &str) -> Option<(&str, &str)> {
     let path = url.strip_prefix("https://kad.arbitr.ru/PdfDocument/")?;
     let (card, tail) = path.split_once('/')?;
     let (event, file) = tail.split_once('/')?;
-    (parse::id(card) && parse::id(event) && parse::filename(file)).then_some((event, url))
+    if !parse::id(card) || !parse::id(event) {
+        return None;
+    }
+    // Расширение и длину имени можно проверять только после декодирования.
+    if file.is_empty() || file.contains(['/', '\\', ':']) {
+        return None;
+    }
+    Some((event, url))
 }
 
 fn original(lines: &[String]) -> Result<(String, Original)> {

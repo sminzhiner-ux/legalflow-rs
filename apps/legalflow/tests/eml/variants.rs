@@ -187,7 +187,7 @@ fn authentication_is_external_and_rejection_precedes_body_and_attachments() {
 
 #[test]
 fn unsafe_url_or_different_html_version_does_not_change_other_acts() {
-    for scenario in ["host", "query", "foreign", "html"] {
+    for scenario in ["host", "query", "foreign", "separator", "html"] {
         let tmp = setup();
         let root = tmp.path();
         run(root, &first());
@@ -196,6 +196,7 @@ fn unsafe_url_or_different_html_version_does_not_change_other_acts() {
             "host" => raw.replace("kad.arbitr.ru", "kad.arbitr.ru.untrusted.invalid"),
             "query" => raw.replace("move.pdf", "move.pdf?private-example"),
             "foreign" => raw.replace("romashka11/a41", "second/private-example"),
+            "separator" => raw.replace("move.pdf", "private-example%2Fmove.pdf"),
             _ => raw.replacen("30.01.2030 11:00", "30.01.2030 12:00", 1),
         });
         let report = run(root, &inbox());

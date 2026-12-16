@@ -118,7 +118,10 @@ fn an_incomplete_name_across_lines_only_blocks_the_ambiguous_file() {
         (false, "Вложение: court\n decision.pdf"),
         (false, "Вложение: court deci\nsion.pdf"),
         (false, "Вложение: court deci\u{200b}sion.pdf"),
-        (false, "Скачать: https://example.org/ Вложение: court decision.pdf"),
+        (
+            false,
+            "Скачать: https://example.org/ Вложение: court decision.pdf",
+        ),
     ] {
         let tmp = setup();
         let root = tmp.path();
@@ -144,17 +147,31 @@ fn an_incomplete_name_across_lines_only_blocks_the_ambiguous_file() {
 }
 
 #[test]
-fn a_complete_kad_link_does_not_compete_with_an_attachment_of_the_same_name() {
-    let tmp = setup();
-    let root = tmp.path();
-    run(root, &first());
-    only(root, 11);
-    edit(root, 11, |raw| raw.replace("move.pdf", "decision.pdf"));
-    let reply = root.join("mail/romashka11/a41/decision.pdf");
-    fs::write(reply, sample::pdf("move")).unwrap();
-    let report = run(root, &inbox());
-    assert_eq!(report["review"], json!([]));
-    super::check_documents(root, &report["cases"][0], &report["cases"][1]);
+fn kad_checks_the_decoded_name_separately_from_the_attachment() {
+    let encoded = format!("{}.pdf", "%D0%90".repeat(42));
+    let decoded = format!("{}.pdf", "А".repeat(42));
+    for (url_name, filename) in [
+        ("decision.pdf", "decision.pdf"),
+        ("move%2Epdf", "move.pdf"),
+        (encoded.as_str(), decoded.as_str()),
+    ] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 11);
+        edit(root, 11, |raw| raw.replace("move.pdf", url_name));
+        let reply = root.join("mail/romashka11/a41").join(filename);
+        fs::write(reply, sample::pdf("move")).unwrap();
+        let report = run(root, &inbox());
+        assert_eq!(report["review"], json!([]));
+        let cases = &report["cases"];
+        assert_eq!(cases[0]["documents"][0]["original_name"], filename);
+        super::check_documents(root, &cases[0], &cases[1]);
+        let text = report["received"].to_string();
+        assert_eq!(text.matches("BEGIN:VCALENDAR").count(), 1);
+        assert!(text.contains("DTSTART:20300130T080000Z"));
+        assert_eq!(run(root, &inbox())["received"], json!([]));
+    }
 }
 
 #[test]
