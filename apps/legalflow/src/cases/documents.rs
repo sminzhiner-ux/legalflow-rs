@@ -116,7 +116,11 @@ impl Archive {
     }
 
     pub(super) fn fill_sections(&mut self, page: &Page) {
-        let prior = page.sections.iter().map(|s| &s.id).take(self.sections.len());
+        let prior = page
+            .sections
+            .iter()
+            .map(|s| &s.id)
+            .take(self.sections.len());
         if self.layout.is_empty() && prior.eq(&self.sections) {
             self.remember_sections(page);
         }
