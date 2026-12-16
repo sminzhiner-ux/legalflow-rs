@@ -338,6 +338,7 @@ fn cancellation_with_new_date_preserves_history_until_corrected() {
         ("2030-01-15T09:05:00Z", "revoked_conflict_hearing"),
         ("2030-01-15T09:06:00Z", "revoked_combined_hearing"),
         ("2030-01-15T09:07:00Z", "revoked_split_hearing"),
+        ("2030-01-15T09:08:00Z", "revoked_title_hearing"),
     ] {
         let report = read(dir, &schedule(at), mode);
         let case = &report["cases"][0];

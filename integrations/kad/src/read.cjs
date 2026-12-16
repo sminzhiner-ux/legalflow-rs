@@ -60,12 +60,6 @@ async function connect() {
     const page = await context.newPage();
     page.on("popup", popup => { network = true; void popup.close().catch(() => {}); });
     page.on("dialog", dialog => { blocked = true; void dialog.dismiss().catch(() => {}); });
-    try {
-        await page.goto(input.address, {waitUntil: "domcontentloaded", timeout: 20000});
-    } catch {
-        network = true;
-        throw Error();
-    }
     return page;
 }
 
@@ -166,6 +160,11 @@ async function main() {
     const timer = setTimeout(() => { if (browser) void browser.close().catch(() => {}); }, 100000);
     try {
         page = await connect();
+        // Сохраняем доступ к уже видимой странице даже при сбое навигации.
+        await page.goto(input.address, {waitUntil: "domcontentloaded", timeout: 20000}).catch(error => {
+            network = true;
+            throw error;
+        });
         const cards = await load(page);
         response = {status: "ok", cards};
     } catch (cause) {

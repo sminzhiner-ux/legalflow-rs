@@ -10,8 +10,22 @@ module.exports = function inspect({ section, target, action, expected }) {
     const fail = {status: "incomplete"};
     const loading = {status: "pending"};
     if (!document.body) return loading;
-    const challenge = /captcha|капч[аи]|подтвердите,? что вы|не робот|провер[кя][а-я]* браузер|проверка безопасности|доступ ограничен|введите\s+текст\s+с\s+картинки/i;
-    if (challenge.test(document.body.innerText) ||
+    const challenge = /captcha|капч[аи]|подтвердите,? что вы|не робот|провер[кя][а-я]* браузер|проверка безопасности|доступ ограничен/i;
+    const bodyText = document.body.innerText;
+    const picture = /введите\s+текст\s+с\s+картинки/i;
+    // В innerText остаются и прозрачные заготовки. Проверяем видимость
+    // узлов самой подсказки, включая текст, разбитый между элементами.
+    function picturePrompt() {
+        if (!picture.test(bodyText)) return false;
+        const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const parts = [];
+        while (nodes.nextNode()) {
+            const node = nodes.currentNode;
+            if (node.data.trim() && visible(node.parentElement)) parts.push(node.data);
+        }
+        return picture.test(parts.join(" ")) || picture.test(parts.join(""));
+    }
+    if (challenge.test(bodyText) || picturePrompt() ||
         shown(document, "iframe, form, [id], [class]").some(el =>
             /captcha|challenge|smartcaptcha|^confirm$/i.test([el.id, el.className,
                 el.getAttribute("src"), el.getAttribute("action")].join(" ").trim()))) {

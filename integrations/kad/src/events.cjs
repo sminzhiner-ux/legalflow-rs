@@ -21,7 +21,8 @@ function appointment(row, courtZone, event) {
     if (!lines.length && !cancel && !move && !scheduled && row.kind !== "Судебное заседание") return;
     const unclear = {kind: "unclear"};
     // Не теряем известную дату, когда часы или пояс ещё требуют сверки.
-    const days = row.details.flatMap(t => t.match(/\d\d\.\d\d\.\d{4}/g) || []).map(iso).sort();
+    const evidence = [row.title, ...row.details];
+    const days = evidence.flatMap(t => t.match(/\d\d\.\d\d\.\d{4}/g) || []).map(iso).sort();
     if (days.length) event.slot = {local: days.at(-1), zone: "время требует сверки"};
     if (!/^(Определение|Судебное заседание|Решение|Постановление)$/i.test(row.kind)) return unclear;
     if (cancel) return {kind: "cancelled"};
@@ -32,9 +33,9 @@ function appointment(row, courtZone, event) {
     const match = /^Дата и время судебного заседания:?\s+(\d\d\.\d\d\.\d{4}),?\s+([01]\d|2[0-3]):([0-5]\d)(?:\s+(МСК))?(?:,\s*(зал(?: судебных заседаний)?\s*(?:№\s*)?[\dа-яa-z.-]+))?$/i.exec(lines[0]);
     if (!match) return unclear;
     const [, day, hour, minute, msk, room] = match;
-    // Другая строка может уточнять часы без стандартной подписи поля КАД.
-    for (const detail of row.details) {
-        for (const time of detail.matchAll(/\b(\d{1,2})\s*:\s*(\d\d)\b/g)) {
+    // Сверяем часы и в заголовке, и в дополнительных строках без подписи поля КАД.
+    for (const line of evidence) {
+        for (const time of line.matchAll(/\b(\d{1,2})\s*:\s*(\d\d)\b/g)) {
             if (Number(time[1]) !== Number(hour) || time[2] !== minute) return unclear;
         }
     }

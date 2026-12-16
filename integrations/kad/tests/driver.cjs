@@ -62,17 +62,19 @@ function history(mode, key, n) {
         '<div style="opacity:0"><span>Введите текст с картинки</span></div>' + initial + pager;
     if (mode.startsWith("revoked")) {
         const hearing = mode.endsWith("_hearing");
-        const title = hearing && mode !== "revoked_conflict_hearing" ?
-            "Судебное заседание" : "Об отмене судебного заседания";
         const date = "Дата и время судебного заседания 30.01.2030, 11:00 МСК";
         const alternative = "Судебное заседание 30.01.2030 в 11:00, зал 7";
         const cancelled = "Судебное заседание отменено";
+        let title = hearing && mode !== "revoked_conflict_hearing" ?
+            "Судебное заседание" : "Об отмене судебного заседания";
+        if (mode === "revoked_title_hearing") title = cancelled + ". " + alternative;
         const details = {
             revoked_conflict: date,
             revoked_conflict_hearing: alternative,
+            revoked_title_hearing: "",
             revoked_combined_hearing: cancelled + ". " + alternative,
             revoked_split_hearing: cancelled + '.</p><p class="additional-info">' + date
-        }[mode] || cancelled;
+        }[mode] ?? cancelled;
         return row("00000000-0000-4000-8000-000000000041", "14.01.2030",
             hearing ? "Судебное заседание" : "Определение", title, details) + initial + pager;
     }
