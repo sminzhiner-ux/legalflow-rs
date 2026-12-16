@@ -2,6 +2,9 @@ use super::{control, file, only, pages, request, run, schedule};
 use serde_json::json;
 use std::fs;
 
+#[path = "chronology/originals.rs"]
+mod originals;
+
 const PUBLIC: &str = "https://kad.arbitr.ru/Card/00000000-0000-4000-8000-000000000015";
 const SNAPSHOT: &str = "00000000-0000-4000-8000-000000000015.html";
 const SOURCE: &str =
@@ -33,7 +36,8 @@ fn late_original_does_not_repeat_the_move() {
     fs::write(&path, changed()).unwrap();
     let moved = run(dir, &schedule("2030-01-15T09:00:00Z"));
     assert!(file(&moved).contains("DTSTART:20300130T080000Z"));
-    let link = r#"<a href="/PdfDocument/00000000-0000-4000-8000-000000000015/a41/order.pdf">PDF</a>"#;
+    let link =
+        r#"<a href="/PdfDocument/00000000-0000-4000-8000-000000000015/a41/order.pdf">PDF</a>"#;
     let late = changed().replace(CHANGE, &CHANGE.replace("</div>", &format!("{link}</div>")));
     fs::write(&path, late).unwrap();
     let result = run(dir, &schedule("2030-01-15T15:00:00Z"));

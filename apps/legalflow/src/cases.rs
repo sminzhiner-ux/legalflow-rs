@@ -24,6 +24,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 enum Action {
     Open,
     Monitor,
+    Stop,
     Poll,
     Schedule,
     Mail,
@@ -234,6 +235,14 @@ impl Request {
                         return Ok(json!({"warning": "Сначала выберите дело и клиента."}));
                     };
                     let controlled = case.mode == Some(Mode::Monitor);
+                    if action == Action::Stop {
+                        let mut case = case;
+                        if controlled {
+                            case.mode = Some(Mode::MailOnly);
+                            case.save(tx, self, &[])?;
+                        }
+                        return Ok(case.view(self.as_of, false));
+                    }
                     if (action == Action::Poll && !controlled)
                         || (action == Action::Monitor && controlled && case.kad.success().is_some())
                         || (action == Action::Mail && case.mode.is_none())

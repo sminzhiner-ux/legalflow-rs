@@ -40,6 +40,9 @@ fn run(dir: &Path, input: &Value) -> Value {
     if input.get("cards").is_none() {
         cmd.arg("--kad-pages").arg(dir);
     }
+    if input["action"] == "open" && dir.join("Дело").is_dir() {
+        cmd.arg("--case-dir").arg(dir.join("Дело"));
+    }
     let output = cmd.output().unwrap();
     assert!(
         output.status.success(),

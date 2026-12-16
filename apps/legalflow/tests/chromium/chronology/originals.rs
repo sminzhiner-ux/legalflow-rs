@@ -1,0 +1,113 @@
+use super::{CHANGE, PUBLIC, SNAPSHOT, SOURCE, changed, control, file, pages, request, run, schedule};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+
+fn pdf(mark: &str) -> Vec<u8> {
+    let mut text = format!("%PDF-1.4\n%{mark}\n");
+    let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+    for (index, entry) in [
+        "/Type /Catalog /Pages 2 0 R",
+        "/Type /Pages /Count 1 /Kids [3 0 R]",
+        "/Type /Page /Parent 2 0 R /MediaBox [0 0 100 100]",
+    ]
+    .iter()
+    .enumerate()
+    {
+        table.push_str(&format!("{:010} 00000 n \n", text.len()));
+        text.push_str(&format!("{} 0 obj\n<<{entry}>>\nendobj\n", index + 1));
+    }
+    let xref = text.len();
+    format!("{text}{table}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+        .into_bytes()
+}
+
+fn linked(html: &str, event: &str, name: &str) -> String {
+    let id = SNAPSHOT.trim_end_matches(".html");
+    let before = format!(r#"data-id="{event}" "#);
+    let (head, rest) = html.split_once(&before).unwrap();
+    let link = format!(r#"<a href="/PdfDocument/{id}/{event}/{name}">PDF</a>"#);
+    format!("{head}{before}{}", rest.replacen("</div>", &format!("{link}</div>"), 1))
+}
+
+fn task(link: &Value, action: &str) -> Value {
+    let mut query = request();
+    query["action"] = json!(action);
+    query["query"] = link.clone();
+    query["as_of"] = json!("2030-01-15T15:05:00Z");
+    query
+}
+
+fn saved(dir: &Path, doc: &Value) -> Vec<u8> {
+    fs::read(dir.join("Дело").join(doc["path"].as_str().unwrap())).unwrap()
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn background_archive_recovers_only_gaps_and_never_repeats_the_move() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let acts = dir.join("Дело/03 Суд/03 Первая инстанция повторно/Судебные акты");
+    fs::create_dir_all(&acts).unwrap();
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, linked(SOURCE, "a40", "initial.pdf")).unwrap();
+    let mut preview = request();
+    preview["query"] = json!(PUBLIC);
+    assert_eq!(run(dir, &preview)["kad_count"], 40);
+    assert_eq!(fs::read_dir(&acts).unwrap().count(), 0);
+    let initial = control(dir, PUBLIC);
+    assert!(file(&initial).contains("DTSTART:20300128T080000Z"));
+    let docs = task(&initial["link"], "documents");
+    let missing = run(dir, &docs);
+    assert!(missing["documents"][0]["error"].is_string());
+    let html = linked(&changed(), "a40", "initial.pdf");
+    fs::write(&path, &html).unwrap();
+    let noon = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert!(file(&noon).contains("DTSTART:20300130T080000Z"));
+    assert!(html.contains(CHANGE));
+    fs::write(dir.join("move.pdf"), pdf("move")).unwrap();
+    fs::write(&path, linked(&html, "a41", "move.pdf")).unwrap();
+    let late = run(dir, &schedule("2030-01-15T15:00:00Z"));
+    assert_eq!(late["received"], json!([]));
+    let result = run(dir, &docs);
+    let doc = &result["documents"][1];
+    assert_eq!(doc["event"], "again:a41");
+    assert_eq!(doc["published"], "2030-01-15");
+    assert_eq!(doc["original_name"], "move.pdf");
+    assert_eq!(doc["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(saved(dir, doc), pdf("move"));
+    assert_eq!(fs::read_dir(&acts).unwrap().count(), 1);
+    fs::remove_file(dir.join("move.pdf")).unwrap();
+    fs::write(dir.join("initial.pdf"), pdf("old")).unwrap();
+    let retry = run(dir, &docs);
+    assert_eq!(retry["documents"][1], *doc);
+    assert_eq!(saved(dir, &retry["documents"][0]), pdf("old"));
+    assert_eq!(retry["received"], json!([]));
+    assert_eq!(retry["confirmed"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read_dir(&acts).unwrap().count(), 2);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn stop_drops_pending_requests_without_erasing_saved_originals() {
+    let tmp = pages();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("Дело")).unwrap();
+    let html = linked(&linked(SOURCE, "a1", "one.pdf"), "a3", "two.pdf");
+    fs::write(dir.join(SNAPSHOT), html).unwrap();
+    fs::write(dir.join("one.pdf"), pdf("one")).unwrap();
+    let link = &control(dir, PUBLIC)["link"];
+    let docs = task(link, "documents");
+    let first = run(dir, &docs);
+    let files = first["documents"].as_array().unwrap();
+    let done = files.iter().find(|d| d["path"].is_string()).unwrap();
+    assert_eq!(saved(dir, done), pdf("one"));
+    assert!(done["path"].as_str().unwrap().contains("01 Первая инстанция"));
+    run(dir, &task(link, "stop"));
+    fs::write(dir.join("two.pdf"), pdf("two")).unwrap();
+    let stopped = run(dir, &docs);
+    assert_eq!(stopped["mode"], "mail_only");
+    assert_eq!(stopped["calls"], json!([]));
+    assert_eq!(saved(dir, done), pdf("one"));
+    assert!(!dir.join("Дело/03 Суд/02 Апелляция").exists());
+}
