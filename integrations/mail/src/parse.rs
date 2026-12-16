@@ -1,5 +1,5 @@
 //! Два вымышленных текстовых шаблона. Неизвестное поле не игнорируем.
-use super::{Change, GUARD, Hearing, MY, Notice, Original};
+use super::{Change, GUARD, Hearing, Notice, Original};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 
 fn id(value: &str) -> bool {
@@ -10,7 +10,7 @@ fn id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn hearing(line: &str) -> Option<Hearing> {
+pub(super) fn hearing(line: &str) -> Option<Hearing> {
     let fields: Vec<_> = line.strip_prefix("Заседание: ")?.split(" | ").collect();
     let [session, order, rest @ ..] = fields.as_slice() else {
         return None;
@@ -41,19 +41,19 @@ fn hearing(line: &str) -> Option<Hearing> {
 
 pub(super) fn notice(
     uid: u32,
-    sender: String,
+    service: &str,
     received_at: DateTime<Utc>,
     number: &str,
     body: &str,
 ) -> Option<Notice> {
     let mut lines = body.lines();
-    let heading = lines.next()?;
+    if lines.next()? != service {
+        return None;
+    }
     let subject = lines.next()?;
-    let (prefix, suffix, file) = match (sender.as_str(), heading) {
-        (GUARD, "Электронный страж") => {
-            ("По делу ", " опубликован судебный акт", "Скачать: ")
-        }
-        (MY, "Мой арбитр") => ("Суд направил документ по делу № ", "", "Вложение: "),
+    let (prefix, suffix, file) = match service {
+        "Электронный страж" => ("По делу ", " опубликован судебный акт", "Скачать: "),
+        "Мой арбитр" => ("Суд направил документ по делу № ", "", "Вложение: "),
         _ => return None,
     };
     if subject.strip_prefix(prefix)?.strip_suffix(suffix)? != number {
@@ -94,7 +94,7 @@ pub(super) fn notice(
         return None;
     }
     let location = tail.strip_prefix(file)?;
-    let original = if sender == GUARD {
+    let original = if service == "Электронный страж" {
         location.strip_prefix("https://kad.arbitr.ru/PdfDocument/")?;
         Original::Link(location.into())
     } else {
@@ -117,7 +117,8 @@ pub(super) fn notice(
     }
     Some(Notice {
         uid,
-        sender,
+        sender: GUARD.into(),
+        service: service.into(),
         received_at,
         number: number.into(),
         court: court.into(),

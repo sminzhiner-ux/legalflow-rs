@@ -236,6 +236,36 @@ impl Request {
         }))
     }
 
+    fn route(
+        &self,
+        cases: &mut [Case],
+        pages: &mut [Page],
+        notice: &Notice,
+        review: &mut Vec<Value>,
+    ) -> Result<()> {
+        let mut choices = Vec::new();
+        for (case, page) in cases.iter_mut().zip(pages) {
+            if !case.matches_notice(notice) {
+                continue;
+            }
+            choices.push(self.choose(&case.profile));
+            if case.profile.key() == notice.proceeding {
+                if case.mail.success().is_some_and(|at| at >= self.as_of) {
+                    return Err("Для новых писем укажите более поздний момент проверки.".into());
+                }
+                if case.add_notice(page, notice).is_some() {
+                    return Ok(());
+                }
+            }
+        }
+        review.push(json!({
+            "uid":notice.uid, "warning":REVIEW, "choices":choices, "number":notice.number,
+            "court":notice.court, "event":notice.event, "date":notice.date,
+            "title":notice.title, "received_at":notice.received_at
+        }));
+        Ok(())
+    }
+
     fn intake(
         &self,
         store: &mut Store,
@@ -250,7 +280,7 @@ impl Request {
             .candidates()
             .into_iter()
             .filter(|uid| !known.contains(uid))
-            .map(|uid| (uid, mailbox.notice(uid)))
+            .map(|uid| (uid, mailbox.notices(uid)))
             .collect();
         // Пока читали письма, другой процесс мог принять то же уведомление.
         let tx = store.case_session()?;
@@ -258,7 +288,7 @@ impl Request {
         for (uid, payload) in tx.mail_receipts()? {
             processed.insert(uid);
             if let Some(json) = payload {
-                review.push(serde_json::from_str(&json)?);
+                review.extend(serde_json::from_str::<Vec<Value>>(&json)?);
             }
         }
         let mut cases = active(&tx)?;
@@ -268,44 +298,25 @@ impl Request {
             if processed.contains(&uid) {
                 continue;
             }
-            let warning = match letter {
+            let first = review.len();
+            match letter {
                 Err(reason) => {
-                    incomplete |= reason == UNAVAILABLE;
-                    json!({"uid":uid, "warning":reason})
-                }
-                Ok(notice) => {
-                    let mut choices = Vec::new();
-                    let mut selected = None;
-                    for (index, case) in cases.iter().enumerate() {
-                        if case.matches_notice(&notice) {
-                            choices.push(self.choose(&case.profile));
-                            if case.profile.key() == notice.proceeding {
-                                selected = Some(index);
-                            }
-                        }
+                    review.push(json!({"uid":uid, "warning":reason}));
+                    if reason == UNAVAILABLE {
+                        incomplete = true;
+                        continue;
                     }
-                    if let Some(i) = selected {
-                        if cases[i].mail.success().is_some_and(|at| at >= self.as_of) {
-                            return Err(
-                                "Для новых писем укажите более поздний момент проверки.".into()
-                            );
-                        }
-                        if cases[i].add_notice(&mut pages[i], &notice).is_some() {
-                            tx.record_mail(uid, None)?;
-                            continue;
-                        }
-                    }
-                    json!({
-                        "uid":uid, "warning":REVIEW, "choices":choices, "number":notice.number,
-                        "court":notice.court, "event":notice.event, "date":notice.date,
-                        "title":notice.title, "received_at":notice.received_at
-                    })
                 }
-            };
-            if warning["warning"] != UNAVAILABLE {
-                tx.record_mail(uid, Some(&warning.to_string()))?;
+                Ok(notices) => {
+                    for notice in notices {
+                        self.route(&mut cases, &mut pages, &notice, review)?;
+                    }
+                }
             }
-            review.push(warning);
+            let warnings = (review.len() > first)
+                .then(|| serde_json::to_string(&review[first..]))
+                .transpose()?;
+            tx.record_mail(uid, warnings.as_deref())?;
         }
         for (case, page) in cases.iter_mut().zip(pages) {
             let start = received.len();

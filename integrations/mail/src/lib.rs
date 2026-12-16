@@ -1,4 +1,5 @@
 //! Учебный ящик. Данные о проверенной подписи даёт сервер отдельно от письма.
+mod digest;
 mod parse;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -9,7 +10,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const GUARD: &str = "guard@arbitr.ru";
-const MY: &str = "notice@my.arbitr.ru";
+const DIGEST: &str = "Обновления в картотеке арбитражных дел";
 pub const UNAVAILABLE: &str = "Не удалось прочитать учебную почту.";
 const AUTH: &str = "Проверьте отправителя, подпись и заголовки судебного письма.";
 const FORMAT: &str = "Проверьте формат уведомления и адрес документа.";
@@ -28,6 +29,7 @@ struct Envelope {
 pub struct Notice {
     pub uid: u32,
     pub sender: String,
+    pub service: String,
     pub received_at: DateTime<Utc>,
     pub number: String,
     pub court: String,
@@ -91,7 +93,7 @@ fn search(root: &Path, at: DateTime<Utc>) -> Result<Vec<Envelope>> {
     if rows.iter().any(|r| r.uid == 0 || !seen.insert(r.uid)) {
         return Err(UNAVAILABLE);
     }
-    rows.retain(|r| r.received_at <= at && matches!(r.from.as_str(), GUARD | MY));
+    rows.retain(|r| r.received_at <= at && r.from == GUARD);
     rows.sort_by_key(|r| (r.received_at, r.uid));
     Ok(rows)
 }
@@ -119,7 +121,7 @@ impl Mailbox {
     fn search(&mut self) -> Result<()> {
         if let Some(at) = self.pending_search {
             self.log.push("EXAMINE".into());
-            self.log.push(format!("SEARCH FROM {GUARD} OR FROM {MY}"));
+            self.log.push(format!("SEARCH FROM {GUARD}"));
             self.candidates = search(&self.root, at)?;
             self.pending_search = None;
         }
@@ -136,32 +138,47 @@ impl Mailbox {
         String::from_utf8(read(&path, 64 * 1024)?).map_err(|_| FORMAT)
     }
 
-    pub fn notice(&mut self, uid: u32) -> Result<Notice> {
+    pub fn notices(&mut self, uid: u32) -> Result<Vec<Notice>> {
         self.search()?;
         let row = self
             .candidates
             .iter()
             .find(|r| r.uid == uid)
             .ok_or(UNAVAILABLE)?;
-        let (domain, prefix) = match row.from.as_str() {
-            GUARD => ("arbitr.ru", "Subject: Электронный страж - "),
-            MY => ("my.arbitr.ru", "Subject: Мой арбитр - судебный акт "),
-            _ => return Err(AUTH),
-        };
-        if row.dkim.as_deref() != Some(domain) {
+        if row.dkim.as_deref() != Some("arbitr.ru") {
             return Err(AUTH);
         }
-        let sender = row.from.clone();
         let received_at = row.received_at;
         let headers = self.text(uid, "HEADERS", "headers")?;
         let mut lines = headers.lines();
-        if lines.next().and_then(|s| s.strip_prefix("From: ")) != Some(&sender) {
+        let from = lines.next().and_then(|s| s.strip_prefix("From: "));
+        let subject = lines
+            .next()
+            .and_then(|s| s.strip_prefix("Subject: "))
+            .ok_or(AUTH)?;
+        let (name, number) = if subject == DIGEST {
+            ("Электронный страж", None)
+        } else if let Some(n) = subject.strip_prefix("Электронный страж - ") {
+            ("Электронный страж", Some(n))
+        } else if let Some(n) = subject.strip_prefix("Мой арбитр - судебный акт ") {
+            ("Мой арбитр", Some(n))
+        } else {
+            return Err("Проверьте вид уведомления. Судебный акт не установлен.");
+        };
+        let full = format!("{name} <{GUARD}>");
+        if from != Some(GUARD) && from != Some(full.as_str()) {
             return Err(AUTH);
         }
-        let number = lines
-            .next()
-            .and_then(|s| s.strip_prefix(prefix))
-            .ok_or(AUTH)?;
+        let Some(number) = number else {
+            if lines.next() != Some("Content-Type: text/html; charset=utf-8")
+                || lines.next() != Some("Content-Transfer-Encoding: 8bit")
+                || lines.next().is_some()
+            {
+                return Err(AUTH);
+            }
+            let body = self.text(uid, "BODY", "txt")?;
+            return digest::parse(uid, received_at, &body).ok_or(FORMAT);
+        };
         if !number.contains('/')
             || !number
                 .chars()
@@ -172,12 +189,15 @@ impl Mailbox {
             return Err(AUTH);
         }
         let body = self.text(uid, "BODY", "txt")?;
-        parse::notice(uid, sender, received_at, number, &body).ok_or(FORMAT)
+        let notice = parse::notice(uid, name, received_at, number, &body).ok_or(FORMAT)?;
+        Ok(vec![notice])
     }
 
     pub fn attachment(&mut self, expected: &Notice) -> Result<Vec<u8>> {
         let uid = expected.uid;
-        if !matches!(expected.original, Original::Attachment(_)) || self.notice(uid)? != *expected {
+        if !matches!(expected.original, Original::Attachment(_))
+            || self.notices(uid)?.as_slice() != std::slice::from_ref(expected)
+        {
             return Err(AUTH);
         }
         self.log.push(format!("ATTACHMENT {uid}"));

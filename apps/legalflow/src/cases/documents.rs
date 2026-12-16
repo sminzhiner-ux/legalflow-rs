@@ -63,6 +63,7 @@ impl Archive {
                 });
                 if let Some(mail) = &doc.mail {
                     view["sender"] = json!(mail.sender);
+                    view["service"] = json!(mail.service);
                     view["uid"] = json!(mail.uid);
                     view["mail_received_at"] = json!(mail.received_at);
                 }

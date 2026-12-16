@@ -142,12 +142,13 @@ impl Case {
             .into_iter()
             .flatten()
             .collect();
+        let mail_events = self.mail_events();
         let mut view = json!({
             "link": self.profile.link(), "card": self.heading(),
             "client": self.client, "mode": self.mode,
             "kad_history": self.kad.history(),
-            "mail_events": self.mail_events(),
-            "kad_count": self.kad.len(), "mail_count": self.mail.len(),
+            "mail_events": mail_events,
+            "kad_count": self.kad.len(), "mail_count": mail_events.len(),
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
             "confirmed": self.confirmed, "deadlines": self.deadlines(),

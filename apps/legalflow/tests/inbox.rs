@@ -93,9 +93,9 @@ fn failed_authentication_and_untrusted_links_are_never_opened() {
     run(root, &example());
     replace(&root.join("mail/1.txt"), "kad.arbitr.ru", "kad.arbitr.ru.x");
     replace(
-        &root.join("mail/inbox.json"),
-        "\"dkim\": \"my.arbitr.ru\"",
-        "\"dkim\": \"example.org\"",
+        &root.join("mail/2.headers"),
+        "guard@arbitr.ru",
+        "attacker@example.org",
     );
     let report = run(root, &inbox());
     assert_eq!(report["review"].as_array().unwrap().len(), 2);
@@ -492,4 +492,36 @@ fn one_guard_digest_has_two_cases_and_several_independent_records() {
     assert_eq!(report["cases"][1]["mail_count"], 1);
     assert_eq!(report["review"], json!([]));
     assert_eq!(run(root, &form)["received"], json!([]));
+}
+
+#[test]
+fn server_signature_is_required_even_for_a_matching_from_header() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    replace(
+        &root.join("mail/inbox.json"),
+        "\"dkim\": \"arbitr.ru\"",
+        "\"dkim\": \"other.invalid\"",
+    );
+    let result = run(root, &inbox());
+    assert_eq!(result["review"].as_array().unwrap().len(), 2);
+    assert_eq!(result["received"], json!([]));
+    assert!(!result.to_string().contains("BODY "));
+    assert!(!result.to_string().contains("ATTACHMENT "));
+}
+
+#[test]
+fn filing_status_from_the_same_address_is_not_a_court_decision() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    for uid in [1, 2] {
+        let headers = "From: Мой арбитр <guard@arbitr.ru>\nSubject: Отправлено Д-011/2030\nContent-Type: text/plain; charset=utf-8\n";
+        fs::write(root.join(format!("mail/{uid}.headers")), headers).unwrap();
+    }
+    let report = run(root, &inbox());
+    assert_eq!(report["cases"][0]["mail_count"], 0);
+    assert_eq!(report["received"], json!([]));
+    assert!(!report.to_string().contains("BODY "));
 }

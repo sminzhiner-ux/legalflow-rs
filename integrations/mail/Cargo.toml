@@ -9,5 +9,6 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+html5gum = { version = "0.9.2", default-features = false }
 serde.workspace = true
 serde_json = "1"
