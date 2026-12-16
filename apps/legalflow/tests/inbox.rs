@@ -50,6 +50,41 @@ fn setup() -> tempfile::TempDir {
 }
 
 #[test]
+fn a_version_ten_card_can_finish_its_queued_attachment_after_upgrade() {
+    use legalflow_storage::Store;
+
+    let tmp = setup();
+    let root = tmp.path();
+    let archive = root.join("archive").canonicalize().unwrap();
+    let mut card: Value =
+        serde_json::from_str(include_str!("../../../examples/mail-v10.json")).unwrap();
+    assert!(card.get("filings").is_none());
+    card["archive"]["directory"] = json!(archive);
+    let key = "https://kad.arbitr.ru/Card/romashka11.first.demo";
+    {
+        let mut db = Store::open(&root.join("db")).unwrap();
+        let tx = db.case_session().unwrap();
+        tx.put(key, &card.to_string()).unwrap();
+        tx.record_mail(2, None).unwrap();
+        tx.finish().unwrap();
+    }
+    let mut retry = inbox();
+    retry["action"] = json!("mail_files");
+    retry["as_of"] = json!("2030-01-15T11:00:00Z");
+    let report = run(root, &retry);
+    let case = &report["cases"][0];
+    assert_eq!(case["mail_count"], 1);
+    assert_eq!(case["filings"], json!([]));
+    assert_eq!(case["documents"][0]["uid"], 2);
+    assert_eq!(report["received"], json!([]));
+    let path = case["documents"][0]["path"].as_str().unwrap();
+    assert_eq!(fs::read(archive.join(path)).unwrap(), sample::pdf("move"));
+    let repeat = run(root, &retry);
+    assert_eq!(repeat["cases"], report["cases"]);
+    assert_eq!(repeat["mail_log"], json!([]));
+}
+
+#[test]
 fn one_move_and_no_request_for_ordinary_mail() {
     let tmp = setup();
     let root = tmp.path();

@@ -75,6 +75,13 @@ pub struct Slot {
 }
 
 impl Slot {
+    pub fn matches_local(&self, local: NaiveDateTime, zone: &str) -> bool {
+        self.zone == zone
+            && zone
+                .parse::<Tz>()
+                .is_ok_and(|tz| self.start.with_timezone(&tz).naive_local() == local)
+    }
+
     pub fn label(&self) -> String {
         let zone: Tz = self.zone.parse().expect("проверенный часовой пояс");
         let local = self.start.with_timezone(&zone);
@@ -216,6 +223,7 @@ pub struct Hearing {
     revisions: Vec<Revision>,
     sequence: u32,
     disputed_order: Option<(u32, &'static str)>,
+    review_warning: Option<(u32, &'static str)>,
 }
 
 impl Hearing {
@@ -243,6 +251,7 @@ impl Hearing {
             revisions: Vec::new(),
             sequence: 0,
             disputed_order: None,
+            review_warning: None,
         })
     }
 
@@ -267,9 +276,17 @@ impl Hearing {
         }
     }
 
+    /// Уточнение принадлежности акта не снимает независимый спор о порядке.
+    pub fn set_review(&mut self, order: u32, reason: Option<&'static str>) {
+        self.review_warning = reason.map(|text| (order, text));
+    }
+
     pub fn order_warning(&self) -> Option<&'static str> {
-        let (order, reason) = self.disputed_order?;
-        (self.current_order() <= Some(order)).then_some(reason)
+        let current = self.current_order();
+        self.disputed_order
+            .into_iter()
+            .chain(self.review_warning)
+            .find_map(|(order, reason)| (current <= Some(order)).then_some(reason))
     }
 
     pub fn cancelled_after(&self, order: Option<u32>) -> bool {

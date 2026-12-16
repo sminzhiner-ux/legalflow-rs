@@ -98,6 +98,10 @@ struct Confirmation {
 struct Case {
     #[serde(default)]
     archive: documents::Archive,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    filings: Vec<legalflow_mail::Filing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mail_questions: Vec<inbox::questions::Question>,
     confirmed: Vec<Confirmation>,
     profile: Profile,
     client: String,
@@ -116,6 +120,8 @@ impl Case {
     fn initial(profile: &Profile, client: String, mode: Option<Mode>) -> Self {
         Self {
             archive: documents::Archive::default(),
+            filings: Vec::new(),
+            mail_questions: Vec::new(),
             confirmed: Vec::new(),
             profile: profile.clone(),
             client,
@@ -148,6 +154,7 @@ impl Case {
             "client": self.client, "mode": self.mode,
             "kad_history": self.kad.history(),
             "mail_events": mail_events,
+            "filings": self.filings,
             "kad_count": self.kad.len(), "mail_count": mail_events.len(),
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
@@ -486,7 +493,7 @@ impl Case {
         let notices = self.accept(tx, source, page, req.as_of, live)?;
         if source == Source::Kad {
             if req.pages.is_some() {
-                self.archive.record(profile, page, live);
+                self.archive.record(profile, page, live, &self.kad);
             }
             let mut profile = profile.clone();
             if req.pages.is_some() {

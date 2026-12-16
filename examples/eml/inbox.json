@@ -1,0 +1,5 @@
+[
+  {"uid": 11, "from": "guard@arbitr.ru", "dkim": "arbitr.ru", "received_at": "2030-01-15T09:01:00Z"},
+  {"uid": 12, "from": "guard@arbitr.ru", "dkim": "arbitr.ru", "received_at": "2030-01-15T09:02:00Z"},
+  {"uid": 13, "from": "buyer@example.org", "dkim": "example.org", "received_at": "2030-01-15T09:03:00Z"}
+]

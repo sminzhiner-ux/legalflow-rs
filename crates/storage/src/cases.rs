@@ -1,7 +1,7 @@
 //! Карточка, история источников и подтверждение учебной сводки под одной блокировкой.
 use super::{Attempt, Result, Store, apply_check, delivery, restore};
 use legalflow_hearings::{Identity, Source};
-use legalflow_matching::{Check, Entry, History};
+use legalflow_matching::{Check, Entry, History, Review};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub struct CaseSession<'a>(Transaction<'a>);
@@ -53,6 +53,32 @@ impl CaseSession<'_> {
 
     pub fn check(&self, id: &Identity, check: &Check) -> Result<History> {
         Ok(apply_check(&self.0, id, check)?.0)
+    }
+
+    /// Сохраняем причину сверки в том же журнале, что и акты. Позиции
+    /// записей источника и ручных правок при этом не сдвигаются.
+    /// Возвращаем признак появления новой записи в журнале.
+    pub fn review(&self, id: &Identity, review: Review) -> Result<bool> {
+        let (mut history, total) = restore(&self.0, id, &id.key())?;
+        if !history.needs_review(&review) {
+            return Ok(false);
+        }
+        let warn = history.hearing().order_warning().is_none();
+        let entry = Entry::Review(review);
+        let payload = serde_json::to_string(&entry)?;
+        if self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM reports WHERE hearing=?1 AND payload=?2)",
+            params![id.key(), payload],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+        let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
+        super::save(&self.0, id, &mut history, next, &entry, &payload)?;
+        if warn && self.pending(id)?.is_empty() {
+            self.enqueue_latest(id)?;
+        }
+        Ok(true)
     }
 
     pub fn enqueue_latest(&self, id: &Identity) -> Result<()> {

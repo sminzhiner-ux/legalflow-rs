@@ -131,7 +131,13 @@ impl Archive {
         self.current.clone_from(&page.current);
     }
 
-    pub(super) fn record(&mut self, profile: &Profile, page: &Page, live: bool) {
+    pub(super) fn record(
+        &mut self,
+        profile: &Profile,
+        page: &Page,
+        live: bool,
+        kad: &super::Stream,
+    ) {
         let mut order = Vec::new();
         self.gaps.clear();
         for section in &page.sections {
@@ -159,6 +165,15 @@ impl Archive {
             let Some(title) = pdf::act_kind(&row.document_kind) else {
                 continue;
             };
+            if kad
+                .history()
+                .iter()
+                .any(|s| s.event.id == row.id && s.review.is_some())
+            {
+                self.gaps
+                    .insert(row.id.clone(), "Сверьте реквизиты акта.".into());
+                continue;
+            }
             if live && !row.belongs_to(&profile.proceeding_id) {
                 continue;
             }
@@ -209,7 +224,9 @@ impl Archive {
     ) -> Option<()> {
         let kind = pdf::act_kind(&notice.title)?;
         let (source, original_name) = match &notice.original {
-            MailOriginal::Attachment(name) => (format!("Письмо № {}", notice.uid), name.clone()),
+            MailOriginal::Attachment(name) | MailOriginal::Embedded { name, .. } => {
+                (format!("Письмо № {}", notice.uid), name.clone())
+            }
             MailOriginal::Link(href) => {
                 let link = pdf::link(&profile.link(), &event.id, href, false).ok()?;
                 (link.url, link.name)
@@ -233,6 +250,14 @@ impl Archive {
 
     pub(super) fn mail_layout(&self) -> (Option<String>, Vec<super::history::Instance>) {
         (self.current.clone(), self.layout.clone())
+    }
+
+    pub(super) fn notices(&self) -> impl Iterator<Item = &Notice> {
+        let current = self.current.as_deref();
+        self.entries
+            .iter()
+            .filter(move |doc| doc.event.split_once(':').map(|(id, _)| id) == current)
+            .filter_map(|doc| doc.mail.as_ref())
     }
 
     pub(super) fn has_sections(&self) -> bool {

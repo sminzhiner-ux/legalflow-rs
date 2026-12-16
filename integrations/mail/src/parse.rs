@@ -31,26 +31,57 @@ pub(super) fn hearing(line: &str, title: &str) -> Option<Hearing> {
         }
         _ => return None,
     };
-    // В обоих шаблонах время допустимо только в строке о назначении
-    // или переносе. Отказ и отмена с новой датой требуют сверки.
-    let title = title.to_lowercase();
-    let action = title.strip_prefix("определение ")?;
-    let action = action
-        .strip_suffix(" судебного заседания")
-        .unwrap_or(action);
-    let consistent = match change {
-        Change::Cancelled => action == "об отмене",
-        _ => matches!(action, "о назначении" | "об отложении" | "о переносе"),
-    };
-    if !consistent {
+    let order = order.parse().ok()?;
+    if !id(session) || order == 0 || order > i32::MAX as u32 || !consistent(title, &change) {
         return None;
     }
-    let order = order.parse().ok()?;
-    (id(session) && order > 0 && order <= i32::MAX as u32).then(|| Hearing {
+    Some(Hearing::Known {
         session: session.to_string(),
         order,
         change,
     })
+}
+
+fn action(title: &str) -> &str {
+    let action = title.strip_prefix("определение ").unwrap_or_default();
+    action
+        .strip_suffix(" судебного заседания")
+        .unwrap_or(action)
+}
+
+pub(super) fn transfer_title(title: &str) -> bool {
+    matches!(action(&title.to_lowercase()), "об отложении" | "о переносе")
+}
+
+impl Notice {
+    pub fn cancellation(&self) -> bool {
+        action(&self.title.to_lowercase()) == "об отмене"
+    }
+
+    pub fn unlinked_hearing(&self) -> bool {
+        self.proceeding.is_none()
+            && self.hearing.is_none()
+            && matches!(
+                action(&self.title.to_lowercase()),
+                "об отмене" | "о назначении"
+            )
+    }
+}
+
+fn consistent(title: &str, change: &Change) -> bool {
+    let title = title.to_lowercase();
+    match change {
+        Change::Cancelled => action(&title) == "об отмене",
+        _ => action(&title) == "о назначении" || transfer_title(&title),
+    }
+}
+
+pub(super) fn filename(name: &str) -> bool {
+    name.len() <= 255
+        && !name.starts_with('.')
+        && name.to_ascii_lowercase().ends_with(".pdf")
+        && !name.contains(['/', '\\', ':', '<', '>', '|', '*', '?', '"'])
+        && !name.chars().any(char::is_control)
 }
 
 pub(super) fn notice(
@@ -114,11 +145,7 @@ pub(super) fn notice(
         location.strip_prefix("https://kad.arbitr.ru/PdfDocument/")?;
         Original::Link(location.into())
     } else {
-        if location.len() > 255
-            || location.starts_with('.')
-            || !location.to_ascii_lowercase().ends_with(".pdf")
-            || location.contains(['/', '\\', ':', '<', '>', '|', '*', '?', '"'])
-        {
+        if !filename(location) {
             return None;
         }
         Original::Attachment(location.into())
@@ -140,7 +167,7 @@ pub(super) fn notice(
         court: court.into(),
         stage: stage.into(),
         parties,
-        proceeding: proceeding.into(),
+        proceeding: Some(proceeding.into()),
         event: event.to_string(),
         date,
         title: title.to_string(),

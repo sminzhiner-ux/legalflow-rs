@@ -127,7 +127,7 @@ pub(super) fn parse(uid: u32, at: DateTime<Utc>, body: &str) -> Option<Vec<Notic
                     ("истец".into(), plaintiff.into()),
                     ("ответчик".into(), respondent.into()),
                 ],
-                proceeding: key.into(),
+                proceeding: Some(key.into()),
                 event: event.into(),
                 date,
                 title,

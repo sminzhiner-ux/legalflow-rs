@@ -1,0 +1,17 @@
+From: buyer@example.org
+Subject: Д-011/2030
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=ordinary
+
+--ordinary
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Проверьте расчёт по делу Д-011/2030.
+--ordinary
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="ordinary.bin"
+Content-Transfer-Encoding: base64
+
+AQID
+--ordinary--

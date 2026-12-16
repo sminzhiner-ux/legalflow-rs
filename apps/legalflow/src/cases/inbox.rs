@@ -1,65 +1,18 @@
 //! Проверенные письма сопоставляем только с сохранёнными производствами.
 //! Одна проверка ящика даёт одну накопительную страницу для каждого дела.
-use super::history::{Event, Instance, Session};
+mod batch;
+pub(super) mod questions;
+mod resolve;
+
 use super::{Action, Case, Page, Receipt, Request, Result, Source, Store};
-use legalflow_hearings::Decision;
-use legalflow_mail::{Change, Mailbox, Notice, UNAVAILABLE};
+use batch::{Item, Outcome};
+use legalflow_mail::{Filing, Mailbox, Notice, UNAVAILABLE};
 use legalflow_storage::CaseSession;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-const REVIEW: &str = "Сверьте производство, реквизиты акта и ссылку на оригинал.";
-
-fn event(notice: &Notice, instance: Option<Instance>) -> Event {
-    let hearing = notice.hearing.as_ref().map(|h| Session {
-        id: h.session.clone(),
-        order: h.order,
-        decision: match &h.change {
-            Change::Cancelled => Decision::Cancelled {},
-            Change::Unclear => Decision::Unclear {},
-            Change::Scheduled(local, zone, room) => Decision::Scheduled {
-                local: *local,
-                zone: zone.clone(),
-                room: room.clone(),
-            },
-        },
-        note: None,
-        fingerprint: None,
-    });
-    Event {
-        id: notice.event.clone(),
-        date: notice.date,
-        title: notice.title.clone(),
-        published: None,
-        document_kind: String::new(),
-        pdfs: Vec::new(),
-        instance,
-        hearing,
-    }
-}
-
 impl Case {
-    fn matches_notice(&self, notice: &Notice) -> bool {
-        let p = &self.profile;
-        let parties = |mut list: Vec<(String, String)>| {
-            for (role, _) in &mut list {
-                *role = role.to_lowercase();
-            }
-            list.sort();
-            list
-        };
-        p.number == notice.number
-            && p.court == notice.court
-            && p.stage == notice.stage
-            && parties(
-                p.parties
-                    .iter()
-                    .map(|p| (p.role.clone(), p.name.clone()))
-                    .collect(),
-            ) == parties(notice.parties.clone())
-    }
-
     fn mail_page(&self) -> Page {
         let (current, sections) = self.archive.mail_layout();
         Page {
@@ -75,49 +28,6 @@ impl Case {
             complete: true,
             error: None,
         }
-    }
-
-    fn add_notice(&mut self, page: &mut Page, notice: &Notice) -> Option<()> {
-        if notice.proceeding != self.profile.key() {
-            return None;
-        }
-        let instance = match notice.event.split_once(':') {
-            Some((id, _)) => {
-                if page.current.as_deref() != Some(id) {
-                    return None;
-                }
-                if let Some(h) = &notice.hearing {
-                    let suffix = h.session.strip_prefix(id)?.strip_prefix('_')?;
-                    if suffix.is_empty() {
-                        return None;
-                    }
-                }
-                let section = page.sections.iter().find(|s| s.id == id)?;
-                if section.stage != notice.stage || section.court != notice.court {
-                    return None;
-                }
-                Some(section.clone())
-            }
-            None if !self.archive.has_sections() => None,
-            None => return None,
-        };
-        let new = event(notice, instance);
-        let mut known = false;
-        let saved = self.kad.history().iter().map(|s| &s.event);
-        for old in saved.chain(&page.events).filter(|e| e.id == new.id) {
-            if !old.compatible(&new) {
-                return None;
-            }
-        }
-        for old in page.events.iter().filter(|e| e.id == new.id) {
-            known |= old.hearing == new.hearing || new.hearing.is_none();
-        }
-        self.archive
-            .record_mail(&self.profile, page, &new, notice)?;
-        if !known {
-            page.events.push(new);
-        }
-        Some(())
     }
 
     pub(super) fn mail_events(&self) -> Vec<Value> {
@@ -199,9 +109,16 @@ impl Request {
         let mut received = Vec::new();
         let mut calls = Vec::new();
         let mut review = Vec::new();
+        let mut results = Vec::new();
         if self.action == Action::Inbox {
             calls.push("Почта");
-            self.intake(&mut store, &mut mailbox, &mut received, &mut review)?;
+            self.intake(
+                &mut store,
+                &mut mailbox,
+                &mut received,
+                &mut review,
+                &mut results,
+            )?;
         }
         // Приём зафиксирован. Повтор файла не меняет историю или уведомления.
         let tx = store.case_session()?;
@@ -209,6 +126,7 @@ impl Request {
         tx.finish()?;
         let mut views = Vec::new();
         for case in cases {
+            case.clarify(&mut review);
             self.query = case.profile.link();
             let result = self.download(
                 db,
@@ -227,32 +145,67 @@ impl Request {
         received.extend(self.alerts(&mut store)?);
         Ok(json!({
             "cases":views, "calls":calls, "mail_log":mailbox.log, "review":review,
-            "received":received,
+            "received":received, "mail_results":results,
         }))
     }
 
-    fn route(
-        &self,
-        cases: &mut [Case],
-        pages: &mut [Page],
-        notice: &Notice,
-        review: &mut Vec<Value>,
-    ) {
+    fn locate(&self, cases: &[Case], notice: &Notice, review: &mut Vec<Value>) -> Option<usize> {
         let mut choices = Vec::new();
-        for (case, page) in cases.iter_mut().zip(pages) {
-            if !case.matches_notice(notice) {
-                continue;
-            }
-            choices.push(self.choose(&case.profile));
-            if case.add_notice(page, notice).is_some() {
-                return;
+        let mut matches = Vec::new();
+        let mut warning = resolve::Problem::Card;
+        for (index, case) in cases.iter().enumerate() {
+            if case.matches_notice(notice) {
+                choices.push(self.choose(&case.profile));
+                match case.belongs(notice) {
+                    Ok(()) => matches.push(index),
+                    Err(reason) => warning = reason,
+                }
             }
         }
+        if let [i] = matches.as_slice() {
+            return Some(*i);
+        } else if !matches.is_empty() {
+            warning = resolve::Problem::Card;
+        }
+        review.push(batch::warning(notice, warning.message(), choices));
+        None
+    }
+
+    fn filing(&self, cases: &mut [Case], filing: Filing, review: &mut Vec<Value>) -> Option<Value> {
+        let mut matches: Vec<_> = cases
+            .iter_mut()
+            .filter(|c| {
+                let p = &c.profile;
+                p.number == filing.number
+                    && p.court == filing.court
+                    && p.parties.iter().any(|party| party.name == filing.applicant)
+            })
+            .collect();
+        if let [case] = matches.as_mut_slice() {
+            let old = case
+                .filings
+                .iter()
+                .find(|f| f.submission == filing.submission);
+            if old.is_none_or(|f| {
+                f.applicant == filing.applicant
+                    && f.document == filing.document
+                    && f.date == filing.date
+            }) {
+                let result = json!({
+                    "number":filing.number, "submission":filing.submission, "result":filing.status
+                });
+                if old.is_none() {
+                    case.filings.push(filing);
+                }
+                return Some(result);
+            }
+        }
+        let choices: Vec<_> = matches.iter().map(|c| self.choose(&c.profile)).collect();
         review.push(json!({
-            "uid":notice.uid, "warning":REVIEW, "choices":choices, "number":notice.number,
-            "court":notice.court, "event":notice.event, "date":notice.date,
-            "title":notice.title, "received_at":notice.received_at
+            "uid":filing.uid, "number":filing.number, "choices":choices,
+            "warning":"Сверьте производство, заявителя и номер отправления."
         }));
+        None
     }
 
     fn intake(
@@ -261,6 +214,7 @@ impl Request {
         mailbox: &mut Mailbox,
         received: &mut Vec<Receipt>,
         review: &mut Vec<Value>,
+        results: &mut Vec<Value>,
     ) -> Result<()> {
         let tx = store.case_session()?;
         let known: BTreeSet<_> = tx.mail_receipts()?.into_iter().map(|r| r.0).collect();
@@ -269,7 +223,7 @@ impl Request {
             .candidates()
             .into_iter()
             .filter(|uid| !known.contains(uid))
-            .map(|uid| (uid, mailbox.notices(uid)))
+            .map(|uid| (uid, mailbox.letter(uid)))
             .collect();
         // Пока читали письма, другой процесс мог принять то же уведомление.
         let tx = store.case_session()?;
@@ -289,36 +243,55 @@ impl Request {
             review.push(json!({"warning":"Повторите приём писем с более поздним временем."}));
             return tx.finish();
         }
-        let mut pages: Vec<_> = cases.iter().map(Case::mail_page).collect();
+        let mut queues: Vec<Vec<Item>> = cases.iter().map(|_| Vec::new()).collect();
+        let mut outcomes = Vec::new();
         let mut incomplete = false;
         for (uid, letter) in letters {
             if processed.contains(&uid) {
                 continue;
             }
-            let first = review.len();
+            let mut outcome = Outcome::new(uid);
             match letter {
                 Err(reason) => {
-                    review.push(json!({"uid":uid, "warning":reason}));
+                    outcome.warnings.push(json!({"uid":uid, "warning":reason}));
                     if reason == UNAVAILABLE {
                         incomplete = true;
-                        continue;
+                        outcome.interrupted = true;
                     }
                 }
-                Ok(notices) => {
-                    for notice in notices {
-                        self.route(&mut cases, &mut pages, &notice, review);
+                Ok(letter) => {
+                    for warning in letter.warnings {
+                        outcome.warnings.push(json!({
+                            "uid":uid, "number":warning.number,
+                            "row":warning.row, "warning":warning.reason
+                        }));
+                    }
+                    let notices = letter.notices.into_iter().map(|n| (n, None));
+                    let disputed = letter.disputed.into_iter().map(|(n, why)| (n, Some(why)));
+                    for (notice, disputed) in notices.chain(disputed) {
+                        if let Some(index) = self.locate(&cases, &notice, &mut outcome.warnings) {
+                            queues[index].push(Item {
+                                letter: outcomes.len(),
+                                notice,
+                                disputed,
+                            });
+                        }
+                    }
+                    if let Some(filing) = letter.filing {
+                        let status = self.filing(&mut cases, filing, &mut outcome.warnings);
+                        outcome.accepted.extend(status);
                     }
                 }
             }
-            let warnings = (review.len() > first)
-                .then(|| serde_json::to_string(&review[first..]))
-                .transpose()?;
-            tx.record_mail(uid, warnings.as_deref())?;
+            outcomes.push(outcome);
         }
-        for (case, page) in cases.iter_mut().zip(pages) {
+        for (case, items) in cases.iter_mut().zip(queues) {
             let start = received.len();
             let last = case.mail.success();
-            if page.events.len() != case.mail.len() {
+            let mut page = case.mail_page();
+            let before = case.mail_questions.len();
+            let batch = case.prepare(&tx, self, &mut page, items, &mut outcomes)?;
+            if page.events.len() != case.mail.len() || before != case.mail_questions.len() {
                 let profile = case.profile.clone();
                 case.apply_page(&tx, self, &profile, Source::Mail, &page, received)?;
                 if incomplete {
@@ -332,7 +305,11 @@ impl Request {
                 };
                 case.mail.advance(&page, Source::Mail, self.as_of)?;
             }
+            batch.report(&tx, case, &mut outcomes)?;
             case.put(&tx, self, &received[start..])?;
+        }
+        for outcome in outcomes {
+            outcome.save(&tx, results, review)?;
         }
         tx.finish()
     }

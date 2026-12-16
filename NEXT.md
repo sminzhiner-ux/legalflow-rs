@@ -1,6 +1,6 @@
 # Передача проекта следующему агенту
 
-**Состояние на 16 декабря 2026 года.** Устав 0.67, стандарт архива 0.3. [PR № 2](https://github.com/sminzhiner-ux/legalflow-rs/pull/2) вошёл в `main` на `e988a6f`. [PR № 4](https://github.com/sminzhiner-ux/legalflow-rs/pull/4) вошёл в `main` на `bc54f32`. [PR № 6](https://github.com/sminzhiner-ux/legalflow-rs/pull/6) вошёл в main на 8450f1b. [PR № 8](https://github.com/sminzhiner-ux/legalflow-rs/pull/8) вошёл в `main` на `c18e1b3`. [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) вошёл в `main` на `fc10c1b`. [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) вошёл в `main` на `b3fd259`. [PR № 14](https://github.com/sminzhiner-ux/legalflow-rs/pull/14) вошёл в `main` на `52962db`. [PR № 16](https://github.com/sminzhiner-ux/legalflow-rs/pull/16) вошёл в main на bdc6cb1. [PR № 18](https://github.com/sminzhiner-ux/legalflow-rs/pull/18) вошёл в main на a3ff4eb. Текущая [задача № 19](https://github.com/sminzhiner-ux/legalflow-rs/issues/19) в ветке feat/19-court-mail.
+**Состояние на 16 декабря 2026 года.** Устав 0.67, стандарт архива 0.3. [PR № 2](https://github.com/sminzhiner-ux/legalflow-rs/pull/2) вошёл в `main` на `e988a6f`. [PR № 4](https://github.com/sminzhiner-ux/legalflow-rs/pull/4) вошёл в `main` на `bc54f32`. [PR № 6](https://github.com/sminzhiner-ux/legalflow-rs/pull/6) вошёл в main на 8450f1b. [PR № 8](https://github.com/sminzhiner-ux/legalflow-rs/pull/8) вошёл в `main` на `c18e1b3`. [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) вошёл в `main` на `fc10c1b`. [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) вошёл в `main` на `b3fd259`. [PR № 14](https://github.com/sminzhiner-ux/legalflow-rs/pull/14) вошёл в `main` на `52962db`. [PR № 16](https://github.com/sminzhiner-ux/legalflow-rs/pull/16) вошёл в main на bdc6cb1. [PR № 18](https://github.com/sminzhiner-ux/legalflow-rs/pull/18) вошёл в main на a3ff4eb. [PR № 20](https://github.com/sminzhiner-ux/legalflow-rs/pull/20) вошёл в `main` на `737ca02`. Текущая [задача № 21](https://github.com/sminzhiner-ux/legalflow-rs/issues/21) в ветке `feat/21-eml-digests`.
 
 ## Решения владельца при передаче
 
@@ -11,9 +11,9 @@
 ## Что уже есть
 
 - Superpowers, Karpathy Guidelines, роли и настройки Codex остаются локальными. В репозитории сохраняем [проверки LegalFlow](.agents/skills/legalflow-regression/SKILL.md).
-- Подготовлены [карта модулей и шестнадцать решений](ARCHITECTURE.md), [реестр ограничений](TECH_DEBT.md), роль `lf_architect` и проверка `Architecture`. Включение проверки в защиту `main` требует отдельной проверки настроек GitHub.
+- Подготовлены [карта модулей и семнадцать решений](ARCHITECTURE.md), [реестр ограничений](TECH_DEBT.md), роль `lf_architect` и проверка `Architecture`. Включение проверки в защиту `main` требует отдельной проверки настроек GitHub.
 - `apps/legalflow` читает учебный JSON и использует `integrations/kad` для вымышленных HTML-страниц. Команды `replay`, `calendar`, `deliver` и `case` описаны в [README](README.md).
-- `crates/hearings` определяет состояние заседания, обрабатывает повторы, перенос, отмену и расхождения. Выдаёт .ics только для актуальной будущей даты. Связь с заседанием и порядок актов в примерах заданы заранее.
+- `crates/hearings` определяет состояние заседания, обрабатывает повторы, перенос, отмену и расхождения. Выдаёт .ics только для актуальной будущей даты. В подготовленных примерах связь с заседанием и порядок актов заданы заранее. Для целого письма их сверяем с историей производства.
 - [Адаптер SQLite](crates/storage/src/lib.rs) хранит карточки, выбор режима, историю учебных заседаний, независимые позиции чтения и задания на уведомления. Для запуска с сохранением нужен параметр `--db`. Доставка работает только в имитации. Открытые карточки КАД можно читать в отдельном режиме. Почта и Telegram работают на учебных источниках. Рабочего веб-интерфейса пока нет.
 
 ## Задача № 5. Автоматическое заполнение и исправление времени заседания
@@ -108,9 +108,18 @@
 
 [PR № 20](https://github.com/sminzhiner-ux/legalflow-rs/pull/20) из feat/19-court-mail в main. На 27ea765 прежняя программа отклонила новый запрос. На b9e0ec3, 5103477 и c732065 в GitHub Actions воспроизведены ошибки после независимого ревью. Исправления охватывают выбор рассмотрения, спорные ссылки, несовместимые указания на отмену и назначение, повтор и расхождение порядка одного акта, неполное чтение, обработку отмены и восстановление публикации файла. Для общего адреса отправителя отдельно проверены сводка с несколькими делами и служебный статус подачи. [Решение 016](docs/architecture/ADR-016-court-mail.md) описывает базу версии 10 и возврат. Ограничения форматов и учебного ящика - в [TD-006](TECH_DEBT.md).
 
+## Задача № 21. Целое письмо с актами по нескольким делам
+
+[PR № 22](https://github.com/sminzhiner-ux/legalflow-rs/pull/22) из `feat/21-eml-digests` в `main`. Этап 4, разделы 5, 6, 18, 19, 21, 23 и 36 устава. [Решение 017](docs/architecture/ADR-017-eml.md) описывает границы разбора, формат базы 11 и возврат по копии версии 10. [Таблица образцов](examples/eml/README.md) даёт ожидания и фактические результаты.
+
+- [x] В [первой проверке](https://github.com/sminzhiner-ux/legalflow-rs/actions/runs/49819758156) прежний код не получил события из целых писем. В учебной сводке теперь два акта у Д-011/2030, отдельное решение у Д-012/2030. Подача видна в карточке Д-011 без решения по ходатайству. Обычная переписка исключена при отборе.
+- [x] В [проверках приёма](apps/legalflow/tests/eml.rs) и [Chromium](apps/legalflow/tests/chromium/chronology/originals.rs) проверены оба порядка с КАД, перенос 28 → 30 января с прежним идентификатором календаря, два источника и один файл при одинаковых байтах PDF. Пауза КАД, отмена, режим «Только почта» и ручная правка входят в проверки.
+- [x] На [5ec1c4e](https://github.com/sminzhiner-ux/legalflow-rs/actions/runs/49827087316) воспроизведены 14 ошибок, включая спорные переносы и границы дел. Добавлены проверки двух приёмов с перезапуском, более раннего акта после сообщения о возможной отмене, подмены кодирования вложения, перехода со старой карточки и прерывания транзакции.
+- [x] На [b090354](https://github.com/sminzhiner-ux/legalflow-rs/actions/runs/49836141487) в Linux и Windows проверено уточнение отмены одного из двух заседаний. После сверки для второго заседания приходит первое приглашение, уже выданное не дублируется. Исходная причина сверки письма остаётся в отчёте с пояснением КАД. В [примеры повреждённых писем](apps/legalflow/tests/eml/boundaries.rs) также входят разные пробелы и противоречивые имена одного вложения.
+
 ## Следующий шаг
 
-Сверить пять заданий GitHub Actions и заключения независимых агентов по последнему коммиту PR № 20. Перед слиянием получить решение владельца по этой версии. Слияние и установка на NAS требуют отдельных решений. Рабочий ящик, Telegram и разбор текста PDF вне задачи.
+Сверить в [PR № 22](https://github.com/sminzhiner-ux/legalflow-rs/pull/22) итоговый коммит, пять заданий GitHub Actions и заключения агентов по коду, архитектуре, поведению программы и доступу. Слияние требует явного решения владельца по представленной версии. Открытых вопросов о поведении в рамках № 21 нет. Рабочие форматы, подключение ящика и ручное разрешение сверки остаются в [TD-006](TECH_DEBT.md#td-006-от-учебного-ящика-к-судебным-письмам). Установка на NAS, переключение с Go и рабочие источники требуют отдельных поручений.
 
 ## Если запрошена только проверка готовности
 

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 pub enum Entry {
     Sourced(Record),
     Edit(Edit),
+    Review(Review),
     // В старом формате уже заданы факт и его место в истории.
     Legacy(Report),
 }
@@ -21,7 +22,40 @@ impl Entry {
         match self {
             Self::Sourced(record) => Some(record.source),
             Self::Legacy(report) => Some(report.source),
-            Self::Edit(_) => None,
+            Self::Edit(_) | Self::Review(_) => None,
+        }
+    }
+}
+
+/// Сомнение в прежнем приглашении не устанавливает дату, отмену или
+/// порядковый номер нового акта. Оно относится к уже известному основанию.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub source: Source,
+    pub reference: String,
+    pub received_at: DateTime<Utc>,
+    pub act_date: NaiveDate,
+    pub through_order: u32,
+    pub reason: Reason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Transfers,
+    Unlinked,
+    Act,
+}
+
+impl Reason {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Transfers => "указаны разные переносы с одной даты",
+            Self::Unlinked => "требуется проверить, к какому заседанию относится определение",
+            Self::Act => "различаются реквизиты одного судебного акта",
         }
     }
 }
@@ -41,6 +75,7 @@ pub struct Record {
 
 pub struct History {
     hearing: Hearing,
+    reviews: BTreeMap<(Source, String), (NaiveDate, Reason)>,
     legacy: BTreeMap<String, u32>,
     records: Vec<(Record, Link)>,
 }
@@ -64,6 +99,7 @@ impl History {
     pub fn new(id: Identity) -> Result<Self, &'static str> {
         Ok(Self {
             hearing: Hearing::new(id)?,
+            reviews: BTreeMap::new(),
             legacy: BTreeMap::new(),
             records: Vec::new(),
         })
@@ -84,8 +120,52 @@ impl History {
         })
     }
 
+    pub fn needs_review(&self, review: &Review) -> bool {
+        if review.resolved_by.is_some() {
+            return self.reviews.get(&(review.source, review.reference.clone()))
+                == Some(&(review.act_date, review.reason));
+        }
+        let Some(current) = self.hearing.current_order() else {
+            return false;
+        };
+        current <= review.through_order
+            || self.confirmed().any(|r| {
+                r.order == Some(current)
+                    && r.act_date <= review.act_date
+                    && matches!(r.decision, Some(Decision::Scheduled { .. }))
+            })
+    }
+
+    fn sync_reviews(&mut self, order: u32) {
+        let reason = self
+            .reviews
+            .values()
+            .max_by_key(|(date, _)| *date)
+            .map(|(_, reason)| reason.message());
+        self.hearing.set_review(order, reason);
+    }
+
     pub fn apply(&mut self, entry: Entry) -> Result<Option<Change>, &'static str> {
         let record = match entry {
+            Entry::Review(review) => {
+                if !valid(&review.reference)
+                    || review.through_order > MAX_ORDER
+                    || review.resolved_by.as_deref().is_some_and(|id| !valid(id))
+                {
+                    return Err("Проверьте основание сверки");
+                }
+                if self.needs_review(&review) {
+                    let order = self.hearing.current_order().unwrap_or(review.through_order);
+                    let key = (review.source, review.reference);
+                    if review.resolved_by.is_some() {
+                        self.reviews.remove(&key);
+                    } else {
+                        self.reviews.insert(key, (review.act_date, review.reason));
+                    }
+                    self.sync_reviews(order);
+                }
+                return Ok(None);
+            }
             Entry::Edit(edit) => {
                 let order = self
                     .confirmed()
@@ -105,6 +185,17 @@ impl History {
         }
         let (change, link) = match self.identify(&record) {
             Ok(Matched { report, warning }) => {
+                // Пришедшая позднее копия более раннего назначения не
+                // объясняет противоречие или возможную последующую отмену.
+                if self.hearing.current_order() < Some(report.order) {
+                    self.reviews.retain(|_, (day, _)| {
+                        record.act_date <= *day
+                            && !matches!(report.decision, Decision::Cancelled {})
+                    });
+                    if !self.reviews.is_empty() {
+                        self.sync_reviews(report.order);
+                    }
+                }
                 (self.hearing.apply(report)?, Link::Confirmed { warning })
             }
             Err(why) => {
