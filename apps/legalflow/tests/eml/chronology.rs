@@ -12,7 +12,7 @@ fn identity(session: &str) -> Identity {
 }
 
 fn calendar(root: &Path, session: &str) -> Option<String> {
-    let db = Store::read_only(&root.join("db")).unwrap();
+    let mut db = Store::read_only(&root.join("db")).unwrap();
     let history = db.load(&identity(session)).unwrap();
     let now = "2030-01-15T12:10:00Z".parse().unwrap();
     history.hearing().calendar(now)
@@ -191,9 +191,15 @@ fn a_disputed_time_is_visible_in_the_mail_report_and_the_calendar() {
     run(root, &first());
     super::kad(root, false, "2030-01-15T09:00:00Z");
     only(root, 17);
-    edit(root, 17, |s| s.replace("30.01.2030 11:00", "30.01.2030 12:00"));
+    edit(root, 17, |s| {
+        s.replace("30.01.2030 11:00", "30.01.2030 12:00")
+    });
     let report = run(root, &inbox());
     assert_ne!(report["mail_results"][0]["status"], "Полностью");
-    assert!(!report["mail_results"].to_string().contains("Уже известно из КАД"));
+    assert!(
+        !report["mail_results"]
+            .to_string()
+            .contains("Уже известно из КАД")
+    );
     no_invitation(root, &report);
 }
