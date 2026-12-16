@@ -21,7 +21,7 @@ pub(super) fn matches(raw: &serde_json::Value, query: &str) -> bool {
 pub(super) struct Party {
     pub id: String,
     pub name: String,
-    role: String,
+    pub(super) role: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

@@ -104,12 +104,31 @@ impl CaseSession<'_> {
         Ok(())
     }
 
-    pub fn save(self, key: &str, payload: &str) -> Result<()> {
+    pub fn mail_receipts(&self) -> Result<Vec<(u32, Option<String>)>> {
+        let mut stmt = self.0.prepare("SELECT uid, review FROM mail_receipts ORDER BY uid")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn record_mail(&self, uid: u32, review: Option<&str>) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO mail_receipts(uid, review) VALUES (?1, ?2)",
+            params![uid, review],
+        )?;
+        Ok(())
+    }
+
+    pub fn put(&self, key: &str, payload: &str) -> Result<()> {
         self.0.execute(
             "INSERT INTO cases(key, payload) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET payload=excluded.payload",
             params![key, payload],
         )?;
+        Ok(())
+    }
+
+    pub fn save(self, key: &str, payload: &str) -> Result<()> {
+        self.put(key, payload)?;
         self.finish()
     }
 

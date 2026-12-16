@@ -3,6 +3,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "common/sample.rs"]
+mod sample;
+
 fn example() -> Value {
     serde_json::from_str(include_str!("../../../examples/case.json")).unwrap()
 }
@@ -42,6 +45,7 @@ fn setup() -> tempfile::TempDir {
             fs::copy(file.path(), mail.join(file.file_name())).unwrap();
         }
     }
+    fs::write(mail.join("2.pdf"), sample::pdf("move")).unwrap();
     tmp
 }
 
@@ -74,4 +78,114 @@ fn one_move_and_no_request_for_ordinary_mail() {
     assert!(file.contains(uid));
     assert_eq!(report["cases"][0]["mail_count"], 1);
     assert_eq!(run(root, &inbox())["received"], json!([]));
+}
+
+fn replace(path: &Path, old: &str, new: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains(old));
+    fs::write(path, text.replace(old, new)).unwrap();
+}
+
+#[test]
+fn failed_authentication_and_untrusted_links_are_never_opened() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    replace(&root.join("mail/1.txt"), "kad.arbitr.ru", "kad.arbitr.ru.x");
+    replace(
+        &root.join("mail/inbox.json"),
+        "\"dkim\": \"my.arbitr.ru\"",
+        "\"dkim\": \"example.org\"",
+    );
+    let report = run(root, &inbox());
+    assert_eq!(report["review"].as_array().unwrap().len(), 2);
+    assert_eq!(report["cases"][0]["mail_count"], 0);
+    assert_eq!(report["cases"][0]["documents"], json!([]));
+    assert_eq!(report["calls"], json!(["Почта"]));
+    assert!(!report.to_string().contains("BODY 2"));
+    assert!(!report.to_string().contains("ATTACHMENT"));
+    assert!(!report.to_string().contains("arbitr.ru.x"));
+    let mut denied = inbox();
+    denied["chat"]["access"] = json!(false);
+    assert!(run(root, &denied)["mail_log"].is_null());
+}
+
+#[test]
+fn ambiguous_notice_survives_restart_without_creating_a_case() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    let mut other = example();
+    other["cards"][0]["proceeding_id"] = json!("other");
+    run(root, &other);
+    for id in [1, 2] {
+        let path = root.join(format!("mail/{id}.txt"));
+        replace(&path, "romashka11.first.demo", "?");
+    }
+    let report = run(root, &inbox());
+    assert_eq!(report["cases"].as_array().unwrap().len(), 2);
+    for case in report["cases"].as_array().unwrap() {
+        assert_eq!(case["mail_count"], 0);
+    }
+    let review = &report["review"];
+    assert_eq!(review[0]["choices"].as_array().unwrap().len(), 2);
+    fs::write(root.join("mail/inbox.json"), "[]").unwrap();
+    assert_eq!(run(root, &inbox())["review"], *review);
+}
+
+#[test]
+fn pause_allows_attachments_and_defers_only_kad_downloads() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut tick = example();
+    run(root, &tick);
+    tick["action"] = json!("schedule");
+    tick["as_of"] = json!("2030-01-15T09:00:00Z");
+    tick["cards"][0]["kad"] = json!({"confirmation_required": true});
+    assert_eq!(run(root, &tick)["paused_since"], tick["as_of"]);
+    let first = run(root, &inbox());
+    assert_eq!(first["received"].as_array().unwrap().len(), 1);
+    assert_eq!(first["calls"], json!(["Почта"]));
+    assert!(first.to_string().contains("ATTACHMENT 2"));
+    assert!(first["cases"][0]["documents"][0]["path"].is_null());
+    tick["restore"] = tick["as_of"].clone();
+    tick["as_of"] = json!("2030-01-15T11:00:00Z");
+    tick["cards"] = example()["cards"].clone();
+    run(root, &tick);
+    let mut retry = inbox();
+    retry["action"] = json!("mail_files");
+    retry["as_of"] = json!("2030-01-15T11:05:00Z");
+    let next = run(root, &retry);
+    assert_eq!(next["received"], json!([]));
+    assert_eq!(next["calls"], json!(["PDF"]));
+}
+
+#[test]
+fn mail_only_retries_missing_original_without_a_card_request() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut input = example();
+    input["mode"] = json!("mail_only");
+    run(root, &input);
+    let first = run(root, &inbox());
+    assert_eq!(first["received"].as_array().unwrap().len(), 1);
+    assert_eq!(first["calls"], json!(["Почта", "PDF"]));
+    assert!(first["cases"][0]["documents"][0]["error"].is_string());
+    let path = root.join("mail/romashka11/a41");
+    fs::create_dir_all(&path).unwrap();
+    let pdf = sample::pdf("move");
+    fs::write(path.join("move.pdf"), &pdf).unwrap();
+    let mut retry = inbox();
+    retry["action"] = json!("mail_files");
+    retry["as_of"] = json!("2030-01-15T11:00:00Z");
+    let next = run(root, &retry);
+    assert_eq!(next["received"], json!([]));
+    assert_eq!(next["calls"], json!(["PDF"]));
+    let docs = &next["cases"][0]["documents"];
+    assert_eq!(docs[0]["path"], docs[1]["path"]);
+    let file = root.join("archive").join(docs[0]["path"].as_str().unwrap());
+    assert_eq!(fs::read(file).unwrap(), pdf);
+    assert_eq!(docs[0]["original_name"], "move.pdf");
+    assert_eq!(docs[1]["original_name"], "order.pdf");
+    assert_eq!(run(root, &retry)["calls"], json!([]));
 }

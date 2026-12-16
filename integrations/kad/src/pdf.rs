@@ -119,7 +119,7 @@ pub fn fetch(link: &Link, pages: Option<&Path>) -> Result<Vec<u8>, Failure> {
     Ok(data)
 }
 
-fn complete(bytes: &[u8]) -> bool {
+pub fn complete(bytes: &[u8]) -> bool {
     let Some(body) = bytes.trim_ascii_end().strip_suffix(b"%%EOF") else {
         return false;
     };

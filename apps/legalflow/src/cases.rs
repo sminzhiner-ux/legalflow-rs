@@ -2,6 +2,7 @@
 mod card;
 mod documents;
 mod history;
+mod inbox;
 mod schedule;
 mod source;
 mod summary;
@@ -30,6 +31,8 @@ enum Action {
     Poll,
     Schedule,
     Mail,
+    Inbox,
+    MailFiles,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -143,6 +146,7 @@ impl Case {
             "link": self.profile.link(), "card": self.heading(),
             "client": self.client, "mode": self.mode,
             "kad_history": self.kad.history(),
+            "mail_events": self.mail_events(),
             "kad_count": self.kad.len(), "mail_count": self.mail.len(),
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
@@ -413,6 +417,11 @@ impl Request {
 
 impl Case {
     fn save(&mut self, tx: CaseSession<'_>, req: &Request, messages: &[Receipt]) -> Result<()> {
+        self.put(&tx, req, messages)?;
+        tx.finish()
+    }
+
+    fn put(&mut self, tx: &CaseSession<'_>, req: &Request, messages: &[Receipt]) -> Result<()> {
         for message in messages {
             self.confirmed.push(Confirmation {
                 at: req.as_of,
@@ -420,7 +429,7 @@ impl Case {
                 attachments: message.files.len(),
             });
         }
-        tx.save(&self.profile.link(), &serde_json::to_string(self)?)
+        tx.put(&self.profile.link(), &serde_json::to_string(self)?)
     }
 
     fn process_page(
@@ -431,28 +440,45 @@ impl Case {
         source: Source,
         received: &mut Vec<Receipt>,
     ) -> Result<()> {
-        let first = source == Source::Kad && self.kad.success().is_none();
-        let (raw, stream) = if source == Source::Kad {
-            (&card.kad, &mut self.kad)
+        let raw = if source == Source::Kad {
+            &card.kad
         } else {
-            (&card.mail, &mut self.mail)
+            &card.mail
         };
         let page = match Page::deserialize(raw) {
             Ok(page) => page,
             Err(_) if req.pages.is_some() => Page::failure("история не распознана"),
             Err(error) => return Err(error.into()),
         };
+        self.apply_page(tx, req, &card.profile, source, &page, received)
+    }
+
+    fn apply_page(
+        &mut self,
+        tx: &CaseSession<'_>,
+        req: &Request,
+        profile: &Profile,
+        source: Source,
+        page: &Page,
+        received: &mut Vec<Receipt>,
+    ) -> Result<()> {
+        let first = source == Source::Kad && self.kad.success().is_none();
+        let stream = if source == Source::Kad {
+            &mut self.kad
+        } else {
+            &mut self.mail
+        };
         let name = source_name(source);
-        if !stream.advance(&page, source, req.as_of)? {
+        if !stream.advance(page, source, req.as_of)? {
             return Ok(());
         }
         let live = matches!(req.pages, Some(Pages::Live));
-        let notices = self.accept(tx, source, &page, req.as_of, live)?;
+        let notices = self.accept(tx, source, page, req.as_of, live)?;
         if source == Source::Kad {
             if req.pages.is_some() {
-                self.archive.record(&card.profile, &page, live);
+                self.archive.record(profile, page, live);
             }
-            let mut profile = card.profile.clone();
+            let mut profile = profile.clone();
             if req.pages.is_some() {
                 profile.deadlines = std::mem::take(&mut self.profile.deadlines);
             }
@@ -485,6 +511,7 @@ pub fn run(
     db: &Path,
     pages: Option<Pages>,
     folder: Option<&Path>,
+    mail: Option<&Path>,
 ) -> std::result::Result<String, String> {
     let worker = path == "-";
     let mut req: Request = if worker {
@@ -499,6 +526,19 @@ pub fn run(
     }
     req.background = worker;
     req.folder = folder.map(Path::to_owned);
+    if let Some(dir) = mail {
+        if !matches!(req.action, Action::Inbox | Action::MailFiles)
+            || req.cards.is_some()
+            || pages.is_some()
+            || folder.is_some()
+        {
+            return Err("Для учебного ящика укажите inbox или mail_files.".into());
+        }
+        return req.inbox(db, dir);
+    }
+    if matches!(req.action, Action::Inbox | Action::MailFiles) {
+        return Err("Укажите каталог учебного ящика.".into());
+    }
     if pages.is_some() == req.cards.is_some() || (pages.is_some() && req.action == Action::Mail) {
         return Err("Укажите один источник. Для почты нужен учебный JSON.".into());
     }
@@ -535,7 +575,7 @@ pub fn run(
         let view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
             json!({"warning": "Время запроса раньше восстановления доступа к КАД."})
         } else if req.action == Action::Documents {
-            req.download(db, &mut store, &mut calls, &mut received)
+            req.download(db, &mut store, &mut calls, &mut received, None)
                 .map_err(|_| "Не удалось завершить загрузку актов.")?
         } else {
             let mut view = if schedule {

@@ -33,14 +33,14 @@ pub(super) struct Event {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<Instance>,
-    hearing: Option<Session>,
+    pub(super) hearing: Option<Session>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Instance {
     pub id: String,
-    court: String,
+    pub(super) court: String,
     pub stage: String,
 }
 
@@ -61,20 +61,20 @@ impl Event {
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
-struct Session {
-    id: String,
-    order: u32,
-    decision: Decision,
+pub(super) struct Session {
+    pub(super) id: String,
+    pub(super) order: u32,
+    pub(super) decision: Decision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    fingerprint: Option<String>,
+    pub(super) fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
+    pub(super) note: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Seen {
-    event: Event,
-    received_at: DateTime<Utc>,
+    pub(super) event: Event,
+    pub(super) received_at: DateTime<Utc>,
 }
 
 #[derive(Default, Deserialize, Serialize)]

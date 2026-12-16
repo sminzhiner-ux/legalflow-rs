@@ -3,6 +3,7 @@ use super::{Case, Document, Mode, Pages, Request, Result, pdf};
 use crate::cases::{Receipt, schedule::PAUSED};
 use legalflow_archive::{Plan, prepare, recover};
 use legalflow_kad::Failure;
+use legalflow_mail::{Mailbox, Original};
 use legalflow_storage::{CaseSession, Store};
 use serde_json::{Value, json};
 use std::fs::File;
@@ -26,7 +27,7 @@ impl Batch {
     }
 }
 
-fn exclusive(db: &Path) -> Result<File> {
+fn exclusive(db: &Path, wait: bool) -> Result<Option<File>> {
     let mut path = db.canonicalize()?.into_os_string();
     path.push(".pdf-lock");
     let lock = File::options()
@@ -34,8 +35,12 @@ fn exclusive(db: &Path) -> Result<File> {
         .truncate(false)
         .write(true)
         .open(path)?;
-    lock.lock()?;
-    Ok(lock)
+    if wait {
+        lock.lock()?;
+    } else if lock.try_lock().is_err() {
+        return Ok(None);
+    }
+    Ok(Some(lock))
 }
 
 impl Request {
@@ -45,8 +50,9 @@ impl Request {
         store: &mut Store,
         calls: &mut Vec<&str>,
         received: &mut Vec<Receipt>,
+        mut mailbox: Option<&mut Mailbox>,
     ) -> Result<Value> {
-        let _lock = exclusive(db)?;
+        let lock = exclusive(db, self.action != super::Action::Inbox)?;
         let tx = store.case_session()?;
         let Some(case) = Case::read(&tx, &self.query)? else {
             return Ok(json!({"warning": "Сначала выберите дело."}));
@@ -57,7 +63,11 @@ impl Request {
         let generation = case.archive.generation;
         let count = case.archive.entries.len();
         let (expected, limit) = self.batch.unwrap_or((generation, count));
-        if generation != expected || limit > count || self.pages.is_none() {
+        if generation != expected
+            || limit > count
+            || (self.pages.is_none() && mailbox.is_none())
+            || lock.is_none()
+        {
             return Ok(case.view(self.as_of, false));
         }
         let batch = Batch {
@@ -73,7 +83,7 @@ impl Request {
             };
             let doc = current.archive.entries[index].clone();
             tx.finish()?;
-            if doc.folder.is_none() {
+            if doc.folder.is_none() || doc.mail.is_some() != mailbox.is_some() {
                 continue;
             }
             if let Some(file) = &doc.file {
@@ -98,20 +108,26 @@ impl Request {
                     }
                 }
             }
-            if self.stale(store)? {
-                break;
+            let attachment = doc
+                .mail
+                .as_ref()
+                .is_some_and(|m| matches!(m.original, Original::Attachment(_)));
+            if !attachment {
+                if self.stale(store)? {
+                    break;
+                }
+                let tx = store.case_session()?;
+                if tx.paused_since()?.is_some()
+                    || batch.current(&tx, &self.query)?.is_none_or(|case| {
+                        case.mode.is_none() || (doc.mail.is_none() && case.mode != Some(Mode::Monitor))
+                    })
+                {
+                    continue;
+                }
+                tx.finish()?;
+                calls.push("PDF");
             }
-            let tx = store.case_session()?;
-            if tx.paused_since()?.is_some()
-                || batch
-                    .current(&tx, &self.query)?
-                    .is_none_or(|case| case.mode != Some(Mode::Monitor))
-            {
-                continue;
-            }
-            tx.finish()?;
-            calls.push("PDF");
-            match self.obtain(&batch.root, &doc) {
+            match self.obtain(&batch.root, &doc, mailbox.as_deref_mut()) {
                 Ok(plan) => self.publish(store, &batch, index, plan)?,
                 Err(Failure::Unavailable(reason)) => {
                     self.update(store, &batch, index, |d| d.error = Some(reason.into()))?;
@@ -139,20 +155,37 @@ impl Request {
         Ok(view)
     }
 
-    fn obtain(&self, root: &Path, doc: &Document) -> std::result::Result<Plan, Failure> {
-        let dir = match &self.pages {
-            Some(Pages::Local(path)) => Some(path.as_path()),
-            Some(Pages::Live) => None,
-            None => return Err(Failure::Unavailable("Не указан источник КАД.")),
+    fn obtain(
+        &self,
+        root: &Path,
+        doc: &Document,
+        mailbox: Option<&mut Mailbox>,
+    ) -> std::result::Result<Plan, Failure> {
+        let data = match (&doc.mail, mailbox) {
+            (Some(notice), Some(server)) if matches!(notice.original, Original::Attachment(_)) => {
+                let data = server.attachment(notice).map_err(Failure::Unavailable)?;
+                if !pdf::complete(&data) {
+                    return Err(Failure::Unavailable("Проверьте PDF во вложении."));
+                }
+                data
+            }
+            (_, mailbox) => {
+                let dir = match (&self.pages, mailbox) {
+                    (Some(Pages::Local(path)), None) => Some(path.as_path()),
+                    (Some(Pages::Live), None) => None,
+                    (None, Some(server)) => Some(server.directory()),
+                    _ => return Err(Failure::Unavailable("Не указан источник КАД.")),
+                };
+                let link = pdf::link(&self.query, &doc.event, &doc.source, dir.is_none())?;
+                pdf::fetch(&link, dir)?
+            }
         };
-        let link = pdf::link(&self.query, &doc.event, &doc.source, dir.is_none())?;
-        let data = pdf::fetch(&link, dir)?;
         let folder = doc.folder.as_deref().ok_or(Failure::Unavailable(DISK))?;
         if let Some(file) = &doc.file
             && !file.matches(&data)
         {
             return Err(Failure::Unavailable(
-                "КАД вернул другой файл. Сверьте его с прежним оригиналом.",
+                "Получен другой файл. Сверьте его с прежним оригиналом.",
             ));
         }
         prepare(root, folder, &doc.title, &data).map_err(|_| Failure::Unavailable(DISK))
@@ -237,6 +270,7 @@ mod tests {
         let folder = "01 Первая инстанция";
         for id in ["a40", "a41"] {
             case.archive.entries.push(Document {
+                mail: None,
                 title: title.into(),
                 event: id.into(),
                 folder: Some(folder.into()),
@@ -269,7 +303,7 @@ mod tests {
         req.action = Action::Documents;
         req.pages = Some(Pages::Local(root));
         let mut calls = Vec::new();
-        let view = req.download(&db, &mut store, &mut calls, &mut messages)?;
+        let view = req.download(&db, &mut store, &mut calls, &mut messages, None)?;
         assert!(calls.is_empty());
         assert_eq!(messages.len(), 1);
         assert_eq!(view["confirmed"], opened["confirmed"]);
@@ -277,7 +311,7 @@ mod tests {
         assert_eq!(std::fs::read(&file)?, data);
         assert_eq!(std::fs::read_dir(file.parent().unwrap())?.count(), 1);
         std::fs::write(file, b"manual")?;
-        let changed = req.download(&db, &mut store, &mut calls, &mut messages)?;
+        let changed = req.download(&db, &mut store, &mut calls, &mut messages, None)?;
         let missing = &changed["documents"][0];
         assert!(missing["error"].is_string());
         assert!(missing["path"].is_null());

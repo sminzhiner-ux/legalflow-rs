@@ -275,7 +275,7 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE positions; DROP TABLE source_positions; DROP TABLE checks;
+            "DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE positions; DROP TABLE source_positions; DROP TABLE checks;
              PRAGMA user_version=1",
         )
         .unwrap();
@@ -299,13 +299,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 10] {
+    for version in [0, 11] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=10"
+            "PRAGMA user_version=11"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -366,7 +366,7 @@ fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
     drop(db);
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=3;
+        "DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=3;
          CREATE TRIGGER interrupt BEFORE INSERT ON pending BEGIN
          SELECT RAISE(ABORT,'stop'); END;",
     )
@@ -504,7 +504,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     db.record(&id, 2, &first).unwrap();
     drop(db);
     let conn = Connection::open(&path).unwrap();
-    let downgrade = "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
+    let downgrade = "DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
     conn.execute_batch(downgrade).unwrap();
     let payload: String = conn
         .query_row("SELECT payload FROM reports", [], |r| r.get(0))
@@ -530,7 +530,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 9)] {
+    for (file, expected) in [(&copy, 2), (&path, 10)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -617,7 +617,7 @@ fn version_four_copy_and_manual_choice_survive_independent_checks() {
         db.record(&id, i as u32 + 1, entry).unwrap();
     }
     drop(db);
-    let downgrade = "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
+    let downgrade = "DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(downgrade).unwrap();
     drop(conn);
@@ -748,7 +748,7 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; PRAGMA user_version=5",
+            "DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; PRAGMA user_version=5",
         )
         .unwrap();
     std::fs::copy(&path, &copy).unwrap();
@@ -803,7 +803,7 @@ fn version_six_and_interrupted_summary_keep_the_mail_queue_and_copy() {
     drop(db);
     Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE kad_pauses; DROP TABLE cases; PRAGMA user_version=6")
+        .execute_batch("DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; PRAGMA user_version=6")
         .unwrap();
     std::fs::copy(&path, &copy).unwrap();
     let original = std::fs::read(&copy).unwrap();
@@ -879,7 +879,7 @@ fn version_seven_case_and_pause_receipt_survive_reopen_and_rollback() {
     drop(db);
     Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE kad_pauses; PRAGMA user_version=7")
+        .execute_batch("DROP TABLE mail_receipts; DROP TABLE kad_pauses; PRAGMA user_version=7")
         .unwrap();
     std::fs::copy(&path, &copy).unwrap();
     let original = std::fs::read(&copy).unwrap();
@@ -921,7 +921,8 @@ fn version_eight_keeps_pauses_and_defers_only_new_background_alerts() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE kad_pauses DROP COLUMN pending;
+            "DROP TABLE mail_receipts;
+             ALTER TABLE kad_pauses DROP COLUMN pending;
              INSERT INTO kad_pauses(started, text, resumed) VALUES ('1','Прежняя пауза','2');
              PRAGMA user_version=8",
         )
@@ -949,4 +950,33 @@ fn version_eight_keeps_pauses_and_defers_only_new_background_alerts() {
     tx.defer_alert().unwrap();
     tx.resume("5", "6").unwrap();
     assert!(tx.take_alerts().unwrap().is_empty());
+}
+
+#[test]
+fn version_nine_and_interrupted_mail_intake_preserve_the_case() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("demo.db");
+    let mut db = Store::open(&path).unwrap();
+    db.case_session().unwrap().save("demo", "[1]").unwrap();
+    drop(db);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE mail_receipts; PRAGMA user_version=9")
+        .unwrap();
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    tx.record_mail(1, None).unwrap();
+    tx.put("demo", "[2]").unwrap();
+    drop(tx);
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    assert!(tx.mail_receipts().unwrap().is_empty());
+    assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
+    tx.record_mail(1, Some("[]")).unwrap();
+    tx.finish().unwrap();
+    assert_eq!(
+        db.case_session().unwrap().mail_receipts().unwrap(),
+        vec![(1, Some("[]".into()))]
+    );
 }

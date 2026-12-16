@@ -7,6 +7,8 @@ use std::process::Command;
 mod chronology;
 #[path = "chromium/live.rs"]
 mod live;
+#[path = "common/sample.rs"]
+mod sample;
 
 const FIRST: &str = "https://kad.arbitr.ru/Card/romashka11.first.demo";
 const OTHER: &str = "https://kad.arbitr.ru/Card/romashka11.other.demo";

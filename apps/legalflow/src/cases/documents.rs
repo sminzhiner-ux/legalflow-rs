@@ -5,6 +5,7 @@ use super::{Action, Case, Mode, Page, Pages, Profile, Request, Result, history::
 use chrono::{DateTime, NaiveDate, Utc};
 use legalflow_archive::{Original, instance};
 use legalflow_kad::pdf;
+use legalflow_mail::{Notice, Original as MailOriginal};
 use legalflow_storage::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,6 +30,8 @@ pub(super) struct Archive {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Document {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mail: Option<Notice>,
     event: String,
     source: String,
     original_name: String,
@@ -54,6 +57,11 @@ impl Archive {
                     "published": doc.published, "received_at": doc.received_at,
                     "title": doc.title, "folder": doc.folder, "error": doc.error,
                 });
+                if let Some(mail) = &doc.mail {
+                    view["sender"] = json!(mail.sender);
+                    view["uid"] = json!(mail.uid);
+                    view["mail_received_at"] = json!(mail.received_at);
+                }
                 if let Some(file) = &doc.file {
                     let key = if doc.error.is_some() {
                         "last_path"
@@ -66,6 +74,8 @@ impl Archive {
                 } else if doc.error.is_none() {
                     if self.directory.is_none() {
                         view["error"] = json!(UNBOUND);
+                    } else if doc.mail.is_some() {
+                        view["error"] = json!("Ожидается получение оригинала из письма.");
                     } else {
                         view["error"] = json!(WAIT);
                     }
@@ -138,7 +148,7 @@ impl Archive {
                 if let Some(doc) = self
                     .entries
                     .iter_mut()
-                    .find(|d| d.event == row.id && d.source == link.url)
+                    .find(|d| d.mail.is_none() && d.event == row.id && d.source == link.url)
                 {
                     doc.published = doc.published.or(row.published);
                     if doc.folder.is_none() {
@@ -147,6 +157,7 @@ impl Archive {
                     continue;
                 }
                 self.entries.push(Document {
+                    mail: None,
                     event: row.id.clone(),
                     source: link.url,
                     original_name: link.name,
@@ -159,6 +170,41 @@ impl Archive {
                 });
             }
         }
+    }
+
+    pub(super) fn record_mail(
+        &mut self,
+        profile: &Profile,
+        page: &Page,
+        event: &Event,
+        notice: &Notice,
+    ) -> Option<()> {
+        let kind = pdf::act_kind(&notice.title)?;
+        let (source, original_name) = match &notice.original {
+            MailOriginal::Attachment(name) => (format!("Письмо № {}", notice.uid), name.clone()),
+            MailOriginal::Link(href) => {
+                let link = pdf::link(&profile.link(), &event.id, href, false).ok()?;
+                (link.url, link.name)
+            }
+        };
+        let folder = self.folder(profile, page, event)?;
+        self.entries.push(Document {
+            mail: Some(notice.clone()),
+            event: event.id.clone(),
+            source,
+            original_name,
+            title: format!("{} {kind}", event.date),
+            folder: Some(folder),
+            published: None,
+            received_at: None,
+            file: None,
+            error: None,
+        });
+        Some(())
+    }
+
+    pub(super) fn sections(&self) -> &[String] {
+        &self.sections
     }
 }
 
@@ -175,8 +221,7 @@ impl Request {
         let Some(mut case) = Case::read(&tx, link)? else {
             return Ok(false);
         };
-        if case.mode != Some(Mode::Monitor) || generation.as_u64() != Some(case.archive.generation)
-        {
+        if case.mode.is_none() || generation.as_u64() != Some(case.archive.generation) {
             return Ok(false);
         }
         if let Some(bound) = &case.archive.directory {
@@ -195,7 +240,21 @@ impl Request {
     }
 
     pub(super) fn start_downloads(&self, db: &Path, store: &mut Store, view: &mut Value) {
-        if self.pages.is_none() || matches!(self.action, Action::Stop | Action::Mail) {
+        if matches!(self.action, Action::Stop | Action::Mail) {
+            return;
+        }
+        if self.action == Action::Open
+            && self.folder.is_some()
+            && self.mode.is_some()
+            && self.client.is_some()
+            && self.client.as_deref() == view["client"].as_str()
+            && view["mode"] == json!(self.mode)
+            && (self.pages.is_none() || self.mode == Some(Mode::MailOnly))
+        {
+            self.bind_view(store, view);
+            return;
+        }
+        if self.pages.is_none() {
             return;
         }
         if self.action == Action::Schedule {
@@ -213,21 +272,29 @@ impl Request {
         {
             return;
         }
-        if self.folder.is_some() && matches!(self.action, Action::Monitor | Action::Open) {
-            let link = view["link"].as_str().unwrap_or_default();
-            let bound = self.bind(store, link, &view["generation"]);
-            if !matches!(bound, Ok(true)) {
-                view["archive_error"] = json!("Не удалось связать папку с делом.");
-                return;
-            }
-            view["archive_bound"] = json!(true);
-            for doc in view["documents"].as_array_mut().into_iter().flatten() {
-                if doc["error"] == UNBOUND {
-                    doc["error"] = json!(WAIT);
-                }
-            }
+        if self.folder.is_some()
+            && matches!(self.action, Action::Monitor | Action::Open)
+            && !self.bind_view(store, view)
+        {
+            return;
         }
         self.launch(db, view);
+    }
+
+    fn bind_view(&self, store: &mut Store, view: &mut Value) -> bool {
+        let link = view["link"].as_str().unwrap_or_default();
+        let bound = self.bind(store, link, &view["generation"]);
+        if !matches!(bound, Ok(true)) {
+            view["archive_error"] = json!("Не удалось связать папку с делом.");
+            return false;
+        }
+        view["archive_bound"] = json!(true);
+        for doc in view["documents"].as_array_mut().into_iter().flatten() {
+            if doc["error"] == UNBOUND {
+                doc["error"] = json!(WAIT);
+            }
+        }
+        true
     }
 
     fn launch(&self, db: &Path, view: &mut Value) {
