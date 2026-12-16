@@ -1,6 +1,6 @@
 # Передача проекта следующему агенту
 
-**Состояние на 16 декабря 2026 года.** Устав 0.67, стандарт архива 0.3. [PR № 2](https://github.com/sminzhiner-ux/legalflow-rs/pull/2) вошёл в `main` на `e988a6f`. [PR № 4](https://github.com/sminzhiner-ux/legalflow-rs/pull/4) вошёл в `main` на `bc54f32`. [PR № 6](https://github.com/sminzhiner-ux/legalflow-rs/pull/6) вошёл в main на 8450f1b. [PR № 8](https://github.com/sminzhiner-ux/legalflow-rs/pull/8) вошёл в `main` на `c18e1b3`. [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) вошёл в `main` на `fc10c1b`. [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) вошёл в `main` на `b3fd259`. [PR № 14](https://github.com/sminzhiner-ux/legalflow-rs/pull/14) вошёл в `main` на `52962db`. По [задаче № 15](https://github.com/sminzhiner-ux/legalflow-rs/issues/15) открыт [PR № 16](https://github.com/sminzhiner-ux/legalflow-rs/pull/16) из `feat/15-kad-chromium` в `main`. Слияние требует отдельного решения владельца.
+**Состояние на 16 декабря 2026 года.** Устав 0.67, стандарт архива 0.3. [PR № 2](https://github.com/sminzhiner-ux/legalflow-rs/pull/2) вошёл в `main` на `e988a6f`. [PR № 4](https://github.com/sminzhiner-ux/legalflow-rs/pull/4) вошёл в `main` на `bc54f32`. [PR № 6](https://github.com/sminzhiner-ux/legalflow-rs/pull/6) вошёл в main на 8450f1b. [PR № 8](https://github.com/sminzhiner-ux/legalflow-rs/pull/8) вошёл в `main` на `c18e1b3`. [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) вошёл в `main` на `fc10c1b`. [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) вошёл в `main` на `b3fd259`. [PR № 14](https://github.com/sminzhiner-ux/legalflow-rs/pull/14) вошёл в `main` на `52962db`. [PR № 16](https://github.com/sminzhiner-ux/legalflow-rs/pull/16) вошёл в main на bdc6cb1. Текущая [задача № 17](https://github.com/sminzhiner-ux/legalflow-rs/issues/17) в ветке feat/17-kad-originals.
 
 ## Решения владельца при передаче
 
@@ -90,7 +90,12 @@
 
 ## Следующий шаг
 
-Сверить GitHub Actions и повторное независимое ревью с последним коммитом PR № 16. После устранения блокирующих замечаний представить результат владельцу и дождаться решения о слиянии этой версии. Установка на NAS не согласована. Дальше по этапу 3 предстоит получение оригиналов судебных актов.
+## Задача № 17. Сохранить оригиналы КАД
+
+- [ ] В GitHub Actions воспроизвести на Д-011/2030 пропуск поздней ссылки после переноса и отсутствие команды снятия с контроля. Проверки в tests/chromium/chronology.rs и tests/cases.rs.
+- [ ] В integrations/kad читать ссылки по событию и разделу, проверять адрес и ответ. В cases/history.rs принимать публикацию без повторной рассылки. В сценарии дела отделить фоновое получение от проверки карточки, проверять режим и общую паузу.
+- [ ] В crates/archive сравнить размер, SHA-256 и байты. Проверить занятое имя, повторное рассмотрение, подпапку, чужой файл и восстановление после записи до подтверждения в базе.
+- [ ] Сверить результаты на последнем коммите и получить независимое ревью. Слияние и установка на NAS требуют отдельных решений.
 
 ## Если запрошена только проверка готовности
 

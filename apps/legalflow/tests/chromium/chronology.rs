@@ -22,6 +22,31 @@ fn changed() -> String {
 
 #[test]
 #[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn late_original_does_not_repeat_the_move() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, SOURCE).unwrap();
+    let initial = control(dir, PUBLIC);
+    assert_eq!(initial["kad_count"], 40);
+    assert!(file(&initial).contains("DTSTART:20300128T080000Z"));
+    fs::write(&path, changed()).unwrap();
+    let moved = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    assert!(file(&moved).contains("DTSTART:20300130T080000Z"));
+    let link = r#"<a href="/PdfDocument/00000000-0000-4000-8000-000000000015/a41/order.pdf">PDF</a>"#;
+    let late = changed().replace(CHANGE, &CHANGE.replace("</div>", &format!("{link}</div>")));
+    fs::write(&path, late).unwrap();
+    let result = run(dir, &schedule("2030-01-15T15:00:00Z"));
+    assert_eq!(result["received"], json!([]));
+    let case = &result["cases"][0];
+    assert_eq!(case["kad_success"], "2030-01-15T15:00:00Z");
+    assert_eq!(case["kad_count"], 41);
+    assert_eq!(case["documents"][0]["event"], "again:a41");
+    assert!(case["documents"][0]["error"].is_string());
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
 fn repeated_instances_and_page_two_give_one_move_after_recovery() {
     let tmp = pages();
     let dir = tmp.path();

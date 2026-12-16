@@ -83,6 +83,23 @@ fn action(input: &Value, name: &str, link: &Value) -> Value {
 }
 
 #[test]
+fn stopping_control_preserves_history_and_prevents_another_lookup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = example();
+    let initial = run(dir, &input);
+    let link = &initial["link"];
+    let stopped = run(dir, &action(&input, "stop", link));
+    assert_eq!(stopped["mode"], "mail_only");
+    assert_eq!(stopped["calls"], json!([]));
+    assert_eq!(stopped["received"], json!([]));
+    let poll = run(dir, &action(&input, "poll", link));
+    assert_eq!(poll["calls"], json!([]));
+    assert_eq!(poll["confirmed"], initial["confirmed"]);
+    assert_eq!(poll["kad_history"], initial["kad_history"]);
+}
+
+#[test]
 fn preview_suggests_a_known_client_or_asks_and_never_monitors() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
