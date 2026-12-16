@@ -1,6 +1,7 @@
 //! Проверяем новые записи сразу по всему производству. Отчёт сохраняем
 //! по каждому письму после сверки с единой историей заседаний.
-use super::{Case, CaseSession, Notice, Page, Request, Result, Source, resolve};
+use super::resolve::Problem;
+use super::{Case, CaseSession, Notice, Page, Request, Result, Source};
 use legalflow_hearings::{Decision, Status};
 use legalflow_kad::pdf;
 use legalflow_mail::{Hearing, Original};
@@ -11,7 +12,7 @@ use std::collections::BTreeMap;
 pub(super) struct Item {
     pub letter: usize,
     pub notice: Notice,
-    pub disputed: bool,
+    pub disputed: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -253,37 +254,43 @@ impl Case {
             let n = &item.notice;
             let outcome = &mut outcomes[item.letter];
             let mut reason = disputed.get(&n.event).copied();
-            if item.disputed {
+            if item.disputed.is_some() {
                 reason = Some(Reason::Act);
             } else if n.unlinked_hearing() && !self.linked(page, n) {
                 reason = Some(Reason::Unlinked);
             }
-            let result = if let Some(reason) = reason {
+            if let Some(reason) = reason {
                 self.flag(page, n, reason);
-                Err(reason.message())
-            } else {
-                self.resolve(page, n, &histories).and_then(|event| {
-                    let session = event.hearing.as_ref().map(|h| h.id.clone());
-                    let result = self.add_notice(page, n, event)?;
-                    Ok((session, result))
-                })
-            };
+                let message = item.disputed.unwrap_or_else(|| reason.message());
+                let choices = vec![req.choose(&self.profile)];
+                outcome.warnings.push(warning(n, message, choices));
+                continue;
+            }
+            let result = self.resolve(page, n, &histories).and_then(|event| {
+                let session = event.hearing.as_ref().map(|h| h.id.clone());
+                let result = self.add_notice(page, n, event)?;
+                Ok((session, result))
+            });
             match result {
                 Ok((session, result)) => batch.accepted.push(Accepted {
                     item,
                     session,
                     result,
                 }),
-                Err(message) => {
-                    if reason.is_none() && n.proceeding.is_none() {
-                        if message == resolve::SESSION && self.competing(page, n) {
-                            self.flag(page, n, Reason::Transfers);
-                        } else if message == resolve::ACT && self.linked(page, n) {
-                            self.flag(page, n, Reason::Act);
+                Err(problem) => {
+                    if n.proceeding.is_none() {
+                        match problem {
+                            Problem::Timing if self.competing(page, n) => {
+                                self.flag(page, n, Reason::Transfers);
+                            }
+                            Problem::Act if self.linked(page, n) => {
+                                self.flag(page, n, Reason::Act);
+                            }
+                            _ => {}
                         }
                     }
                     let choices = vec![req.choose(&self.profile)];
-                    outcome.warnings.push(warning(n, message, choices));
+                    outcome.warnings.push(warning(n, problem.message(), choices));
                 }
             }
         }

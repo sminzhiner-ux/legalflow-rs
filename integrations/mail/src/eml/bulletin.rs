@@ -13,12 +13,14 @@ const LINK: &str = "Проверьте адрес документа и его �
 
 pub(super) struct Block {
     pub heading: bool,
+    pub ambiguous: bool,
     pub lines: Vec<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Bulletin {
     pub rows: Vec<(usize, Notice)>,
+    pub disputed: Vec<(Notice, &'static str)>,
     pub filing: Option<Filing>,
     pub warnings: Vec<Warning>,
 }
@@ -43,17 +45,26 @@ impl Block {
     pub fn new(heading: bool) -> Self {
         Self {
             heading,
+            ambiguous: false,
             lines: Vec::new(),
         }
     }
 
     fn paragraph(lines: Vec<String>) -> Self {
-        // Обрывок реквизитов следующего дела закрывает предыдущую группу.
-        let heading = case_details(&lines)
-            || !lines.iter().any(|s| {
+        let mut block = Self::new(false);
+        block.lines = lines;
+        block.heading = block.boundary();
+        block
+    }
+
+    // Обрывок реквизитов или строка без признаков акта закрывает прежнюю
+    // группу даже внутри таблицы. Используем видимый текст до разбора ссылок.
+    fn boundary(&self) -> bool {
+        self.heading
+            || case_details(&self.lines)
+            || !self.lines.iter().any(|s| {
                 s.starts_with("Скачать: ") || s.starts_with("Вложение: ") || s.contains(" от ")
-            });
-        Self { heading, lines }
+            })
     }
 }
 
@@ -282,15 +293,15 @@ pub(super) fn parse(
     let mut current = None;
     let mut row = 0;
     for (index, block) in blocks.iter().enumerate() {
-        if block.heading || case_details(&block.lines) {
+        if block.boundary() {
             // Реквизиты внутри строки таблицы обрывают прежнюю группу,
             // но не становятся основанием для выбора следующего дела.
-            current = if block.heading {
+            current = if block.heading && !block.ambiguous {
                 case_block(&block.lines, prefix)
             } else {
                 None
             };
-            if current.is_none() || blocks.get(index + 1).is_none_or(|next| next.heading) {
+            if current.is_none() || blocks.get(index + 1).is_none_or(Block::boundary) {
                 letter.warnings.push(Warning {
                     number: current.as_ref().map(|c| c.number.clone()),
                     row: 0,
@@ -316,6 +327,7 @@ pub(super) fn parse(
             return Err(FORMAT);
         }
         match case.notice(uid, at, service, &block.lines) {
+            Ok(notice) if block.ambiguous => letter.disputed.push((notice, LINK)),
             Ok(notice) => letter.rows.push((row, notice)),
             Err(reason) => letter.warnings.push(Warning {
                 number: Some(case.number.clone()),

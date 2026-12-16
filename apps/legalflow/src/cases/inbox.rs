@@ -151,7 +151,7 @@ impl Request {
     fn locate(&self, cases: &[Case], notice: &Notice, review: &mut Vec<Value>) -> Option<usize> {
         let mut choices = Vec::new();
         let mut matches = Vec::new();
-        let mut warning = resolve::REVIEW;
+        let mut warning = resolve::Problem::Card;
         for (index, case) in cases.iter().enumerate() {
             if case.matches_notice(notice) {
                 choices.push(self.choose(&case.profile));
@@ -164,9 +164,9 @@ impl Request {
         if let [i] = matches.as_slice() {
             return Some(*i);
         } else if !matches.is_empty() {
-            warning = resolve::REVIEW;
+            warning = resolve::Problem::Card;
         }
-        review.push(batch::warning(notice, warning, choices));
+        review.push(batch::warning(notice, warning.message(), choices));
         None
     }
 
@@ -265,8 +265,8 @@ impl Request {
                             "row":warning.row, "warning":warning.reason
                         }));
                     }
-                    let notices = letter.notices.into_iter().map(|n| (n, false));
-                    let disputed = letter.disputed.into_iter().map(|n| (n, true));
+                    let notices = letter.notices.into_iter().map(|n| (n, None));
+                    let disputed = letter.disputed.into_iter().map(|(n, why)| (n, Some(why)));
                     for (notice, disputed) in notices.chain(disputed) {
                         if let Some(index) = self.locate(&cases, &notice, &mut outcome.warnings) {
                             queues[index].push(Item {

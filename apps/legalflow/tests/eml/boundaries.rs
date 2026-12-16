@@ -1,28 +1,58 @@
 use super::{first, fs, inbox, json, only, run, sample, setup, variants::edit};
 
+fn html_only(mut raw: String) -> String {
+    let begin = raw.find("--sample-alt\nContent-Type: text/plain").unwrap();
+    let end = raw.find("--sample-alt\nContent-Type: text/html").unwrap();
+    raw.replace_range(begin..end, "");
+    raw
+}
+
 #[test]
 fn case_details_inside_a_row_end_the_previous_group() {
+    let title = "Новая информация по делу № Д-012/2030";
+    let link = format!("<a href=\"https://kad.arbitr.ru/Card/second.first.demo\">{title}</a>");
+    for heading in [title, &link] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 11);
+        edit(root, 11, |s| {
+            let mut raw = html_only(s);
+            let begin = raw.find("</table>").unwrap();
+            let end = begin + raw[begin..].find("<tr>").unwrap();
+            raw.replace_range(begin..end, &format!("<tr><td>{heading}</td></tr>"));
+            raw
+        });
+        let report = run(root, &inbox());
+        assert_eq!(report["mail_results"][0]["status"], "Частично");
+        assert_eq!(report["cases"][0]["mail_count"], 2);
+        assert_eq!(report["cases"][1]["mail_count"], 0);
+        assert!(!report.to_string().contains("decision.pdf"));
+    }
+}
+
+#[test]
+fn a_link_cannot_disguise_a_possible_cancellation_as_an_ordinary_act() {
     let tmp = setup();
     let root = tmp.path();
     run(root, &first());
     only(root, 11);
-    edit(root, 11, |mut raw| {
-        let begin = raw.find("--sample-alt\nContent-Type: text/plain").unwrap();
-        let end = raw.find("--sample-alt\nContent-Type: text/html").unwrap();
-        raw.replace_range(begin..end, "");
-        let begin = raw.find("</table>").unwrap();
-        let end = begin + raw[begin..].find("<tr>").unwrap();
-        raw.replace_range(
-            begin..end,
-            "<tr><td>Новая информация по делу № Д-012/2030</td></tr>",
-        );
-        raw
+    edit(root, 11, |raw| {
+        html_only(raw).replace(
+            "Об истребовании доказательств",
+            "<a href=\"https://example.org/private\">Об отмене судебного заседания</a>",
+        )
     });
     let report = run(root, &inbox());
+    assert_eq!(report["cases"][0]["mail_count"], 1);
+    assert_eq!(report["cases"][1]["documents"][0]["event"], "902");
     assert_eq!(report["mail_results"][0]["status"], "Частично");
-    assert_eq!(report["cases"][0]["mail_count"], 2);
-    assert_eq!(report["cases"][1]["mail_count"], 0);
-    assert!(!report.to_string().contains("decision.pdf"));
+    assert!(!report.to_string().contains("example.org"));
+    assert!(report["review"].to_string().contains("Об отмене"));
+    assert!(!report["received"].to_string().contains("BEGIN:VCALENDAR"));
+    let docs = report["cases"][0]["documents"].to_string();
+    assert!(!docs.contains("Запрос.pdf"));
+    assert!(super::chronology::calendar(root, "session").is_none());
 }
 
 #[test]

@@ -8,11 +8,27 @@ use legalflow_kad::pdf;
 use legalflow_mail::{Change, Hearing, Original};
 use legalflow_matching::History;
 
-pub(super) const REVIEW: &str = "Сверьте производство, реквизиты акта и ссылку на оригинал.";
-pub(super) const SESSION: &str = "Сверьте прежнюю дату заседания и последовательность определений.";
-pub(super) const ACT: &str = "Проверьте вид, дату и принадлежность акта выбранному рассмотрению.";
-const LINK: &str = "Проверьте принадлежность ссылки на документ этому делу и акту.";
-type Check<T> = Result<T, &'static str>;
+use Problem::{Act, Address, Card, Timing};
+
+pub(super) enum Problem {
+    Card,
+    Timing,
+    Act,
+    Address,
+}
+
+impl Problem {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Card => "Сверьте производство, реквизиты акта и ссылку на оригинал.",
+            Timing => "Сверьте прежнюю дату заседания и последовательность определений.",
+            Act => "Проверьте вид, дату и принадлежность акта выбранному рассмотрению.",
+            Address => "Проверьте принадлежность ссылки на документ этому делу и акту.",
+        }
+    }
+}
+
+type Check<T> = Result<T, Problem>;
 
 fn session(id: &str, order: u32, change: &Change) -> Session {
     Session {
@@ -57,10 +73,10 @@ impl Case {
         if let Some(key) = &notice.proceeding
             && *key != self.profile.key()
         {
-            return Err(REVIEW);
+            return Err(Card);
         }
         if let Original::Link(url) = &notice.original {
-            pdf::link(&self.profile.link(), &notice.event, url, false).map_err(|_| LINK)?;
+            pdf::link(&self.profile.link(), &notice.event, url, false).map_err(|_| Address)?;
         }
         Ok(())
     }
@@ -68,15 +84,15 @@ impl Case {
     pub(super) fn section(&self, page: &Page, notice: &Notice) -> Check<Option<Instance>> {
         let explicit = notice.event.split_once(':').map(|(key, _)| key);
         if !self.archive.has_sections() {
-            return explicit.is_none().then_some(None).ok_or(ACT);
+            return explicit.is_none().then_some(None).ok_or(Act);
         }
-        let id = page.current.as_deref().ok_or(ACT)?;
+        let id = page.current.as_deref().ok_or(Act)?;
         if notice.proceeding.is_some() && explicit != Some(id) {
-            return Err(ACT);
+            return Err(Act);
         }
-        let section = page.sections.iter().find(|s| s.id == id).ok_or(ACT)?;
+        let section = page.sections.iter().find(|s| s.id == id).ok_or(Act)?;
         if section.stage != notice.stage || section.court != notice.court {
-            return Err(ACT);
+            return Err(Act);
         }
         Ok(Some(section.clone()))
     }
@@ -97,13 +113,13 @@ impl Case {
         notice: &Notice,
     ) -> Check<&'a Session> {
         let Some(Hearing::Transfer { previous, change }) = &notice.hearing else {
-            return Err(SESSION);
+            return Err(Timing);
         };
         let Change::Scheduled(next, zone, _) = change else {
-            return Err(SESSION);
+            return Err(Timing);
         };
         if notice.date > next.date() {
-            return Err(SESSION);
+            return Err(Timing);
         }
         let mut anchors = self.evidence(page).filter_map(|e| {
             let h = e.hearing.as_ref()?;
@@ -116,12 +132,12 @@ impl Case {
             }
             None
         });
-        let (basis, anchor) = anchors.next().ok_or(SESSION)?;
+        let (basis, anchor) = anchors.next().ok_or(Timing)?;
         if basis.instance.as_ref() != instance
             || anchors
                 .any(|(e, h)| e.id != basis.id || h.id != anchor.id || h.order != anchor.order)
         {
-            return Err(SESSION);
+            return Err(Timing);
         }
         Ok(anchor)
     }
@@ -136,10 +152,10 @@ impl Case {
     ) -> Check<Session> {
         let anchor = self.anchor(page, instance, notice)?;
         let Some(Hearing::Transfer { previous, change }) = &notice.hearing else {
-            return Err(SESSION);
+            return Err(Timing);
         };
         let Change::Scheduled(_, zone, _) = change else {
-            return Err(SESSION);
+            return Err(Timing);
         };
         // Прямой перенос с названной даты. Если такой акт уже есть,
         // берём его порядок. Не вставляем неизвестный акт между другими.
@@ -149,7 +165,7 @@ impl Case {
             .find_map(|e| e.hearing.as_ref());
         let order = if let Some(h) = known {
             if h.id != anchor.id || h.order <= anchor.order {
-                return Err(SESSION);
+                return Err(Timing);
             }
             h.order
         } else {
@@ -162,12 +178,12 @@ impl Case {
                     if h.order_warning().is_some()
                         || !matches!(h.status(), Status::Scheduled(s) if s.matches_local(*previous, zone))
                     {
-                        return Err(SESSION);
+                        return Err(Timing);
                     }
                 } else if !same
                     && matches!(h.status(), Status::Scheduled(s) if s.matches_local(*previous, zone))
                 {
-                    return Err(SESSION);
+                    return Err(Timing);
                 }
             }
             let mut sessions = self.evidence(page).filter_map(|e| e.hearing.as_ref());
@@ -176,13 +192,13 @@ impl Case {
                     && (h.order > anchor.order
                         || h.order == anchor.order && h.decision != anchor.decision)
             }) {
-                return Err(SESSION);
+                return Err(Timing);
             }
             anchor
                 .order
                 .checked_add(1)
                 .filter(|&n| n <= i32::MAX as u32)
-                .ok_or(SESSION)?
+                .ok_or(Timing)?
         };
         Ok(session(&anchor.id, order, change))
     }
@@ -213,7 +229,7 @@ impl Case {
             if let Some(h) = &hearing {
                 let prefix = format!("{}_", section.id);
                 if !h.id.starts_with(&prefix) || h.id == prefix {
-                    return Err(SESSION);
+                    return Err(Timing);
                 }
             } else if notice.proceeding.is_none()
                 && !self.evidence(page).any(|e| e.id == id)
@@ -221,14 +237,14 @@ impl Case {
                     s.id != section.id && s.court == section.court && s.stage == section.stage
                 })
             {
-                return Err(ACT);
+                return Err(Act);
             }
             if notice.proceeding.is_none()
                 && self
                     .evidence(page)
                     .any(|e| e.id != id && e.id.rsplit(':').next() == Some(notice.event.as_str()))
             {
-                return Err(ACT);
+                return Err(Act);
             }
         }
         let new = Event {
@@ -243,7 +259,7 @@ impl Case {
         };
         for old in self.evidence(page).filter(|e| e.id == new.id) {
             if !old.compatible(&new) {
-                return Err(ACT);
+                return Err(Act);
             }
         }
         Ok(new)
@@ -266,7 +282,7 @@ impl Case {
             .any(|s| s.event.id == new.id && s.review.is_none());
         self.archive
             .record_mail(&self.profile, page, &new, notice)
-            .ok_or(REVIEW)?;
+            .ok_or(Card)?;
         if !known {
             page.events.push(new);
         }

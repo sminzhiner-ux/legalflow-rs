@@ -199,11 +199,23 @@ fn unsafe_url_or_different_html_version_does_not_change_other_acts() {
             _ => raw.replacen("30.01.2030 11:00", "30.01.2030 12:00", 1),
         });
         let report = run(root, &inbox());
-        assert_eq!(report["review"].as_array().unwrap().len(), 1);
+        if scenario == "html" {
+            let reasons = report["review"].to_string();
+            assert!(reasons.contains("расходятся"));
+            assert!(reasons.contains("2030-01-30T11:00"));
+            assert!(reasons.contains("2030-01-30T12:00"));
+            assert_eq!(report["review"].as_array().unwrap().len(), 2);
+            assert_eq!(report["received"].as_array().unwrap().len(), 3);
+            assert!(report["received"].to_string().contains("приостановлен"));
+            assert!(super::chronology::calendar(root, "session").is_none());
+        } else {
+            assert_eq!(report["review"].as_array().unwrap().len(), 1);
+            assert_eq!(report["received"].as_array().unwrap().len(), 2);
+        }
         assert_eq!(report["calls"], json!(["Почта"]));
         assert_eq!(report["cases"][0]["documents"][0]["event"], "701");
         assert_eq!(report["cases"][1]["documents"][0]["event"], "902");
-        assert_eq!(report["received"].as_array().unwrap().len(), 2);
+        assert!(!report["received"].to_string().contains("BEGIN:VCALENDAR"));
         let repeated = run(root, &inbox());
         assert_eq!(repeated["review"], report["review"]);
         let db = fs::read(root.join("db")).unwrap();

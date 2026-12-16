@@ -11,7 +11,7 @@ fn identity(session: &str) -> Identity {
     .unwrap()
 }
 
-fn calendar(root: &Path, session: &str) -> Option<String> {
+pub(super) fn calendar(root: &Path, session: &str) -> Option<String> {
     let mut db = Store::read_only(&root.join("db")).unwrap();
     let history = db.load(&identity(session)).unwrap();
     let now = "2030-01-15T12:10:00Z".parse().unwrap();

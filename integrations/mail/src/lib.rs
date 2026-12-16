@@ -100,7 +100,7 @@ pub struct Letter {
     pub notices: Vec<Notice>,
     // Эти строки нужны только для проверки прежнего приглашения.
     // Оригиналы из них получать нельзя.
-    pub disputed: Vec<Notice>,
+    pub disputed: Vec<(Notice, &'static str)>,
     pub filing: Option<Filing>,
     pub warnings: Vec<Warning>,
 }

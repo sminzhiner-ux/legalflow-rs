@@ -31,12 +31,16 @@ impl Table {
     fn finish(&mut self, name: &str) -> Option<()> {
         if matches!(name, "p" | "td" | "h2") {
             let text = self.cell.trim();
+            let block = self.blocks.last_mut()?;
             let value = match self.href.take() {
-                Some(link) if text == "Скачать" => format!("Скачать: {link}"),
-                Some(_) => "Неясное назначение ссылки".into(),
+                Some(link) if text == "Скачать" && !link.is_empty() => format!("Скачать: {link}"),
+                Some(_) => {
+                    block.ambiguous = true;
+                    text.to_owned()
+                }
                 None => text.to_owned(),
             };
-            self.blocks.last_mut()?.lines.push(value);
+            block.lines.push(value);
             self.cell.clear();
         }
         Some(())

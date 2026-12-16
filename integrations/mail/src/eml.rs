@@ -251,19 +251,25 @@ fn reconcile(mut a: Letter, b: Letter) -> Result<Letter> {
         }
     }
     let mut disputed = BTreeSet::new();
-    for notice in &b.notices {
-        if !a.notices.contains(notice) {
-            disputed.insert(notice.number.clone());
+    for (version, other) in [(&a.notices, &b.notices), (&b.notices, &a.notices)] {
+        for n in version.iter().filter(|n| !other.contains(n)) {
+            if n.hearing.is_some()
+                && other.iter().any(|row| {
+                    n.number == row.number
+                        && n.event == row.event
+                        && row.hearing.is_some()
+                        && n.hearing != row.hearing
+                })
+            {
+                // Два разных часа одного акта требуют проверки календаря
+                // и тогда, когда версии пришли в одном конверте.
+                a.disputed.push((n.clone(), DIFFERENT));
+            } else {
+                disputed.insert(n.number.clone());
+            }
         }
     }
-    a.notices.retain(|notice| {
-        if b.notices.contains(notice) {
-            true
-        } else {
-            disputed.insert(notice.number.clone());
-            false
-        }
-    });
+    a.notices.retain(|notice| b.notices.contains(notice));
     for warning in b.warnings {
         if !a.warnings.contains(&warning) {
             a.warnings.push(warning);
