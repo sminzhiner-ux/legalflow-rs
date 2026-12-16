@@ -39,7 +39,9 @@ fn run(dir: &Path, input: &Value) -> Value {
     fs::write(&path, input.to_string()).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_legalflow"));
     cmd.arg("case").arg(path).arg("--db").arg(dir.join("db"));
-    if input.get("cards").is_none() {
+    if input["action"] == "inbox" || input["action"] == "mail_files" {
+        cmd.arg("--mail-dir").arg(dir.join("mail"));
+    } else if input.get("cards").is_none() {
         cmd.arg("--kad-pages").arg(dir);
     }
     if input["action"] == "open" && dir.join("Дело").is_dir() {

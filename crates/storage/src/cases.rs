@@ -105,7 +105,9 @@ impl CaseSession<'_> {
     }
 
     pub fn mail_receipts(&self) -> Result<Vec<(u32, Option<String>)>> {
-        let mut stmt = self.0.prepare("SELECT uid, review FROM mail_receipts ORDER BY uid")?;
+        let mut stmt = self
+            .0
+            .prepare("SELECT uid, review FROM mail_receipts ORDER BY uid")?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

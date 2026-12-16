@@ -119,7 +119,8 @@ impl Request {
                 let tx = store.case_session()?;
                 if tx.paused_since()?.is_some()
                     || batch.current(&tx, &self.query)?.is_none_or(|case| {
-                        case.mode.is_none() || (doc.mail.is_none() && case.mode != Some(Mode::Monitor))
+                        case.mode.is_none()
+                            || (doc.mail.is_none() && case.mode != Some(Mode::Monitor))
                     })
                 {
                     continue;

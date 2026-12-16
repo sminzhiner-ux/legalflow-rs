@@ -106,7 +106,10 @@ impl Mailbox {
         Ok(Self {
             root,
             candidates,
-            log: vec!["EXAMINE".into(), format!("SEARCH FROM {GUARD} OR FROM {MY}")],
+            log: vec![
+                "EXAMINE".into(),
+                format!("SEARCH FROM {GUARD} OR FROM {MY}"),
+            ],
         })
     }
 
@@ -141,9 +144,14 @@ impl Mailbox {
         if lines.next().and_then(|s| s.strip_prefix("From: ")) != Some(&sender) {
             return Err(AUTH);
         }
-        let number = lines.next().and_then(|s| s.strip_prefix(prefix)).ok_or(AUTH)?;
+        let number = lines
+            .next()
+            .and_then(|s| s.strip_prefix(prefix))
+            .ok_or(AUTH)?;
         if !number.contains('/')
-            || !number.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '/')
+            || !number
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '/')
             || lines.next() != Some("Content-Type: text/plain; charset=utf-8")
             || lines.next().is_some()
         {

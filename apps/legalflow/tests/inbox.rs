@@ -175,6 +175,7 @@ fn mail_only_retries_missing_original_without_a_card_request() {
     fs::create_dir_all(&path).unwrap();
     let pdf = sample::pdf("move");
     fs::write(path.join("move.pdf"), &pdf).unwrap();
+    fs::remove_file(root.join("mail/inbox.json")).unwrap();
     let mut retry = inbox();
     retry["action"] = json!("mail_files");
     retry["as_of"] = json!("2030-01-15T11:00:00Z");
@@ -188,4 +189,231 @@ fn mail_only_retries_missing_original_without_a_card_request() {
     assert_eq!(docs[0]["original_name"], "move.pdf");
     assert_eq!(docs[1]["original_name"], "order.pdf");
     assert_eq!(run(root, &retry)["calls"], json!([]));
+}
+
+fn kad_move(root: &Path, cancel: bool) -> Value {
+    let mut input = example();
+    input["action"] = json!("poll");
+    input["query"] = json!("https://kad.arbitr.ru/Card/romashka11.first.demo");
+    input["as_of"] = json!("2030-01-15T09:00:00Z");
+    let rows = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
+    let mut moved = rows.last().unwrap().clone();
+    moved["id"] = json!("a41");
+    moved["date"] = json!("2030-01-14");
+    moved["hearing"]["order"] = json!(3);
+    moved["hearing"]["decision"]["local"] = json!("2030-01-30T11:00:00");
+    rows.push(moved.clone());
+    if cancel {
+        moved["id"] = json!("a42");
+        moved["title"] = json!("Определение об отмене");
+        moved["hearing"]["order"] = json!(4);
+        moved["hearing"]["decision"] = json!({"kind":"cancelled"});
+        rows.push(moved);
+    }
+    run(root, &input)
+}
+
+fn identity() -> legalflow_hearings::Identity {
+    serde_json::from_value(json!({
+        "case_id":"romashka11","proceeding_id":"first","court_id":"demo",
+        "hearing_id":"session","number":"Д-011/2030","court":"Учебный суд Москвы"
+    }))
+    .unwrap()
+}
+
+#[test]
+fn late_copy_does_not_reopen_a_cancelled_date_or_replace_a_manual_edit() {
+    use legalflow_storage::Store;
+
+    for cancel in [false, true] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &example());
+        kad_move(root, cancel);
+        let db = root.join("db");
+        let id = identity();
+        if !cancel {
+            let mut store = Store::open(&db).unwrap();
+            let edit = serde_json::from_value(json!({
+                "act_id":"a41", "edited_at":"2030-01-15T09:30:00Z", "author":"Юрист",
+                "action":{"kind":"manual", "local":"2030-01-30T12:30:00"}
+            }))
+            .unwrap();
+            store.record(&id, 1, &edit).unwrap();
+        }
+        let report = run(root, &inbox());
+        assert_eq!(report["cases"][0]["mail_count"], 1);
+        let mut store = Store::read_only(&db).unwrap();
+        let history = store.load(&id).unwrap();
+        let now = "2030-01-15T12:00:00Z".parse().unwrap();
+        let file = history.hearing().calendar(now);
+        if cancel {
+            assert!(file.is_none());
+            assert_eq!(report["received"], json!([]));
+        } else {
+            assert!(file.unwrap().contains("DTSTART:20300130T093000Z"));
+        }
+    }
+}
+
+#[test]
+fn different_bytes_with_the_same_name_are_preserved() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    replace(&root.join("mail/1.txt"), "move.pdf", "order.pdf");
+    let link = root.join("mail/romashka11/a41");
+    fs::create_dir_all(&link).unwrap();
+    fs::write(link.join("order.pdf"), sample::pdf("marked")).unwrap();
+    let first = run(root, &inbox());
+    let docs = &first["cases"][0]["documents"];
+    assert_ne!(docs[0]["path"], docs[1]["path"]);
+    for (i, mark) in ["marked", "move"].iter().enumerate() {
+        let file = root.join("archive").join(docs[i]["path"].as_str().unwrap());
+        assert_eq!(fs::read(file).unwrap(), sample::pdf(mark));
+    }
+}
+
+#[test]
+fn wrong_court_parties_and_event_links_cannot_change_the_calendar() {
+    for (before, after) in [
+        ("Учебный суд Москвы", "Другой суд"),
+        ("истец", "ответчик"),
+        ("romashka11.first.demo", "romashka11.other.demo"),
+        ("14.01.2030", "13.01.2030"),
+    ] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &example());
+        kad_move(root, false);
+        for id in [1, 2] {
+            replace(&root.join(format!("mail/{id}.txt")), before, after);
+        }
+        let report = run(root, &inbox());
+        assert_eq!(report["review"].as_array().unwrap().len(), 2);
+        assert_eq!(report["cases"][0]["mail_count"], 0);
+        assert_eq!(report["received"], json!([]));
+    }
+}
+
+#[test]
+fn conflicting_letters_never_choose_the_first_time() {
+    for id in [1, 2] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &example());
+        replace(&root.join(format!("mail/{id}.txt")), "11:00", "12:00");
+        let first = run(root, &inbox());
+        assert_eq!(first["received"].as_array().unwrap().len(), 1);
+        assert_eq!(first["received"][0]["files"], json!([]));
+        let text = first["received"][0]["text"].as_str().unwrap();
+        assert!(text.contains("11:00") && text.contains("12:00"), "{text}");
+        assert_eq!(run(root, &inbox())["received"], json!([]));
+    }
+}
+
+#[test]
+fn malformed_letter_does_not_hide_a_good_one() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    replace(&root.join("mail/1.txt"), "зал 7", "");
+    let report = run(root, &inbox());
+    assert_eq!(report["review"].as_array().unwrap().len(), 1);
+    assert_eq!(report["received"].as_array().unwrap().len(), 1);
+    assert_eq!(report["cases"][0]["mail_count"], 1);
+}
+
+#[test]
+fn incomplete_read_keeps_the_move_and_marks_the_gap_until_recovery() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    let body = root.join("mail/2.txt");
+    let text = fs::read(&body).unwrap();
+    fs::remove_file(&body).unwrap();
+    let first = run(root, &inbox());
+    assert_eq!(first["received"].as_array().unwrap().len(), 1);
+    assert!(first["cases"][0]["mail_success"].is_null());
+    assert!(first["cases"][0]["warning"].is_string());
+    fs::write(body, text).unwrap();
+    let mut retry = inbox();
+    retry["as_of"] = json!("2030-01-15T11:00:00Z");
+    let next = run(root, &retry);
+    assert_eq!(next["received"], json!([]));
+    assert_eq!(next["cases"][0]["mail_success"], retry["as_of"]);
+    assert_eq!(next["cases"][0]["documents"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn refused_url_parameters_never_reach_the_review_or_database() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    replace(
+        &root.join("mail/1.txt"),
+        "move.pdf",
+        "move.pdf?private-example",
+    );
+    for _ in 0..2 {
+        let report = run(root, &inbox());
+        assert_eq!(report["review"].as_array().unwrap().len(), 1);
+        assert!(!report.to_string().contains("private-example"));
+    }
+    let bytes = fs::read(root.join("db")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("private-example"));
+}
+
+#[test]
+fn mailbox_cannot_be_used_as_the_archive() {
+    let tmp = setup();
+    let root = tmp.path();
+    let request = root.join("input.json");
+    fs::write(&request, example().to_string()).unwrap();
+    let setup = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+        .arg("case")
+        .arg(request)
+        .arg("--db")
+        .arg(root.join("db"))
+        .arg("--case-dir")
+        .arg(root.join("mail"))
+        .output()
+        .unwrap();
+    assert!(setup.status.success());
+    let result = run(root, &inbox());
+    assert!(result["warning"].is_string());
+    assert!(result["mail_log"].is_null());
+    assert!(!root.join("mail/03 Суд").exists());
+}
+
+#[test]
+fn failed_download_lock_does_not_hide_an_accepted_move() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    let lock = root.join("db.pdf-lock");
+    fs::create_dir(&lock).unwrap();
+    let first = run(root, &inbox());
+    assert_eq!(first["received"].as_array().unwrap().len(), 1);
+    assert!(first["cases"][0]["archive_error"].is_string());
+    fs::remove_dir(lock).unwrap();
+    assert_eq!(run(root, &inbox())["received"], json!([]));
+}
+
+#[test]
+fn incomplete_hearing_details_in_mail_cannot_block_a_later_cancellation() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    for uid in [1, 2] {
+        replace(
+            &root.join(format!("mail/{uid}.txt")),
+            "Заседание: session | 3 | 30.01.2030 11:00 | Europe/Moscow | зал 7\n",
+            "",
+        );
+    }
+    run(root, &inbox());
+    let result = kad_move(root, true);
+    assert_eq!(result["kad_count"], 42);
+    assert_eq!(result["received"][0]["files"], json!([]));
 }

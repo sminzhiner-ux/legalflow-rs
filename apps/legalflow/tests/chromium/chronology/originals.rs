@@ -240,3 +240,116 @@ fn late_original_of_a_cancelled_hearing_does_not_send_a_new_invitation() {
     assert_eq!(result["confirmed"], *history);
     assert_eq!(result["received"], json!([]));
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn mail_and_card_in_either_order_share_the_repeated_instance_and_original() {
+    for mail_first in [false, true] {
+        let tmp = pages();
+        let dir = tmp.path();
+        fs::create_dir(dir.join("Дело")).unwrap();
+        let path = dir.join(SNAPSHOT);
+        fs::write(&path, SOURCE).unwrap();
+        let initial = control(dir, PUBLIC);
+        let form: Value =
+            serde_json::from_str(include_str!("../../../../../examples/inbox.json")).unwrap();
+        let server = dir.join("mail");
+        fs::create_dir(&server).unwrap();
+        let mail = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mail");
+        for name in ["inbox.json", "1.headers", "2.headers", "1.txt", "2.txt"] {
+            let body = fs::read_to_string(mail.join(name)).unwrap();
+            let adapted = body
+                .replace("romashka11", SNAPSHOT.trim_end_matches(".html"))
+                .replace("Акт: a41", "Акт: again:a41")
+                .replace("session | 3", "again_session | 2");
+            fs::write(server.join(name), adapted).unwrap();
+        }
+        fs::write(server.join("2.pdf"), pdf("move")).unwrap();
+        fs::write(source(&server, "a41", "move.pdf"), pdf("move")).unwrap();
+        fs::write(source(dir, "a41", "from-card.pdf"), pdf("move")).unwrap();
+        fs::write(path, linked(&changed(), "a41", "from-card.pdf")).unwrap();
+        let at = if mail_first {
+            "2030-01-15T15:00:00Z"
+        } else {
+            "2030-01-15T09:00:00Z"
+        };
+        let kad = schedule(at);
+        let (first, second) = if mail_first {
+            (&form, &kad)
+        } else {
+            (&kad, &form)
+        };
+        let moved = run(dir, first);
+        assert!(file(&moved).contains("DTSTART:20300130T080000Z"));
+        assert!(file(&moved).contains("SEQUENCE:2"));
+        let uid = file(&initial)
+            .lines()
+            .find(|s| s.starts_with("UID:"))
+            .unwrap();
+        assert!(file(&moved).contains(uid));
+        let docs = task(&initial["link"], "documents");
+        run(dir, &docs);
+        assert_eq!(run(dir, second)["received"], json!([]));
+        let result = run(dir, &docs);
+        assert_eq!(result["mail_count"], 1);
+        assert_eq!(result["kad_count"], 41);
+        let sources = result["mail_events"][0]["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 2);
+        let entries = result["documents"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        for entry in entries {
+            assert_eq!(entry["event"], "again:a41");
+            assert_eq!(entry["folder"], "03 Первая инстанция повторно");
+            assert_eq!(entry["path"], entries[0]["path"]);
+            assert_eq!(saved(dir, entry), pdf("move"));
+        }
+        let folder = dir.join("Дело/03 Суд/03 Первая инстанция повторно");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+        assert_eq!(result["confirmed"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn mail_only_uses_the_selected_instance_and_rejects_wrong_session_keys() {
+    for (section, session, valid) in [
+        ("again", "again_session", true),
+        ("old", "again_session", false),
+        ("again", "session", false),
+    ] {
+        let tmp = pages();
+        let dir = tmp.path();
+        fs::create_dir(dir.join("Дело")).unwrap();
+        fs::write(dir.join(SNAPSHOT), SOURCE).unwrap();
+        let mut open = request();
+        open["query"] = json!(PUBLIC);
+        open["client"] = json!("seller");
+        open["mode"] = json!("mail_only");
+        run(dir, &open);
+        let server = dir.join("mail");
+        fs::create_dir(&server).unwrap();
+        let mail = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mail");
+        for name in ["inbox.json", "1.headers", "2.headers", "1.txt", "2.txt"] {
+            let body = fs::read_to_string(mail.join(name)).unwrap();
+            let adapted = body
+                .replace("romashka11", SNAPSHOT.trim_end_matches(".html"))
+                .replace("Акт: a41", &format!("Акт: {section}:a41"))
+                .replace("session | 3", &format!("{session} | 2"));
+            fs::write(server.join(name), adapted).unwrap();
+        }
+        fs::write(server.join("2.pdf"), pdf("move")).unwrap();
+        let form: Value =
+            serde_json::from_str(include_str!("../../../../../examples/inbox.json")).unwrap();
+        let report = run(dir, &form);
+        if valid {
+            assert!(file(&report).contains("DTSTART:20300130T080000Z"));
+            let doc = &report["cases"][0]["documents"][1];
+            assert_eq!(doc["folder"], "03 Первая инстанция повторно");
+            assert_eq!(saved(dir, doc), pdf("move"));
+            assert_eq!(report["calls"], json!(["Почта", "PDF"]));
+        } else {
+            assert_eq!(report["received"], json!([]));
+            assert_eq!(report["review"].as_array().unwrap().len(), 2);
+        }
+    }
+}

@@ -52,8 +52,12 @@ impl Case {
         p.number == notice.number
             && p.court == notice.court
             && p.stage == notice.stage
-            && parties(p.parties.iter().map(|p| (p.role.clone(), p.name.clone())).collect())
-                == parties(notice.parties.clone())
+            && parties(
+                p.parties
+                    .iter()
+                    .map(|p| (p.role.clone(), p.name.clone()))
+                    .collect(),
+            ) == parties(notice.parties.clone())
     }
 
     fn mail_page(&self) -> Page {
@@ -71,7 +75,12 @@ impl Case {
             sections.push(section.clone());
         }
         Page {
-            events: self.mail.history().iter().map(|s| s.event.clone()).collect(),
+            events: self
+                .mail
+                .history()
+                .iter()
+                .map(|s| s.event.clone())
+                .collect(),
             sections,
             complete: true,
             error: None,
@@ -106,7 +115,8 @@ impl Case {
         {
             return None;
         }
-        self.archive.record_mail(&self.profile, page, &new, notice)?;
+        self.archive
+            .record_mail(&self.profile, page, &new, notice)?;
         if known.is_none() {
             page.events.push(new);
         }
@@ -145,7 +155,9 @@ fn active(tx: &CaseSession<'_>) -> Result<Vec<Case>> {
 impl Request {
     pub(super) fn inbox(mut self, path: &Path, dir: &Path) -> std::result::Result<String, String> {
         if !self.chat.owner_channel() {
-            return Ok(json!({"warning":"Нет доступа к почте.", "calls":[], "received":[]}).to_string());
+            return Ok(
+                json!({"warning":"Нет доступа к почте.", "calls":[], "received":[]}).to_string(),
+            );
         }
         let report = self
             .read_mail(path, dir)
@@ -170,7 +182,13 @@ impl Request {
         let mut views = Vec::new();
         for case in cases {
             self.query = case.profile.link();
-            let view = self.download(db, &mut store, &mut calls, &mut received, Some(&mut mailbox))?;
+            let view = self.download(
+                db,
+                &mut store,
+                &mut calls,
+                &mut received,
+                Some(&mut mailbox),
+            )?;
             views.push(view);
         }
         received.extend(self.alerts(&mut store)?);
@@ -230,7 +248,9 @@ impl Request {
                     }
                     if let Some(i) = selected {
                         if cases[i].mail.success().is_some_and(|at| at >= self.as_of) {
-                            return Err("Для новых писем укажите более поздний момент проверки.".into());
+                            return Err(
+                                "Для новых писем укажите более поздний момент проверки.".into()
+                            );
                         }
                         if cases[i].add_notice(&mut pages[i], &notice).is_some() {
                             tx.record_mail(uid, None)?;

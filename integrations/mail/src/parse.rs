@@ -44,7 +44,9 @@ pub(super) fn notice(
     let heading = lines.next()?;
     let subject = lines.next()?;
     let (prefix, suffix, file) = match (sender.as_str(), heading) {
-        (GUARD, "Электронный страж") => ("По делу ", " опубликован судебный акт", "Скачать: "),
+        (GUARD, "Электронный страж") => {
+            ("По делу ", " опубликован судебный акт", "Скачать: ")
+        }
         (MY, "Мой арбитр") => ("Суд направил документ по делу № ", "", "Вложение: "),
         _ => return None,
     };
@@ -99,7 +101,11 @@ pub(super) fn notice(
         Original::Attachment(location.into())
     };
     // В остальных полях ссылки недопустимы.
-    if body.lines().take_while(|s| *s != tail).any(|s| s.contains("://")) {
+    if body
+        .lines()
+        .take_while(|s| *s != tail)
+        .any(|s| s.contains("://"))
+    {
         return None;
     }
     Some(Notice {
