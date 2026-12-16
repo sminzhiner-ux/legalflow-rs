@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 pub enum Entry {
     Sourced(Record),
     Edit(Edit),
+    Review(Review),
     // В старом формате уже заданы факт и его место в истории.
     Legacy(Report),
 }
@@ -21,7 +22,37 @@ impl Entry {
         match self {
             Self::Sourced(record) => Some(record.source),
             Self::Legacy(report) => Some(report.source),
-            Self::Edit(_) => None,
+            Self::Edit(_) | Self::Review(_) => None,
+        }
+    }
+}
+
+/// Сомнение в прежнем приглашении не устанавливает дату, отмену или
+/// порядковый номер нового акта. Оно относится к уже известному основанию.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub source: Source,
+    pub reference: String,
+    pub received_at: DateTime<Utc>,
+    pub through_order: u32,
+    pub reason: Reason,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Transfers,
+    Unlinked,
+    Act,
+}
+
+impl Reason {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Transfers => "указаны разные переносы с одной даты",
+            Self::Unlinked => "требуется проверить, к какому заседанию относится определение",
+            Self::Act => "различаются реквизиты одного судебного акта",
         }
     }
 }
@@ -86,6 +117,14 @@ impl History {
 
     pub fn apply(&mut self, entry: Entry) -> Result<Option<Change>, &'static str> {
         let record = match entry {
+            Entry::Review(review) => {
+                if !valid(&review.reference) || review.through_order > MAX_ORDER {
+                    return Err("Проверьте основание сверки");
+                }
+                self.hearing
+                    .dispute_order(review.through_order, review.reason.message());
+                return Ok(None);
+            }
             Entry::Edit(edit) => {
                 let order = self
                     .confirmed()

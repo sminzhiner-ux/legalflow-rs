@@ -3,13 +3,14 @@
 //! учебной страницы, поступает в общую историю заседаний.
 use super::{Case, Notice, Page};
 use crate::cases::history::{Event, Instance, Session};
-use legalflow_hearings::Decision;
+use legalflow_hearings::{Decision, Status};
 use legalflow_kad::pdf;
 use legalflow_mail::{Change, Hearing, Original};
+use legalflow_matching::History;
 
 pub(super) const REVIEW: &str = "Сверьте производство, реквизиты акта и ссылку на оригинал.";
 const SESSION: &str = "Сверьте прежнюю дату заседания и последовательность определений.";
-const ACT: &str = "Проверьте дату и принадлежность акта выбранному рассмотрению.";
+const ACT: &str = "Проверьте вид, дату и принадлежность акта выбранному рассмотрению.";
 const LINK: &str = "Проверьте принадлежность ссылки на документ этому делу и акту.";
 type Check<T> = Result<T, &'static str>;
 
@@ -64,7 +65,7 @@ impl Case {
         Ok(())
     }
 
-    fn section(&self, page: &Page, notice: &Notice) -> Check<Option<Instance>> {
+    pub(super) fn section(&self, page: &Page, notice: &Notice) -> Check<Option<Instance>> {
         let explicit = notice.event.split_once(':').map(|(key, _)| key);
         if !self.archive.has_sections() {
             return explicit.is_none().then_some(None).ok_or(ACT);
@@ -80,7 +81,7 @@ impl Case {
         Ok(Some(section.clone()))
     }
 
-    fn evidence<'a>(&'a self, page: &'a Page) -> impl Iterator<Item = &'a Event> {
+    pub(super) fn evidence<'a>(&'a self, page: &'a Page) -> impl Iterator<Item = &'a Event> {
         self.kad
             .history()
             .iter()
@@ -89,13 +90,12 @@ impl Case {
             .chain(&page.events)
     }
 
-    fn transfer(
-        &self,
-        page: &Page,
-        id: &str,
+    pub(super) fn anchor<'a>(
+        &'a self,
+        page: &'a Page,
         instance: Option<&Instance>,
         notice: &Notice,
-    ) -> Check<Session> {
+    ) -> Check<&'a Session> {
         let Some(Hearing::Transfer { previous, change }) = &notice.hearing else {
             return Err(SESSION);
         };
@@ -123,6 +123,24 @@ impl Case {
         {
             return Err(SESSION);
         }
+        Ok(anchor)
+    }
+
+    fn transfer(
+        &self,
+        page: &Page,
+        id: &str,
+        instance: Option<&Instance>,
+        notice: &Notice,
+        histories: &[History],
+    ) -> Check<Session> {
+        let anchor = self.anchor(page, instance, notice)?;
+        let Some(Hearing::Transfer { previous, change }) = &notice.hearing else {
+            return Err(SESSION);
+        };
+        let Change::Scheduled(_, zone, _) = change else {
+            return Err(SESSION);
+        };
         // Прямой перенос с названной даты. Если такой акт уже есть,
         // берём его порядок. Не вставляем неизвестный акт между другими.
         let known = self
@@ -135,6 +153,23 @@ impl Case {
             }
             h.order
         } else {
+            // Текущее время мог исправить юрист либо уточнить текст акта.
+            // Ранее опознанный акт выше сохраняет свою привязку при повторе.
+            for history in histories {
+                let h = history.hearing();
+                let same = h.identity().hearing_id == anchor.id;
+                if same && h.current_order() == Some(anchor.order) {
+                    if h.order_warning().is_some()
+                        || !matches!(h.status(), Status::Scheduled(s) if s.matches_local(*previous, zone))
+                    {
+                        return Err(SESSION);
+                    }
+                } else if !same
+                    && matches!(h.status(), Status::Scheduled(s) if s.matches_local(*previous, zone))
+                {
+                    return Err(SESSION);
+                }
+            }
             let mut sessions = self.evidence(page).filter_map(|e| e.hearing.as_ref());
             if sessions.any(|h| {
                 h.id == anchor.id
@@ -152,7 +187,12 @@ impl Case {
         Ok(session(&anchor.id, order, change))
     }
 
-    fn resolve(&self, page: &Page, notice: &Notice) -> Check<Event> {
+    pub(super) fn resolve(
+        &self,
+        page: &Page,
+        notice: &Notice,
+        histories: &[History],
+    ) -> Check<Event> {
         let instance = self.section(page, notice)?;
         let id = match &instance {
             Some(s) if notice.proceeding.is_none() => format!("{}:{}", s.id, notice.event),
@@ -165,7 +205,7 @@ impl Case {
                 change,
             }) => Some(session(key, *order, change)),
             Some(Hearing::Transfer { .. }) => {
-                Some(self.transfer(page, &id, instance.as_ref(), notice)?)
+                Some(self.transfer(page, &id, instance.as_ref(), notice, histories)?)
             }
             None => None,
         };
@@ -209,8 +249,12 @@ impl Case {
         Ok(new)
     }
 
-    pub(super) fn add_notice(&mut self, page: &mut Page, notice: &Notice) -> Check<&'static str> {
-        let new = self.resolve(page, notice)?;
+    pub(super) fn add_notice(
+        &mut self,
+        page: &mut Page,
+        notice: &Notice,
+        new: Event,
+    ) -> Check<&'static str> {
         let known = page
             .events
             .iter()

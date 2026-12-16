@@ -4,7 +4,8 @@ mod live;
 use super::{Case, Result, source_name};
 use chrono::{DateTime, NaiveDate, Utc};
 use legalflow_hearings::{Decision, Source};
-use legalflow_matching::{Check, Entry, Link, Progress, Record};
+use legalflow_kad::pdf;
+use legalflow_matching::{Check, Entry, Link, Progress, Reason, Record, Review};
 use legalflow_storage::CaseSession;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +32,7 @@ pub(super) struct Event {
     pub published: Option<NaiveDate>,
     #[serde(default, skip_serializing)]
     pub pdfs: Vec<String>,
-    #[serde(default, skip_serializing)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub document_kind: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,8 +49,13 @@ pub(super) struct Instance {
 }
 
 impl Event {
+    fn kind(&self) -> Option<&'static str> {
+        pdf::act_kind(&self.document_kind).or_else(|| pdf::act_kind(&self.title))
+    }
+
     pub(super) fn compatible(&self, other: &Self) -> bool {
         self.date == other.date
+            && self.kind().zip(other.kind()).is_none_or(|(a, b)| a == b)
             && match (&self.hearing, &other.hearing) {
                 // Порядок внутри одного заседания сверяет History.
                 (Some(a), Some(b)) => a.id == b.id,
@@ -163,7 +169,9 @@ impl Stream {
         // Ссылки дополняют опись документов и не меняют основание заседания.
         for event in &mut events {
             event.pdfs.clear();
-            event.document_kind.clear();
+            event.document_kind = pdf::act_kind(&event.document_kind)
+                .unwrap_or_default()
+                .to_owned();
         }
         if !page.inbox && !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
             // При смене страницы прежние строки могут сдвинуться. Сначала
@@ -180,14 +188,19 @@ impl Stream {
             live::align(&mut self.entries, &mut events)?;
         }
         for (old, new) in self.entries.iter_mut().zip(&events) {
-            // У старого источника публикация могла отсутствовать. Дополняем
-            // только это поле, сохраняя первое получение и все сведения акта.
+            // До версии 11 вид документа КАД не сохранялся отдельно.
+            // При повторе страницы можно дополнить недостающие реквизиты.
             let before = &mut old.event;
             if before.published.is_none() {
                 before.published = new.published;
             }
             let mut incoming = new.clone();
             incoming.published = incoming.published.or(before.published);
+            if before.document_kind.is_empty() {
+                before.document_kind.clone_from(&incoming.document_kind);
+            } else if incoming.document_kind.is_empty() {
+                incoming.document_kind.clone_from(&before.document_kind);
+            }
             if *before != incoming {
                 return Err(mismatch.into());
             }
@@ -276,6 +289,19 @@ impl Case {
                     let mut warning = event.clone();
                     warning.title = format!("Сверьте связь акта с заседанием - {}", event.title);
                     seen.review = Some(warning.title.clone());
+                    if let Some(session) = &old.event.hearing {
+                        let id = self.profile.identity(&session.id);
+                        tx.review(
+                            &id,
+                            Review {
+                                source,
+                                reference: event.id.clone(),
+                                received_at: at,
+                                through_order: session.order,
+                                reason: Reason::Act,
+                            },
+                        )?;
+                    }
                     notices.push(warning);
                     break;
                 }

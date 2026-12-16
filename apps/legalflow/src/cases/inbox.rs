@@ -1,8 +1,10 @@
 //! Проверенные письма сопоставляем только с сохранёнными производствами.
 //! Одна проверка ящика даёт одну накопительную страницу для каждого дела.
+mod batch;
 mod resolve;
 
 use super::{Action, Case, Page, Receipt, Request, Result, Source, Store};
+use batch::{Item, Outcome};
 use legalflow_mail::{Filing, Mailbox, Notice, UNAVAILABLE};
 use legalflow_storage::CaseSession;
 use serde_json::{Value, json};
@@ -145,13 +147,7 @@ impl Request {
         }))
     }
 
-    fn route(
-        &self,
-        cases: &mut [Case],
-        pages: &mut [Page],
-        notice: &Notice,
-        review: &mut Vec<Value>,
-    ) -> Option<Value> {
+    fn locate(&self, cases: &[Case], notice: &Notice, review: &mut Vec<Value>) -> Option<usize> {
         let mut choices = Vec::new();
         let mut matches = Vec::new();
         let mut warning = resolve::REVIEW;
@@ -165,22 +161,11 @@ impl Request {
             }
         }
         if let [i] = matches.as_slice() {
-            match cases[*i].add_notice(&mut pages[*i], notice) {
-                Ok(result) => {
-                    return Some(json!({
-                        "number":notice.number, "event":notice.event, "result":result
-                    }));
-                }
-                Err(reason) => warning = reason,
-            }
+            return Some(*i);
         } else if !matches.is_empty() {
             warning = resolve::REVIEW;
         }
-        review.push(json!({
-            "uid":notice.uid, "warning":warning, "choices":choices, "number":notice.number,
-            "court":notice.court, "event":notice.event, "date":notice.date,
-            "title":notice.title, "received_at":notice.received_at
-        }));
+        review.push(batch::warning(notice, warning, choices));
         None
     }
 
@@ -256,54 +241,50 @@ impl Request {
             review.push(json!({"warning":"Повторите приём писем с более поздним временем."}));
             return tx.finish();
         }
-        let mut pages: Vec<_> = cases.iter().map(Case::mail_page).collect();
+        let mut queues: Vec<Vec<Item>> = cases.iter().map(|_| Vec::new()).collect();
+        let mut outcomes = Vec::new();
         let mut incomplete = false;
         for (uid, letter) in letters {
             if processed.contains(&uid) {
                 continue;
             }
-            let first = review.len();
-            let mut accepted = Vec::new();
+            let mut outcome = Outcome::new(uid);
             match letter {
                 Err(reason) => {
-                    review.push(json!({"uid":uid, "warning":reason}));
+                    outcome.warnings.push(json!({"uid":uid, "warning":reason}));
                     if reason == UNAVAILABLE {
                         incomplete = true;
-                        results.push(json!({"uid":uid,"status":"Чтение прервано"}));
-                        continue;
+                        outcome.interrupted = true;
                     }
                 }
                 Ok(letter) => {
                     for warning in letter.warnings {
-                        review.push(json!({
+                        outcome.warnings.push(json!({
                             "uid":uid, "number":warning.number,
                             "row":warning.row, "warning":warning.reason
                         }));
                     }
                     for notice in letter.notices {
-                        accepted.extend(self.route(&mut cases, &mut pages, &notice, review));
+                        if let Some(index) = self.locate(&cases, &notice, &mut outcome.warnings) {
+                            queues[index].push(Item {
+                                letter: outcomes.len(),
+                                notice,
+                            });
+                        }
                     }
                     if let Some(filing) = letter.filing {
-                        accepted.extend(self.filing(&mut cases, filing, review));
+                        let status = self.filing(&mut cases, filing, &mut outcome.warnings);
+                        outcome.accepted.extend(status);
                     }
                 }
             }
-            let status = if first == review.len() {
-                "Полностью"
-            } else if accepted.is_empty() {
-                "На сверке"
-            } else {
-                "Частично"
-            };
-            results.push(json!({"uid":uid,"status":status,"accepted":accepted}));
-            let warnings = (review.len() > first)
-                .then(|| serde_json::to_string(&review[first..]))
-                .transpose()?;
-            tx.record_mail(uid, warnings.as_deref())?;
+            outcomes.push(outcome);
         }
-        for (case, page) in cases.iter_mut().zip(pages) {
+        for (case, items) in cases.iter_mut().zip(queues) {
             let start = received.len();
             let last = case.mail.success();
+            let mut page = case.mail_page();
+            let batch = case.prepare(&tx, self, &mut page, items, &mut outcomes)?;
             if page.events.len() != case.mail.len() {
                 let profile = case.profile.clone();
                 case.apply_page(&tx, self, &profile, Source::Mail, &page, received)?;
@@ -317,8 +298,15 @@ impl Request {
                     page
                 };
                 case.mail.advance(&page, Source::Mail, self.as_of)?;
+                if batch.flagged && self.chat.permitted() {
+                    case.deliver(&tx, self, received)?;
+                }
             }
+            batch.report(&tx, case, &mut outcomes)?;
             case.put(&tx, self, &received[start..])?;
+        }
+        for outcome in outcomes {
+            outcome.save(&tx, results, review)?;
         }
         tx.finish()
     }

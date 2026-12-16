@@ -90,13 +90,20 @@ fn identify(header: &Message<'_>) -> Result<Subject> {
 fn headers(file: &mut impl Read) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut byte = [0];
+    let mut blank = true;
     while bytes.len() < 64 * 1024 {
         if file.read(&mut byte).map_err(|_| UNAVAILABLE)? == 0 {
             return Err(MIME);
         }
+        if bytes.last() == Some(&b'\r') && byte[0] != b'\n' {
+            return Err(MIME);
+        }
         bytes.push(byte[0]);
-        if bytes.ends_with(b"\n\n") || bytes.ends_with(b"\r\n\r\n") {
-            return Ok(bytes);
+        match byte[0] {
+            b'\n' if blank => return Ok(bytes),
+            b'\n' => blank = true,
+            b'\r' => {}
+            _ => blank = false,
         }
     }
     Err(MIME)
@@ -153,6 +160,15 @@ fn check_structure(part: MessagePart<'_>) -> Result<()> {
     {
         return Err(MIME);
     }
+    // Вложенный контейнер не заменяет основное сообщение. Для корня
+    // это проверяется ещё до запроса тела письма.
+    if !part.is_content_type("application", "pdf")
+        && (part.attachment_name().is_some()
+            || fields.get("Content-Disposition").is_some()
+                && !part.content_disposition().is_some_and(|d| d.is_inline()))
+    {
+        return Err(FORMAT);
+    }
     for field in [part.content_type(), part.content_disposition()]
         .into_iter()
         .flatten()
@@ -200,8 +216,6 @@ fn parse(message: &Message<'_>, kind: &Subject, uid: u32, at: DateTime<Utc>) -> 
         let markup = part.is_content_type("text", "html");
         if !markup && !part.is_content_type("text", "plain")
             || !types.insert(markup)
-            || part.attachment_name().is_some()
-            || part.content_disposition().is_some_and(|d| !d.is_inline())
             || part.raw_body().len() > 1024 * 1024
         {
             return Err(FORMAT);
@@ -215,8 +229,8 @@ fn parse(message: &Message<'_>, kind: &Subject, uid: u32, at: DateTime<Utc>) -> 
         } else {
             bulletin::paragraphs(&text)
         };
-        let mut letter = bulletin::parse(uid, at, kind, &blocks)?;
-        attachments::associate(message, &blocks, &mut letter);
+        let parsed = bulletin::parse(uid, at, kind, &blocks)?;
+        let letter = attachments::associate(message, &blocks, parsed);
         result = Some(match result {
             None => letter,
             Some(first) => reconcile(first, letter)?,

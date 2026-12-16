@@ -490,7 +490,7 @@ impl Case {
         let notices = self.accept(tx, source, page, req.as_of, live)?;
         if source == Source::Kad {
             if req.pages.is_some() {
-                self.archive.record(profile, page, live);
+                self.archive.record(profile, page, live, &self.kad);
             }
             let mut profile = profile.clone();
             if req.pages.is_some() {

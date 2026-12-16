@@ -1,6 +1,6 @@
 //! Один разбор реквизитов для текста и HTML. Пропуски остаются внутри
 //! своего блока. Для принятия записи обе версии должны указывать одно и то же.
-use super::{BOUNDS, FILE, FORMAT, GUARD, Letter, Original, Result, Subject, Warning, number};
+use super::{BOUNDS, FILE, FORMAT, GUARD, Original, Result, Subject, Warning, number};
 use crate::{Change, Filing, Hearing, Notice, parse};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 
@@ -16,6 +16,29 @@ pub(super) struct Block {
     pub lines: Vec<String>,
 }
 
+#[derive(Default)]
+pub(super) struct Bulletin {
+    pub rows: Vec<(usize, Notice)>,
+    pub filing: Option<Filing>,
+    pub warnings: Vec<Warning>,
+}
+
+fn case_details(lines: &[String]) -> bool {
+    lines.iter().any(|s| {
+        [
+            "Новая информация по делу",
+            "Суд направил документ",
+            "Суд:",
+            "Инстанция:",
+            "Истец:",
+            "Ответчик:",
+            "Третье лицо:",
+        ]
+        .iter()
+        .any(|prefix| s.starts_with(prefix))
+    })
+}
+
 impl Block {
     pub fn new(heading: bool) -> Self {
         Self {
@@ -26,20 +49,10 @@ impl Block {
 
     fn paragraph(lines: Vec<String>) -> Self {
         // Обрывок реквизитов следующего дела закрывает предыдущую группу.
-        let heading = lines.iter().any(|s| {
-            [
-                CASE,
-                DOCUMENT,
-                "Суд: ",
-                "Инстанция: ",
-                "Истец: ",
-                "Ответчик: ",
-            ]
-            .iter()
-            .any(|prefix| s.starts_with(prefix))
-        }) || !lines.iter().any(|s| {
-            s.starts_with("Скачать: ") || s.starts_with("Вложение: ") || s.contains(" от ")
-        });
+        let heading = case_details(&lines)
+            || !lines.iter().any(|s| {
+                s.starts_with("Скачать: ") || s.starts_with("Вложение: ") || s.contains(" от ")
+            });
         Self { heading, lines }
     }
 }
@@ -202,7 +215,19 @@ impl CaseBlock {
         };
         let (kind, day) = head.split_once(" от ").ok_or(DATE)?;
         let date = date(day).ok_or(DATE)?;
-        if !field(kind) || !field(result) || result.contains(" от ") {
+        if !field(kind)
+            || !field(result)
+            || result.contains(" от ")
+            || [
+                "Документ №",
+                "Вложение:",
+                "Скачать:",
+                "Перенесено",
+                "Заседание:",
+            ]
+            .iter()
+            .any(|prefix| result.starts_with(prefix))
+        {
             return Err(BOUNDS);
         }
         let title = format!("{kind} {result}");
@@ -240,11 +265,11 @@ pub(super) fn parse(
     at: DateTime<Utc>,
     kind: &Subject,
     blocks: &[Block],
-) -> Result<Letter> {
+) -> Result<Bulletin> {
     if !(1..=512).contains(&blocks.len()) {
         return Err(BOUNDS);
     }
-    let mut letter = Letter::default();
+    let mut letter = Bulletin::default();
     let (prefix, service) = match kind {
         Subject::Digest => (CASE, "Электронный страж"),
         Subject::Act(_) if blocks.len() == 2 => (DOCUMENT, "Мой арбитр"),
@@ -257,8 +282,14 @@ pub(super) fn parse(
     let mut current = None;
     let mut row = 0;
     for (index, block) in blocks.iter().enumerate() {
-        if block.heading {
-            current = case_block(&block.lines, prefix);
+        if block.heading || case_details(&block.lines) {
+            // Реквизиты внутри строки таблицы обрывают прежнюю группу,
+            // но не становятся основанием для выбора следующего дела.
+            current = if block.heading {
+                case_block(&block.lines, prefix)
+            } else {
+                None
+            };
             if current.is_none() || blocks.get(index + 1).is_none_or(|next| next.heading) {
                 letter.warnings.push(Warning {
                     number: current.as_ref().map(|c| c.number.clone()),
@@ -271,7 +302,11 @@ pub(super) fn parse(
         row += 1;
         let Some(case) = &current else {
             if letter.warnings.is_empty() {
-                return Err(BOUNDS);
+                letter.warnings.push(Warning {
+                    number: None,
+                    row,
+                    reason: BOUNDS,
+                });
             }
             continue;
         };
@@ -281,7 +316,7 @@ pub(super) fn parse(
             return Err(FORMAT);
         }
         match case.notice(uid, at, service, &block.lines) {
-            Ok(notice) => letter.notices.push(notice),
+            Ok(notice) => letter.rows.push((row, notice)),
             Err(reason) => letter.warnings.push(Warning {
                 number: Some(case.number.clone()),
                 row,

@@ -53,6 +53,17 @@ pub(super) fn transfer_title(title: &str) -> bool {
     matches!(action(&title.to_lowercase()), "об отложении" | "о переносе")
 }
 
+impl Notice {
+    pub fn unlinked_hearing(&self) -> bool {
+        self.proceeding.is_none()
+            && self.hearing.is_none()
+            && matches!(
+                action(&self.title.to_lowercase()),
+                "об отмене" | "о назначении"
+            )
+    }
+}
+
 fn consistent(title: &str, change: &Change) -> bool {
     let title = title.to_lowercase();
     match change {

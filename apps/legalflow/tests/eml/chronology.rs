@@ -130,6 +130,33 @@ fn a_known_judgment_cannot_become_a_transfer_with_the_same_number() {
 }
 
 #[test]
+fn a_judgment_reported_by_kad_later_is_not_a_second_source_of_the_transfer() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 17);
+    let initial = run(root, &inbox());
+    assert_eq!(initial["review"], json!([]));
+    assert!(calendar(root, "session").is_some());
+    let mut input = first();
+    input["action"] = json!("poll");
+    input["query"] = json!("https://kad.arbitr.ru/Card/romashka11.first.demo");
+    input["as_of"] = json!("2030-01-15T11:00:00Z");
+    let events = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
+    events.push(json!({
+        "id":"a41","date":"2030-01-14","title":"О взыскании долга",
+        "document_kind":"Решение"
+    }));
+    let report = run(root, &input);
+    let sources = report["mail_events"][0]["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["source"], "Почта");
+    assert!(report["kad_history"][40]["review"].is_string());
+    assert!(calendar(root, "session").is_none());
+    assert_eq!(run(root, &input)["received"], json!([]));
+}
+
+#[test]
 fn two_new_mail_uids_with_contradictory_kinds_do_not_borrow_an_act_id() {
     for reverse in [false, true] {
         let tmp = setup();
@@ -147,8 +174,11 @@ fn two_new_mail_uids_with_contradictory_kinds_do_not_borrow_an_act_id() {
         assert_eq!(report["review"].as_array().unwrap().len(), 2);
         assert_eq!(report["cases"][0]["mail_count"], 1);
         assert_eq!(report["cases"][0]["documents"][0]["event"], "701");
-        assert_eq!(report["received"].as_array().unwrap().len(), 1);
-        assert_eq!(report["received"][0]["files"], json!([]));
+        let text = report["received"].to_string();
+        assert_eq!(text.matches("истребовании").count(), 1);
+        assert!(text.contains("сверка"));
+        assert_eq!(report["received"].as_array().unwrap().len(), 2);
+        no_invitation(root, &report);
     }
 }
 

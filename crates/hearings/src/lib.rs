@@ -75,6 +75,13 @@ pub struct Slot {
 }
 
 impl Slot {
+    pub fn matches_local(&self, local: NaiveDateTime, zone: &str) -> bool {
+        self.zone == zone
+            && zone
+                .parse::<Tz>()
+                .is_ok_and(|tz| self.start.with_timezone(&tz).naive_local() == local)
+    }
+
     pub fn label(&self) -> String {
         let zone: Tz = self.zone.parse().expect("проверенный часовой пояс");
         let local = self.start.with_timezone(&zone);
