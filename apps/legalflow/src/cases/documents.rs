@@ -253,7 +253,11 @@ impl Archive {
     }
 
     pub(super) fn notices(&self) -> impl Iterator<Item = &Notice> {
-        self.entries.iter().filter_map(|doc| doc.mail.as_ref())
+        let current = self.current.as_deref();
+        self.entries
+            .iter()
+            .filter(move |doc| doc.event.split_once(':').map(|(id, _)| id) == current)
+            .filter_map(|doc| doc.mail.as_ref())
     }
 
     pub(super) fn has_sections(&self) -> bool {

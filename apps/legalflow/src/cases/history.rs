@@ -20,8 +20,6 @@ pub(super) struct Page {
     pub current: Option<String>,
     #[serde(skip)]
     pub inbox: bool,
-    #[serde(skip)]
-    pub reviews: Vec<(String, Review)>,
     pub error: Option<String>,
 }
 
@@ -280,7 +278,7 @@ impl Case {
         let start = stream.len();
         stream.append(page, at, live)?;
         let mut notices = Vec::new();
-        let mut reviews = page.reviews.clone();
+        let mut reviews = Vec::new();
         for seen in &mut stream.entries[start..] {
             let event = &seen.event;
             let mut same = false;
@@ -398,6 +396,7 @@ impl Case {
         }
         // Даже первое назначение из этого же ответа уже в истории.
         // Сверка и уведомление фиксируются до выдачи итогового календаря.
+        self.mail_reviews(&mut reviews);
         for (key, review) in reviews {
             tx.review(&self.profile.identity(&key), review)?;
         }

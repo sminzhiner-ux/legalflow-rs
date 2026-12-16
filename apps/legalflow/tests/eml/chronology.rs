@@ -14,7 +14,7 @@ fn identity(session: &str) -> Identity {
 pub(super) fn calendar(root: &Path, session: &str) -> Option<String> {
     let mut db = Store::read_only(&root.join("db")).unwrap();
     let history = db.load(&identity(session)).unwrap();
-    let now = "2030-01-15T12:10:00Z".parse().unwrap();
+    let now = "2030-01-16T12:10:00Z".parse().unwrap();
     history.hearing().calendar(now)
 }
 
@@ -238,11 +238,16 @@ fn a_disputed_time_is_visible_in_the_mail_report_and_the_calendar() {
 
 #[test]
 fn conflicting_transfers_stay_disputed_across_two_separate_inbox_runs() {
-    for reverse in [false, true] {
+    for (reverse, later_act) in [(false, false), (true, false), (false, true), (true, true)] {
         let tmp = setup();
         let root = tmp.path();
         run(root, &first());
         pair(root, reverse, true, false);
+        if later_act {
+            edit(root, if reverse { 17 } else { 18 }, |s| {
+                s.replace("14.01.2030", "15.01.2030")
+            });
+        }
         let path = root.join("mail/inbox.json");
         let rows: Vec<Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         fs::write(&path, json!([rows[0]]).to_string()).unwrap();
@@ -355,26 +360,96 @@ fn a_known_appointment_without_new_time_does_not_hold_an_independent_session() {
 }
 
 #[test]
-fn the_first_mail_only_appointment_and_a_possible_cancellation_arrive_together() {
+fn a_possible_cancellation_precedes_or_accompanies_the_first_mail_only_appointment() {
+    for separate in [false, true] {
+        let tmp = setup();
+        let root = tmp.path();
+        let mut input = first();
+        input["mode"] = json!("mail_only");
+        run(root, &input);
+        cancel_without_time(root);
+        if separate {
+            let only_cancel = run(root, &inbox());
+            assert_eq!(only_cancel["received"], json!([]));
+            assert_eq!(only_cancel["review"].as_array().unwrap().len(), 1);
+        }
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mail");
+        for name in ["1.headers", "1.txt"] {
+            fs::copy(source.join(name), root.join("mail").join(name)).unwrap();
+        }
+        let path = root.join("mail/inbox.json");
+        let mut rows: Vec<Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut earlier = rows[0].clone();
+        earlier["uid"] = json!(1);
+        rows.push(earlier);
+        fs::write(path, json!(rows).to_string()).unwrap();
+        let mut next = inbox();
+        next["as_of"] = json!("2030-01-15T10:30:00Z");
+        let report = run(root, &next);
+        assert_eq!(report["cases"][0]["kad_count"], 0);
+        assert_eq!(report["cases"][0]["mail_count"], 1);
+        assert_eq!(report["received"].as_array().unwrap().len(), 1);
+        no_invitation(root, &report);
+    }
+}
+
+#[test]
+fn a_disagreement_between_versions_cannot_hide_a_cancellation_or_a_second_move() {
+    for (html_first, cancel) in [(true, true), (false, true), (true, false), (false, false)] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 11);
+        edit(root, 11, |raw| {
+            let raw = if cancel {
+                raw.replacen(
+                    "Об истребовании доказательств",
+                    "Об отмене судебного заседания",
+                    1,
+                )
+            } else {
+                raw.replacen("30.01.2030", "31.01.2030", 1)
+                    .replacen("a41", "a42", 1)
+            };
+            let mut parts: Vec<_> = raw.split("--sample-alt").collect();
+            if html_first {
+                parts.swap(1, 2);
+            }
+            parts.join("--sample-alt")
+        });
+        let report = run(root, &inbox());
+        assert!(report["review"].to_string().contains("расходятся"));
+        let blocked = if cancel { "701" } else { "a41" };
+        assert_eq!(report["cases"][0]["mail_count"], 1);
+        assert_ne!(report["cases"][0]["documents"][0]["event"], blocked);
+        assert_eq!(report["cases"][1]["documents"][0]["event"], "902");
+        no_invitation(root, &report);
+    }
+}
+
+#[test]
+fn a_newer_appointment_in_the_same_case_gets_its_own_file_after_an_unlinked_notice() {
     let tmp = setup();
     let root = tmp.path();
-    let mut input = first();
-    input["mode"] = json!("mail_only");
-    run(root, &input);
+    run(root, &first());
     cancel_without_time(root);
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mail");
-    for name in ["1.headers", "1.txt"] {
-        fs::copy(source.join(name), root.join("mail").join(name)).unwrap();
-    }
-    let path = root.join("mail/inbox.json");
-    let mut rows: Vec<Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let mut earlier = rows[0].clone();
-    earlier["uid"] = json!(1);
-    rows.push(earlier);
-    fs::write(path, json!(rows).to_string()).unwrap();
-    let report = run(root, &inbox());
-    assert_eq!(report["cases"][0]["kad_count"], 0);
-    assert_eq!(report["cases"][0]["mail_count"], 1);
-    assert_eq!(report["received"].as_array().unwrap().len(), 1);
-    no_invitation(root, &report);
+    let mail = run(root, &inbox());
+    no_invitation(root, &mail);
+    let mut form = first();
+    form["action"] = json!("poll");
+    form["query"] = json!("https://kad.arbitr.ru/Card/romashka11.first.demo");
+    form["as_of"] = json!("2030-01-16T10:00:00Z");
+    let events = form["cards"][0]["kad"]["events"].as_array_mut().unwrap();
+    let mut new = events.last().unwrap().clone();
+    new["id"] = json!("a43");
+    new["title"] = json!("Определение о назначении");
+    new["date"] = json!("2030-01-16");
+    new["hearing"]["order"] = json!(4);
+    new["hearing"]["decision"]["local"] = json!("2030-01-31T11:00:00");
+    events.push(new);
+    let report = run(root, &form);
+    let messages = report["received"].to_string();
+    assert_eq!(messages.matches("BEGIN:VCALENDAR").count(), 1);
+    assert!(messages.contains("DTSTART:20300131T080000Z"));
+    assert!(calendar(root, "session").is_some());
 }

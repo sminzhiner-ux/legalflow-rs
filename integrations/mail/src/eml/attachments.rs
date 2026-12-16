@@ -44,10 +44,9 @@ pub(super) fn associate(
     for (row, mut notice) in parsed.rows {
         let key = (notice.number.clone(), notice.event.clone());
         if conflicts.contains(&key) {
-            letter.disputed.push((
-                notice,
-                "Одному номеру документа соответствуют разные акты.",
-            ));
+            letter
+                .disputed
+                .push((notice, "Одному номеру документа соответствуют разные акты."));
             continue;
         }
         if !listed.insert(key) {

@@ -33,7 +33,9 @@ impl Table {
             let text = self.cell.trim();
             let block = self.blocks.last_mut()?;
             let value = match self.href.take() {
-                Some(link) if text == "Скачать" && !link.is_empty() => format!("Скачать: {link}"),
+                Some(link) if text == "Скачать" && !link.is_empty() => {
+                    format!("Скачать: {link}")
+                }
                 Some(_) => {
                     block.ambiguous = true;
                     text.to_owned()

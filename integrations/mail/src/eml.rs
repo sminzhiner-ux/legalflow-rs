@@ -253,16 +253,9 @@ fn reconcile(mut a: Letter, b: Letter) -> Result<Letter> {
     let mut disputed = BTreeSet::new();
     for (version, other) in [(&a.notices, &b.notices), (&b.notices, &a.notices)] {
         for n in version.iter().filter(|n| !other.contains(n)) {
-            if n.hearing.is_some()
-                && other.iter().any(|row| {
-                    n.number == row.number
-                        && n.event == row.event
-                        && row.hearing.is_some()
-                        && n.hearing != row.hearing
-                })
-            {
-                // Два разных часа одного акта требуют проверки календаря
-                // и тогда, когда версии пришли в одном конверте.
+            if n.hearing.is_some() || n.cancellation() {
+                // Несогласованная запись не становится событием. Сведения
+                // о переносе или возможной отмене нужны для сверки календаря.
                 a.disputed.push((n.clone(), DIFFERENT));
             } else {
                 disputed.insert(n.number.clone());

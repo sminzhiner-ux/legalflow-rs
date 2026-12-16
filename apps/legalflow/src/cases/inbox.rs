@@ -1,6 +1,7 @@
 //! Проверенные письма сопоставляем только с сохранёнными производствами.
 //! Одна проверка ящика даёт одну накопительную страницу для каждого дела.
 mod batch;
+pub(super) mod questions;
 mod resolve;
 
 use super::{Action, Case, Page, Receipt, Request, Result, Source, Store};
@@ -17,7 +18,6 @@ impl Case {
         Page {
             current,
             inbox: true,
-            reviews: Vec::new(),
             events: self
                 .mail
                 .history()
@@ -288,8 +288,9 @@ impl Request {
             let start = received.len();
             let last = case.mail.success();
             let mut page = case.mail_page();
+            let before = case.mail_questions.len();
             let batch = case.prepare(&tx, self, &mut page, items, &mut outcomes)?;
-            if page.events.len() != case.mail.len() || !page.reviews.is_empty() {
+            if page.events.len() != case.mail.len() || before != case.mail_questions.len() {
                 let profile = case.profile.clone();
                 case.apply_page(&tx, self, &profile, Source::Mail, &page, received)?;
                 if incomplete {

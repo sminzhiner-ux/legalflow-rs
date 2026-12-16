@@ -1,11 +1,11 @@
 //! Проверяем новые записи сразу по всему производству. Отчёт сохраняем
 //! по каждому письму после сверки с единой историей заседаний.
 use super::resolve::Problem;
-use super::{Case, CaseSession, Notice, Page, Request, Result, Source};
+use super::{Case, CaseSession, Notice, Page, Request, Result};
 use legalflow_hearings::{Decision, Status};
 use legalflow_kad::pdf;
 use legalflow_mail::{Hearing, Original};
-use legalflow_matching::{Reason, Review};
+use legalflow_matching::Reason;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -159,54 +159,6 @@ impl Case {
         })
     }
 
-    // Проверяем только выбранное рассмотрение. Если прежний акт уже
-    // опознан, вопрос о нём не меняет соседние заседания.
-    fn flag(&self, page: &mut Page, n: &Notice, reason: Reason) {
-        let Ok(instance) = self.section(page, n) else {
-            return;
-        };
-        let mut targets = BTreeMap::new();
-        let same_id = |id: &str| id.rsplit(':').next() == Some(n.event.as_str());
-        for e in self.evidence(page).filter(|e| e.instance == instance) {
-            if same_id(&e.id)
-                && let Some(h) = &e.hearing
-            {
-                targets.insert(h.id.clone(), h.order);
-            }
-        }
-        if targets.is_empty()
-            && let Ok(h) = self.anchor(page, instance.as_ref(), n)
-        {
-            targets.insert(h.id.clone(), h.order);
-        }
-        let cancellation = n.cancellation() && targets.is_empty();
-        for e in self.evidence(page).filter(|e| e.instance == instance) {
-            let Some(h) = &e.hearing else {
-                continue;
-            };
-            if e.date <= n.date
-                && matches!(h.decision, Decision::Scheduled { .. })
-                && (cancellation || targets.contains_key(&h.id))
-            {
-                let order = targets.entry(h.id.clone()).or_default();
-                *order = (*order).max(h.order);
-            }
-        }
-        for (session, order) in targets {
-            page.reviews.push((
-                session,
-                Review {
-                    source: Source::Mail,
-                    reference: format!("Письмо № {}", n.uid),
-                    received_at: n.received_at,
-                    act_date: n.date,
-                    through_order: order,
-                    reason,
-                },
-            ));
-        }
-    }
-
     fn competing(&self, page: &Page, n: &Notice) -> bool {
         let Ok(instance) = self.section(page, n) else {
             return false;
@@ -254,10 +206,10 @@ impl Case {
             let n = &item.notice;
             let outcome = &mut outcomes[item.letter];
             let mut reason = disputed.get(&n.event).copied();
-            if item.disputed.is_some() {
-                reason = Some(Reason::Act);
-            } else if n.unlinked_hearing() && !self.linked(page, n) {
+            if n.unlinked_hearing() && !self.linked(page, n) {
                 reason = Some(Reason::Unlinked);
+            } else if item.disputed.is_some() && reason.is_none() {
+                reason = Some(Reason::Act);
             }
             if let Some(reason) = reason {
                 self.flag(page, n, reason);
@@ -290,7 +242,9 @@ impl Case {
                         }
                     }
                     let choices = vec![req.choose(&self.profile)];
-                    outcome.warnings.push(warning(n, problem.message(), choices));
+                    outcome
+                        .warnings
+                        .push(warning(n, problem.message(), choices));
                 }
             }
         }

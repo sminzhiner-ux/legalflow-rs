@@ -100,6 +100,8 @@ struct Case {
     archive: documents::Archive,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     filings: Vec<legalflow_mail::Filing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mail_questions: Vec<inbox::questions::Question>,
     confirmed: Vec<Confirmation>,
     profile: Profile,
     client: String,
@@ -119,6 +121,7 @@ impl Case {
         Self {
             archive: documents::Archive::default(),
             filings: Vec::new(),
+            mail_questions: Vec::new(),
             confirmed: Vec::new(),
             profile: profile.clone(),
             client,
