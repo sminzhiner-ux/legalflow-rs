@@ -16,6 +16,9 @@ pub(super) struct Page {
     pub events: Vec<Event>,
     #[serde(default)]
     pub sections: Vec<Instance>,
+    pub current: Option<String>,
+    #[serde(skip)]
+    pub inbox: bool,
     pub error: Option<String>,
 }
 
@@ -33,18 +36,27 @@ pub(super) struct Event {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<Instance>,
-    hearing: Option<Session>,
+    pub(super) hearing: Option<Session>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Instance {
     pub id: String,
-    court: String,
+    pub(super) court: String,
     pub stage: String,
 }
 
 impl Event {
+    pub(super) fn compatible(&self, other: &Self) -> bool {
+        self.date == other.date
+            && match (&self.hearing, &other.hearing) {
+                // Порядок внутри одного заседания сверяет History.
+                (Some(a), Some(b)) => a.id == b.id,
+                _ => true,
+            }
+    }
+
     pub(super) fn belongs_to(&self, proceeding: &str) -> bool {
         self.instance
             .as_ref()
@@ -61,20 +73,22 @@ impl Event {
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
-struct Session {
-    id: String,
-    order: u32,
-    decision: Decision,
+pub(super) struct Session {
+    pub(super) id: String,
+    pub(super) order: u32,
+    pub(super) decision: Decision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    fingerprint: Option<String>,
+    pub(super) fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
+    pub(super) note: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Seen {
-    event: Event,
-    received_at: DateTime<Utc>,
+    pub(super) event: Event,
+    pub(super) received_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) review: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -151,7 +165,7 @@ impl Stream {
             event.pdfs.clear();
             event.document_kind.clear();
         }
-        if !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
+        if !page.inbox && !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
             // При смене страницы прежние строки могут сдвинуться. Сначала
             // сверяем их в порядке первого получения, затем добавляем новые.
             let positions: BTreeMap<_, _> = self
@@ -180,7 +194,9 @@ impl Stream {
         }
         let mut ids = BTreeSet::new();
         for event in &page.events {
-            if !ids.insert(&event.id) || event.id.trim().is_empty() || event.title.trim().is_empty()
+            if (!page.inbox && !ids.insert(&event.id))
+                || event.id.trim().is_empty()
+                || event.title.trim().is_empty()
             {
                 return Err("Проверьте ключи и названия записей источника".into());
             }
@@ -189,14 +205,25 @@ impl Stream {
             self.entries.push(Seen {
                 event,
                 received_at: at,
+                review: None,
             });
         }
         Ok(())
     }
 
+    pub(super) fn partial_mail(&mut self, last: Option<DateTime<Utc>>) {
+        if let Some(progress) = &mut self.progress {
+            progress.success = last;
+            progress.error = Some("Почта - не все судебные письма доступны.".into());
+        }
+    }
+
     fn checks(&self, source: Source) -> BTreeMap<&str, Vec<Entry>> {
         let mut groups = BTreeMap::<&str, Vec<Entry>>::new();
         for seen in &self.entries {
+            if seen.review.is_some() {
+                continue;
+            }
             let event = &seen.event;
             if let Some(session) = &event.hearing {
                 groups
@@ -238,15 +265,28 @@ impl Case {
         let start = stream.len();
         stream.append(page, at, live)?;
         let mut notices = Vec::new();
-        for seen in &stream.entries[start..] {
+        for seen in &mut stream.entries[start..] {
             let event = &seen.event;
-            let same = other.entries.iter().find(|s| s.event.id == event.id);
-            if let Some(old) = same {
-                let binding = |e: &Event| e.hearing.as_ref().map(|h| (h.id.clone(), h.order));
-                if binding(&old.event) != binding(event) {
-                    return Err("Не совпала связь акта с заседанием".into());
+            let mut same = false;
+            for old in other.entries.iter().filter(|s| s.event.id == event.id) {
+                same = true;
+                if !old.event.compatible(event) {
+                    // Не переносим чужую привязку на другое заседание и не
+                    // останавливаем всю страницу из-за одной спорной строки.
+                    let mut warning = event.clone();
+                    warning.title = format!("Сверьте связь акта с заседанием - {}", event.title);
+                    seen.review = Some(warning.title.clone());
+                    notices.push(warning);
+                    break;
                 }
-            } else if event.hearing.is_none() {
+            }
+            if !same
+                && event.hearing.is_none()
+                && !page
+                    .events
+                    .iter()
+                    .any(|e| e.id == event.id && e.hearing.is_some())
+            {
                 notices.push(event.clone());
             }
         }
@@ -275,6 +315,15 @@ impl Case {
             let history = tx.check(&id, &check)?;
             let hearing = history.hearing();
             let mut pending = !tx.pending(&id)?.is_empty();
+            // Новый спор о порядке может закрыть прежнее приглашение
+            // без изменения самой даты. Предупреждаем один раз.
+            if !pending
+                && before.hearing().order_warning().is_none()
+                && hearing.order_warning().is_some()
+            {
+                tx.enqueue_latest(&id)?;
+                pending = true;
+            }
             // Назначение могло прийти раньше отмены. Для той же даты изменение
             // видно только при сравнении всей страницы с прежним приглашением.
             if !pending

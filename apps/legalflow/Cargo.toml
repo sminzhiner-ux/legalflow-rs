@@ -12,6 +12,7 @@ chrono.workspace = true
 legalflow-archive = { path = "../../crates/archive" }
 legalflow-hearings = { path = "../../crates/hearings" }
 legalflow-kad = { path = "../../integrations/kad" }
+legalflow-mail = { path = "../../integrations/mail" }
 legalflow-matching = { path = "../../crates/matching" }
 legalflow-storage = { path = "../../crates/storage" }
 serde.workspace = true

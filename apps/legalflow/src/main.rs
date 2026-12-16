@@ -20,6 +20,12 @@ fn main() -> ExitCode {
                 }
                 _ => (options, None),
             };
+            let (options, mail) = match options {
+                [_, _, flag, dir] if command == "case" && flag == "--mail-dir" => {
+                    (&options[..2], Some(std::path::Path::new(dir)))
+                }
+                _ => (options, None),
+            };
             let (options, pages) = match options {
                 [_, _, flag, dir] if command == "case" && flag == "--kad-pages" => {
                     (&options[..2], Some(cases::Pages::Local(dir.into())))
@@ -35,7 +41,7 @@ fn main() -> ExitCode {
                 _ => return usage_error(),
             };
             let output = match (command, db) {
-                ("case", Some(file)) => cases::run(path, file, pages, folder),
+                ("case", Some(file)) => cases::run(path, file, pages, folder, mail),
                 ("deliver", Some(file)) => telegram::run(path, file),
                 _ => replay::run(path, command == "calendar", db),
             };
@@ -61,7 +67,7 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!(
-                "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  deliver ФАЙЛ --db БАЗА      Передать итог в имитацию Telegram\n  case ФАЙЛ --db БАЗА         Добавить дело или проверить учебный источник\n    --kad-pages ПАПКА         Читать учебные HTML-страницы через Chromium\n    --kad-live                Открыть публичную карточку КАД через Chromium\n    --case-dir ПАПКА          Связать папку дела с контролем для сохранения PDF\n  --version                   Показать версию и платформу"
+                "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  deliver ФАЙЛ --db БАЗА      Передать итог в имитацию Telegram\n  case ФАЙЛ --db БАЗА         Добавить дело или проверить учебный источник\n    --kad-pages ПАПКА         Читать учебные HTML-страницы через Chromium\n    --kad-live                Открыть публичную карточку КАД через Chromium\n    --mail-dir ПАПКА         Прочитать учебный ящик или повторить получение PDF\n    --case-dir ПАПКА          Связать папку дела для сохранения PDF\n  --version                   Показать версию и платформу"
             );
         }
         _ => return usage_error(),

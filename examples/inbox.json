@@ -1,0 +1,11 @@
+{
+  "action": "inbox",
+  "as_of": "2030-01-15T10:00:00Z",
+  "chat": {
+    "recipient": "owner",
+    "confirmed_private_chat": true,
+    "access": true,
+    "subscribed": true,
+    "channel_allowed": true
+  }
+}

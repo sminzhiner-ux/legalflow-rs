@@ -215,6 +215,8 @@ impl Page {
         Self {
             complete: false,
             sections: Vec::new(),
+            current: None,
+            inbox: false,
             events: Vec::new(),
             error: Some(reason.into()),
         }

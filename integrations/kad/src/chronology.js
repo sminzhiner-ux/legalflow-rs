@@ -187,7 +187,7 @@ function chronology(root) {
             for (const row of rows) events.push(row);
         }
         requireField(!responses.size && new Set(events.map(e => e.id)).size === events.length);
-        result.kad = {complete: true, events, sections: headers.map(instanceInfo).reverse()};
+        result.kad = {complete: true, events, current: current.id, sections: headers.map(instanceInfo).reverse()};
     } catch (cause) {
         const error = cause === unclearAppointment ? unclearAppointment.message :
             "проверьте разделы и страницы истории КАД";
