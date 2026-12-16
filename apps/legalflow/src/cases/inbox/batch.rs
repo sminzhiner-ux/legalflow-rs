@@ -212,10 +212,15 @@ impl Case {
                 reason = Some(Reason::Act);
             }
             if let Some(reason) = reason {
-                self.flag(page, n, reason);
                 let message = item.disputed.unwrap_or_else(|| reason.message());
                 let choices = vec![req.choose(&self.profile)];
-                outcome.warnings.push(warning(n, message, choices));
+                let mut row = warning(n, message, choices);
+                if let Some(index) = self.flag(page, n, reason)
+                    && n.cancellation()
+                {
+                    row["question"] = json!(index);
+                }
+                outcome.warnings.push(row);
                 continue;
             }
             let result = self.resolve(page, n, &histories).and_then(|event| {
@@ -233,10 +238,10 @@ impl Case {
                     if n.proceeding.is_none() {
                         match problem {
                             Problem::Timing if self.competing(page, n) => {
-                                self.flag(page, n, Reason::Transfers);
+                                let _ = self.flag(page, n, Reason::Transfers);
                             }
                             Problem::Act if self.linked(page, n) => {
-                                self.flag(page, n, Reason::Act);
+                                let _ = self.flag(page, n, Reason::Act);
                             }
                             _ => {}
                         }

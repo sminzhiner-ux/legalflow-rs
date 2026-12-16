@@ -126,6 +126,7 @@ impl Request {
         tx.finish()?;
         let mut views = Vec::new();
         for case in cases {
+            case.clarify(&mut review);
             self.query = case.profile.link();
             let result = self.download(
                 db,

@@ -1,7 +1,8 @@
 //! Одна сводка по всем заседаниям дела. Доступность файла определяет Hearing.
 use super::{Case, Receipt, Request, Result};
 use crate::notifications::{self, Context};
-use legalflow_hearings::{Identity, Slot, Status};
+use chrono::{DateTime, Utc};
+use legalflow_hearings::{Hearing, Identity, Slot, Status};
 use legalflow_matching::{History, Link};
 use legalflow_storage::{Attempt, CaseSession, Outcome};
 use std::fmt::Write;
@@ -26,6 +27,25 @@ pub(super) fn previous_file(
         .find(|a| a.outcome != Outcome::Rejected && a.calendar_label.is_some())
         .map(|a| tx.history_at(id, a.job))
         .transpose()
+}
+
+/// После уточнения сверки, как и при первой сводке, файл нужен только
+/// для ещё не выданного времени либо нового назначения после отмены.
+pub(super) fn calendar_due(
+    tx: &CaseSession<'_>,
+    hearing: &Hearing,
+    attempts: &[Attempt],
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let Some(slot) = hearing.calendar_slot(now) else {
+        return Ok(false);
+    };
+    let Some(previous) = previous_file(tx, hearing.identity(), attempts)? else {
+        return Ok(true);
+    };
+    let old = previous.hearing();
+    Ok(old.upcoming(now).is_none_or(|s| s.start != slot.start)
+        || hearing.cancelled_after(old.current_order()))
 }
 
 impl Case {
@@ -77,14 +97,9 @@ impl Case {
                     text.push_str("Время подтверждено юристом.\n");
                 }
                 notifications::explain(&mut text, hearing, now);
-                let already_sent = if let Some(old) = previous_file(tx, &id, &attempts)? {
-                    let old = old.hearing();
-                    old.upcoming(now).is_some_and(|s| s.start == slot.start)
-                        && !hearing.cancelled_after(old.current_order())
-                } else {
-                    false
-                };
-                if let Some(file) = hearing.calendar(now).filter(|_| !already_sent) {
+                if calendar_due(tx, hearing, &attempts, now)?
+                    && let Some(file) = hearing.calendar(now)
+                {
                     files.push(file);
                     attached = Some(slot.label());
                 }

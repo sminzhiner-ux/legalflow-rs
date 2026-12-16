@@ -25,10 +25,8 @@ pub(super) fn associate(
     // Считаем упоминания и в строках, отправленных на сверку. Иначе
     // принадлежность файла может казаться однозначной из-за ошибки в дате.
     let mut names = BTreeMap::new();
-    for line in blocks.iter().flat_map(|b| &b.lines) {
-        if let Some(name) = line.strip_prefix("Вложение: ") {
-            *names.entry(name).or_insert(0) += 1;
-        }
+    for name in blocks.iter().flat_map(bulletin::Block::attachment_names) {
+        *names.entry(name).or_insert(0) += 1;
     }
     let mut events = BTreeMap::new();
     let mut conflicts = BTreeSet::new();

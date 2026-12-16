@@ -7,6 +7,7 @@ use legalflow_hearings::Decision;
 use legalflow_mail::{Change, Hearing};
 use legalflow_matching::{Reason, Review};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -33,15 +34,13 @@ fn previous(n: &Notice) -> Option<(NaiveDateTime, String)> {
 }
 
 impl Case {
-    pub(super) fn flag(&mut self, page: &Page, n: &Notice, reason: Reason) {
+    pub(super) fn flag(&mut self, page: &Page, n: &Notice, reason: Reason) -> Option<usize> {
         // Назначение без времени само по себе не опровергает часы,
         // которые могут поступить из карточки суда.
         if reason == Reason::Unlinked && !n.cancellation() {
-            return;
+            return None;
         }
-        let Ok(instance) = self.section(page, n) else {
-            return;
-        };
+        let instance = self.section(page, n).ok()?;
         let basis = previous(n);
         // Два переноса с одной даты остаются спорными и при получении
         // более раннего определения последним.
@@ -63,8 +62,32 @@ impl Case {
             cancellation: n.cancellation(),
             reason,
         };
-        if !self.mail_questions.contains(&question) {
-            self.mail_questions.push(question);
+        if let Some(index) = self.mail_questions.iter().position(|q| q == &question) {
+            return Some(index + 1);
+        }
+        self.mail_questions.push(question);
+        Some(self.mail_questions.len())
+    }
+
+    // Квитанцию приёма не переписываем. Уточнение касается заседания,
+    // само спорное письмо не становится принятым судебным актом.
+    pub(super) fn clarify(&self, rows: &mut [Value]) {
+        for (index, question) in self.mail_questions.iter().enumerate() {
+            let confirmed = self
+                .kad
+                .history()
+                .iter()
+                .any(|s| s.review.is_none() && question.confirms_cancellation(&s.event));
+            if !confirmed {
+                continue;
+            }
+            for row in rows.iter_mut().filter(|r| {
+                r["question"] == index + 1
+                    && r["uid"] == question.uid
+                    && r["choices"][0]["link"] == self.profile.link()
+            }) {
+                row["clarification"] = json!("КАД уточнил, какое заседание отменено.");
+            }
         }
     }
 
@@ -103,6 +126,16 @@ impl Case {
 }
 
 impl Question {
+    fn confirms_cancellation(&self, e: &Event) -> bool {
+        self.cancellation
+            && e.instance == self.instance
+            && e.id.rsplit(':').next() == Some(self.event.as_str())
+            && e.date == self.act_date
+            && e.hearing
+                .as_ref()
+                .is_some_and(|h| matches!(h.decision, Decision::Cancelled {}))
+    }
+
     fn targets(&self, facts: &[&Event]) -> (BTreeMap<String, u32>, Option<String>) {
         let mut same_act = BTreeMap::new();
         let mut possible = BTreeMap::<String, u32>::new();
@@ -112,11 +145,7 @@ impl Question {
                 continue;
             };
             let direct = e.id.rsplit(':').next() == Some(self.event.as_str());
-            if direct
-                && self.cancellation
-                && e.date == self.act_date
-                && matches!(h.decision, Decision::Cancelled {})
-            {
+            if self.confirms_cancellation(e) {
                 // Уточнение должно дойти и до остальных возможных заседаний.
                 resolved_by = Some(e.id.clone());
             }

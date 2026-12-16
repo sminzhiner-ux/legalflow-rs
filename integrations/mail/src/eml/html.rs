@@ -1,6 +1,6 @@
 //! В учебной таблице одна строка описывает один акт. Содержимое соседних
 //! ячеек не склеиваем. Браузера, выполнения сценариев и запросов ресурсов нет.
-use super::bulletin::{Block, record_field};
+use super::bulletin::Block;
 use html5gum::{Token, Tokenizer};
 
 #[derive(Default)]
@@ -30,30 +30,27 @@ impl Table {
     }
 
     fn finish(&mut self, name: &str) -> Option<()> {
+        if name == "a" {
+            let caption = self.caption.trim();
+            if caption != "Скачать" {
+                self.blocks.last_mut()?.rejected_caption(caption);
+                self.href = Some(String::new());
+            }
+            self.caption.clear();
+        }
         if matches!(name, "p" | "td" | "h2") {
             let text = self.cell.trim();
-            let caption = self.caption.trim();
             let block = self.blocks.last_mut()?;
             let value = match self.href.take() {
-                Some(link) if text == "Скачать" && caption == text && !link.is_empty() => {
+                Some(link) if text == "Скачать" && !link.is_empty() => {
                     format!("Скачать: {link}")
                 }
-                Some(_) => {
-                    block.ambiguous = true;
-                    // Видимые заголовки дел и сведения об отмене важны для
-                    // сверки. Реквизиты документа из подписи не извлекаем.
-                    if record_field(text) {
-                        String::new()
-                    } else {
-                        text.to_owned()
-                    }
-                }
+                Some(_) => block.reject_link(text),
                 None if text.starts_with("Скачать:") => String::new(),
                 None => text.to_owned(),
             };
             block.lines.push(value);
             self.cell.clear();
-            self.caption.clear();
         }
         Some(())
     }

@@ -399,7 +399,14 @@ impl Case {
         // Сверка и уведомление фиксируются до выдачи итогового календаря.
         self.mail_reviews(&mut reviews);
         for (key, review) in reviews {
-            tx.review(&self.profile.identity(&key), review)?;
+            let id = self.profile.identity(&key);
+            let clarification = review.resolved_by.is_some();
+            if tx.review(&id, review)? && clarification && tx.pending(&id)?.is_empty() {
+                let (history, attempts) = tx.hearing(&id)?;
+                if super::summary::calendar_due(tx, history.hearing(), &attempts, at)? {
+                    tx.enqueue_latest(&id)?;
+                }
+            }
         }
         Ok(notices)
     }

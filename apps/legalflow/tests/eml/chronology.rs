@@ -344,12 +344,53 @@ fn clarified_cancellation_releases_only_the_unaffected_session_and_only_its_own_
                 let poll = run(root, &input);
                 assert!(!poll["received"].to_string().contains("BEGIN:VCALENDAR"));
             }
-            assert_eq!(run(root, &inbox())["received"], json!([]));
+            let repeat = run(root, &inbox());
+            assert_eq!(repeat["received"], json!([]));
+            let clarified = repeat["review"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["clarification"].is_string())
+                .count();
+            assert_eq!(clarified, usize::from(!kad_first && same_date));
             assert!(calendar(root, "session").is_none());
             let expected = (same_date && !second).then_some(original);
             assert_eq!(calendar(root, "other"), expected);
         }
     }
+}
+
+#[test]
+fn the_first_file_is_sent_when_another_sessions_cancellation_is_clarified() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    cancel_without_time(root);
+    let mail = run(root, &inbox());
+    no_invitation(root, &mail);
+
+    let mut poll = two_sessions();
+    poll["action"] = json!("poll");
+    poll["query"] = json!("https://kad.arbitr.ru/Card/romashka11.first.demo");
+    poll["as_of"] = json!("2030-01-15T11:00:00Z");
+    let pending = run(root, &poll);
+    assert!(!pending["received"].to_string().contains("BEGIN:VCALENDAR"));
+    assert!(calendar(root, "other").is_none());
+
+    poll["as_of"] = json!("2030-01-15T12:00:00Z");
+    let events = poll["cards"][0]["kad"]["events"].as_array_mut().unwrap();
+    events.push(json!({
+        "id":"a42","date":"2030-01-15","title":"Определение об отмене судебного заседания",
+        "hearing":{"id":"session","order":3,"decision":{"kind":"cancelled"}}
+    }));
+    let confirmed = run(root, &poll);
+    let text = confirmed["received"].to_string();
+    assert_eq!(text.matches("BEGIN:VCALENDAR").count(), 1);
+    assert!(text.contains("DTSTART:20300129T080000Z"));
+    assert!(calendar(root, "other").is_some());
+    assert!(calendar(root, "session").is_none());
+    assert_eq!(run(root, &poll)["received"], json!([]));
+    assert_eq!(run(root, &inbox())["received"], json!([]));
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use super::{BOUNDS, FILE, FORMAT, GUARD, Original, Result, Subject, Warning, number};
 use crate::{Change, Filing, Hearing, Notice, parse};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
+use std::collections::BTreeSet;
 
 const CASE: &str = "Новая информация по делу № ";
 const DOCUMENT: &str = "Суд направил документ по делу № ";
@@ -15,6 +16,7 @@ pub(super) struct Block {
     pub heading: bool,
     pub ambiguous: bool,
     pub lines: Vec<String>,
+    rejected_names: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -47,7 +49,34 @@ impl Block {
             heading,
             ambiguous: false,
             lines: Vec::new(),
+            rejected_names: BTreeSet::new(),
         }
+    }
+
+    pub fn rejected_caption(&mut self, text: &str) {
+        // Имя из спорной подписи исключает автоматическую привязку файла
+        // к другому акту, даже если сама эта запись не поддаётся разбору.
+        if let Some(name) = text.strip_prefix("Вложение: ") {
+            self.rejected_names.insert(name.into());
+        }
+    }
+
+    pub fn reject_link(&mut self, text: &str) -> String {
+        self.ambiguous = true;
+        self.rejected_caption(text);
+        // Заголовки дел и сведения об отмене важны для сверки.
+        if record_field(text) {
+            String::new()
+        } else {
+            text.to_owned()
+        }
+    }
+
+    pub fn attachment_names(&self) -> impl Iterator<Item = &str> {
+        self.lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("Вложение: "))
+            .chain(self.rejected_names.iter().map(String::as_str))
     }
 
     fn paragraph(lines: Vec<String>) -> Self {
@@ -183,7 +212,7 @@ fn transfer(line: &str, title: &str) -> Option<Hearing> {
     Some(Hearing::Transfer { previous, change })
 }
 
-pub(super) fn record_field(text: &str) -> bool {
+fn record_field(text: &str) -> bool {
     [
         "Документ №",
         "Вложение:",
@@ -238,11 +267,7 @@ impl CaseBlock {
         };
         let (kind, day) = head.split_once(" от ").ok_or(DATE)?;
         let date = date(day).ok_or(DATE)?;
-        if !field(kind)
-            || !field(result)
-            || result.contains(" от ")
-            || record_field(result)
-        {
+        if !field(kind) || !field(result) || result.contains(" от ") || record_field(result) {
             return Err(BOUNDS);
         }
         let title = format!("{kind} {result}");

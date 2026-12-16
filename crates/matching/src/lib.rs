@@ -189,7 +189,8 @@ impl History {
                 // объясняет противоречие или возможную последующую отмену.
                 if self.hearing.current_order() < Some(report.order) {
                     self.reviews.retain(|_, (day, _)| {
-                        record.act_date <= *day && !matches!(report.decision, Decision::Cancelled {})
+                        record.act_date <= *day
+                            && !matches!(report.decision, Decision::Cancelled {})
                     });
                     if !self.reviews.is_empty() {
                         self.sync_reviews(report.order);
