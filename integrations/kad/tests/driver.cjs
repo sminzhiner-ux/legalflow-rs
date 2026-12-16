@@ -7,6 +7,7 @@ const buyer = "00000000-0000-4000-8000-000000000018";
 const seller = "00000000-0000-4000-8000-000000000019";
 
 function page(mode) {
+    if (mode === "picture_timeout") return "<p>Введите текст с картинки</p>";
     const header = (key, date) => `<div class="js-chrono-item-header" data-id="${key}" data-court="demo">
         <div class="js-collapse" onclick="expand(this.parentElement)"><div class="l-col">
         <strong>Первая инстанция</strong> ${date}</div>
@@ -54,14 +55,24 @@ function history(mode, key, n) {
         '<p class="additional-info">Время судебного заседания 12:30 МСК</p></div>') + pager;
     if (mode === "two_dates") return initial.replace('<p class="additional-info">',
         '<p class="additional-info">Судебное заседание 30.01.2030 в 12:30, зал 7</p><p class="additional-info">') + pager;
+    if (mode === "title_time") return initial.replace("О назначении судебного заседания",
+        "О назначении судебного заседания на 28.01.2030 в 12:30 МСК") + pager;
     if (mode === "picture") return "<p>Введите текст с картинки</p>" + initial + pager;
-    if (mode === "hidden_picture") return "<p hidden>Введите текст с картинки</p>" + initial + pager;
+    if (mode === "hidden_picture") return '<p hidden>Введите текст с картинки</p>' +
+        '<div style="opacity:0"><span>Введите текст с картинки</span></div>' + initial + pager;
     if (mode.startsWith("revoked")) {
         const hearing = mode.endsWith("_hearing");
-        const title = mode === "revoked_hearing" ? "Судебное заседание" : "Об отмене судебного заседания";
-        const details = mode === "revoked_conflict" ? "Дата и время судебного заседания 30.01.2030, 11:00 МСК" :
-            mode === "revoked_conflict_hearing" ? "Судебное заседание 30.01.2030 в 11:00, зал 7" :
-            "Судебное заседание отменено";
+        const title = hearing && mode !== "revoked_conflict_hearing" ?
+            "Судебное заседание" : "Об отмене судебного заседания";
+        const date = "Дата и время судебного заседания 30.01.2030, 11:00 МСК";
+        const alternative = "Судебное заседание 30.01.2030 в 11:00, зал 7";
+        const cancelled = "Судебное заседание отменено";
+        const details = {
+            revoked_conflict: date,
+            revoked_conflict_hearing: alternative,
+            revoked_combined_hearing: cancelled + ". " + alternative,
+            revoked_split_hearing: cancelled + '.</p><p class="additional-info">' + date
+        }[mode] || cancelled;
         return row("00000000-0000-4000-8000-000000000041", "14.01.2030",
             hearing ? "Судебное заседание" : "Определение", title, details) + initial + pager;
     }
@@ -93,6 +104,16 @@ module.exports = mode => ({
             const newContext = browser.newContext.bind(browser);
             browser.newContext = async options => {
                 const context = await newContext(options);
+                if (mode === "picture_timeout") {
+                    // Подсказка уже видна, когда браузер сообщает о сбое навигации.
+                    const newPage = context.newPage.bind(context);
+                    context.newPage = async () => {
+                        const tab = await newPage();
+                        const goto = tab.goto.bind(tab);
+                        tab.goto = async (...args) => { await goto(...args); throw Error(); };
+                        return tab;
+                    };
+                }
                 // Оставляем настоящую проверку каждого запроса. Подменяем только обмен с сервером.
                 const register = context.route.bind(context);
                 context.route = (glob, handle) => register(glob, route => handle({

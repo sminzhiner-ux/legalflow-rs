@@ -297,7 +297,7 @@ fn same_day_cancellation_and_appointment_require_review_in_any_id_order() {
 #[test]
 #[ignore = "Отдельный шаг GitHub Actions с Chromium"]
 fn conflicting_times_in_one_event_block_the_calendar_file() {
-    for mode in ["two_times", "two_dates"] {
+    for mode in ["two_times", "two_dates", "title_time"] {
         let tmp = tempfile::tempdir().unwrap();
         let answer = read(tmp.path(), &selected(), mode);
         let message = only(&answer);
@@ -336,6 +336,8 @@ fn cancellation_with_new_date_preserves_history_until_corrected() {
     for (at, mode) in [
         ("2030-01-15T09:00:00Z", "revoked_conflict"),
         ("2030-01-15T09:05:00Z", "revoked_conflict_hearing"),
+        ("2030-01-15T09:06:00Z", "revoked_combined_hearing"),
+        ("2030-01-15T09:07:00Z", "revoked_split_hearing"),
     ] {
         let report = read(dir, &schedule(at), mode);
         let case = &report["cases"][0];
@@ -369,4 +371,14 @@ fn visible_picture_prompt_alone_pauses_all_requests_once() {
     assert_eq!(repeat["calls"], json!([]));
     assert_eq!(repeat["received"], json!([]));
     assert_eq!(repeat["paused_since"], paused["paused_since"]);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn visible_picture_prompt_takes_priority_over_navigation_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paused = read(tmp.path(), &selected(), "picture_timeout");
+    assert!(paused["paused_since"].is_string(), "{paused}");
+    assert_eq!(only(&paused)["files"], json!([]));
+    assert_eq!(read(tmp.path(), &selected(), "first")["calls"], json!([]));
 }
