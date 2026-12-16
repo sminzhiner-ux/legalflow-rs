@@ -49,7 +49,10 @@ pub fn link(case: &str, event: &str, href: &str, online: bool) -> Result<Link, F
         || name.starts_with('.')
         || name.chars().any(|c| {
             c.is_control()
-                || matches!(c, '/' | '\\' | ':' | '?' | '#' | '%' | '"' | '<' | '>' | '|' | '*')
+                || matches!(
+                    c,
+                    '/' | '\\' | ':' | '?' | '#' | '%' | '"' | '<' | '>' | '|' | '*'
+                )
         })
     {
         return Err(INVALID);
@@ -81,15 +84,22 @@ pub fn fetch(link: &Link, pages: Option<&Path>) -> Result<Vec<u8>, Failure> {
     };
     if !data.starts_with(b"%PDF-") {
         let text = String::from_utf8_lossy(&data).to_lowercase();
-        if ["captcha", "не робот", "введите текст с картинки", "id=\"confirm\""]
-            .iter()
-            .any(|prompt| text.contains(prompt))
+        if [
+            "captcha",
+            "не робот",
+            "введите текст с картинки",
+            "id=\"confirm\"",
+        ]
+        .iter()
+        .any(|prompt| text.contains(prompt))
         {
             return Err(Failure::Confirmation(None));
         }
     }
     if !complete(&data) {
-        return Err(Failure::Unavailable("вместо целого PDF получен другой ответ"));
+        return Err(Failure::Unavailable(
+            "вместо целого PDF получен другой ответ",
+        ));
     }
     Ok(data)
 }
@@ -98,7 +108,9 @@ fn complete(bytes: &[u8]) -> bool {
     let Some(body) = bytes.trim_ascii_end().strip_suffix(b"%%EOF") else {
         return false;
     };
-    let mut end = body.rsplit(|c| c.is_ascii_whitespace()).filter(|s| !s.is_empty());
+    let mut end = body
+        .rsplit(|c| c.is_ascii_whitespace())
+        .filter(|s| !s.is_empty());
     let offset = end
         .next()
         .and_then(|s| std::str::from_utf8(s).ok())
@@ -132,5 +144,8 @@ mod tests {
         }
         assert!(!complete(b"%PDF-1.4\nstartxref\n5000\n%%EOF"));
         assert!(!complete(b"%PDF-1.4\nxref\nstartxref\n9\n"));
+        assert!(!complete(b"%PDF-1.4\nxref\nstartxref\n9\n%%EOF\n"));
+        let mismatch = link(case, "first:text-1", "/PdfDocument/abc/a2/o.pdf", false);
+        assert!(mismatch.is_err());
     }
 }

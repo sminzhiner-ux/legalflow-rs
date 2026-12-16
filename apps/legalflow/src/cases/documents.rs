@@ -85,7 +85,11 @@ impl Archive {
             return instance(&profile.stage, 1, 1);
         };
         let index = self.sections.iter().position(|id| id == &group.id)?;
-        let repeat = page.sections.iter().take(index).any(|s| s.stage == group.stage);
+        let repeat = page
+            .sections
+            .iter()
+            .take(index)
+            .any(|s| s.stage == group.stage);
         instance(&group.stage, index + 1, if repeat { 2 } else { 1 })
     }
 
@@ -105,11 +109,13 @@ impl Archive {
                 && row.expects_pdf
                 && !self.entries.iter().any(|doc| doc.event == row.id)
             {
-                self.gaps.insert(row.id.clone(), "Нет ссылки на PDF.".into());
+                self.gaps
+                    .insert(row.id.clone(), "Нет ссылки на PDF.".into());
             }
             for href in &row.pdfs {
                 let Ok(link) = pdf::link(&profile.link(), &row.id, href, live) else {
-                    self.gaps.insert(row.id.clone(), "Проверьте ссылку КАД.".into());
+                    self.gaps
+                        .insert(row.id.clone(), "Проверьте ссылку КАД.".into());
                     continue;
                 };
                 if let Some(doc) = self
@@ -236,7 +242,11 @@ impl Request {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        child.stdin.take().ok_or("Нет входа")?.write_all(job.to_string().as_bytes())?;
+        child
+            .stdin
+            .take()
+            .ok_or("Нет входа")?
+            .write_all(job.to_string().as_bytes())?;
         Ok(())
     }
 }

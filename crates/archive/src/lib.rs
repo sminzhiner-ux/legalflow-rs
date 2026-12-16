@@ -84,7 +84,9 @@ fn search(root: &Path, file: &Original, bytes: Option<&[u8]>) -> io::Result<Opti
                 directory(&path)?;
                 pending.push(path);
             } else if kind.is_file()
-                && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
                 && matching(&path, file, bytes)?
             {
                 let relative = path.strip_prefix(root).map_err(|_| invalid())?.to_owned();
@@ -114,7 +116,11 @@ pub fn instance(stage: &str, position: usize, occurrence: usize) -> Option<Strin
         "верховный суд" | "верховный суд рф" => "Верховный суд",
         _ => return None,
     };
-    let suffix = if occurrence > 1 { " повторно" } else { "" };
+    let suffix = if occurrence > 1 {
+        " повторно"
+    } else {
+        ""
+    };
     Some(format!("{position:02} {name}{suffix}"))
 }
 

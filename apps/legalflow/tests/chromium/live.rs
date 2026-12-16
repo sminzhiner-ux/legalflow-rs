@@ -21,13 +21,14 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
     if mode == "configured" {
         command.env("LEGALFLOW_KAD_ZONES", r#"{"demo":"Europe/Moscow"}"#);
     }
+    command.arg("case").arg(path).arg("--db").arg(dir.join("db"));
+    command.arg("--kad-live");
+    if mode == "pdf" && input["action"] == "open" {
+        fs::create_dir_all(dir.join("Дело")).unwrap();
+        command.arg("--case-dir").arg(dir.join("Дело"));
+    }
     let output = command
         .env("LEGALFLOW_PLAYWRIGHT", driver)
-        .arg("case")
-        .arg(path)
-        .arg("--db")
-        .arg(dir.join("db"))
-        .arg("--kad-live")
         .output()
         .unwrap();
     assert!(
@@ -36,6 +37,31 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn pdf_limit_pauses_all_kad_checks_and_alerts_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut open = request();
+    open["query"] = json!(format!(
+        "{PUBLIC}.kad-00000000-0000-4000-8000-000000000016.demo"
+    ));
+    open["client"] = json!(SELLER);
+    open["mode"] = json!("monitor");
+    let result = read(dir, &open, "pdf");
+    assert_eq!(result["documents"][0]["original_name"], "order.pdf");
+    assert!(file(&result).contains("DTSTART:20300128T080000Z"));
+    open["action"] = json!("documents");
+    let retry = read(dir, &open, "pdf");
+    let noon = read(dir, &schedule("2030-01-15T09:00:00Z"), "first");
+    assert!(noon["paused_since"].is_string());
+    assert_eq!(noon["calls"], json!([]));
+    assert_eq!(noon["alerts"].as_array().unwrap().len(), 1);
+    let alerts = |view: &Value| view["received"].as_array().unwrap().len();
+    assert_eq!(alerts(&retry) + alerts(&noon), 1);
+    assert_eq!(alerts(&read(dir, &open, "pdf")), 0);
 }
 
 #[test]

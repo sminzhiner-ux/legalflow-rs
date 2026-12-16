@@ -96,10 +96,27 @@ function history(mode, key, n) {
     }
     if (mode === "nozone" || mode === "configured") return initial.replace(" МСК", "").replace("</div>",
         '<p hidden class="js-case-publish_info">Дата публикации: 11.01.2030 г. 12:30:00 МСК</p></div>') + pager;
+    if (mode.startsWith("pdf")) {
+        const address = "/PdfDocument/" + id + "/00000000-0000-4000-8000-000000000040/order.pdf";
+        return initial.replace("</div>", '<a href="' + address + '">PDF</a></div>') + pager;
+    }
     return (mode === "moved" ? move : "") + initial + pager;
 }
 
 module.exports = mode => ({
+    request: {
+        async newContext() {
+            return {
+                dispose: async () => {},
+                async get(url, options) {
+                    const target = "https://kad.arbitr.ru/PdfDocument/" + id +
+                        "/00000000-0000-4000-8000-000000000040/order.pdf";
+                    if (url !== target || options.maxRedirects !== 0) throw Error();
+                    return {status: () => 429};
+                }
+            };
+        }
+    },
     chromium: {
         async launch(options) {
             const browser = await chromium.launch({...options, args: ["--host-resolver-rules=MAP * ~NOTFOUND"]});

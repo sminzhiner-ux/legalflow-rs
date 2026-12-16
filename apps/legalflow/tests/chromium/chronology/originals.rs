@@ -1,4 +1,6 @@
-use super::{CHANGE, PUBLIC, SNAPSHOT, SOURCE, changed, control, file, pages, request, run, schedule};
+use super::{
+    CHANGE, PUBLIC, SNAPSHOT, SOURCE, changed, control, file, pages, request, run, schedule,
+};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -27,7 +29,10 @@ fn linked(html: &str, event: &str, name: &str) -> String {
     let before = format!(r#"data-id="{event}" "#);
     let (head, rest) = html.split_once(&before).unwrap();
     let link = format!(r#"<a href="/PdfDocument/{id}/{event}/{name}">PDF</a>"#);
-    format!("{head}{before}{}", rest.replacen("</div>", &format!("{link}</div>"), 1))
+    format!(
+        "{head}{before}{}",
+        rest.replacen("</div>", &format!("{link}</div>"), 1)
+    )
 }
 
 fn task(link: &Value, action: &str) -> Value {
@@ -40,6 +45,12 @@ fn task(link: &Value, action: &str) -> Value {
 
 fn saved(dir: &Path, doc: &Value) -> Vec<u8> {
     fs::read(dir.join("Дело").join(doc["path"].as_str().unwrap())).unwrap()
+}
+
+fn source(dir: &Path, event: &str, name: &str) -> std::path::PathBuf {
+    let target = dir.join(SNAPSHOT.trim_end_matches(".html")).join(event);
+    fs::create_dir_all(&target).unwrap();
+    target.join(name)
 }
 
 #[test]
@@ -65,7 +76,8 @@ fn background_archive_recovers_only_gaps_and_never_repeats_the_move() {
     let noon = run(dir, &schedule("2030-01-15T09:00:00Z"));
     assert!(file(&noon).contains("DTSTART:20300130T080000Z"));
     assert!(html.contains(CHANGE));
-    fs::write(dir.join("move.pdf"), pdf("move")).unwrap();
+    let original = source(dir, "a41", "move.pdf");
+    fs::write(&original, pdf("move")).unwrap();
     fs::write(&path, linked(&html, "a41", "move.pdf")).unwrap();
     let late = run(dir, &schedule("2030-01-15T15:00:00Z"));
     assert_eq!(late["received"], json!([]));
@@ -77,14 +89,22 @@ fn background_archive_recovers_only_gaps_and_never_repeats_the_move() {
     assert_eq!(doc["sha256"].as_str().unwrap().len(), 64);
     assert_eq!(saved(dir, doc), pdf("move"));
     assert_eq!(fs::read_dir(&acts).unwrap().count(), 1);
-    fs::remove_file(dir.join("move.pdf")).unwrap();
-    fs::write(dir.join("initial.pdf"), pdf("old")).unwrap();
+    fs::remove_file(&original).unwrap();
+    fs::write(source(dir, "a40", "initial.pdf"), pdf("old")).unwrap();
     let retry = run(dir, &docs);
     assert_eq!(retry["documents"][1], *doc);
     assert_eq!(saved(dir, &retry["documents"][0]), pdf("old"));
     assert_eq!(retry["received"], json!([]));
     assert_eq!(retry["confirmed"].as_array().unwrap().len(), 2);
     assert_eq!(fs::read_dir(&acts).unwrap().count(), 2);
+    let edited = dir.join("Дело").join(doc["path"].as_str().unwrap());
+    fs::write(&edited, pdf("manual")).unwrap();
+    fs::write(&original, pdf("replacement")).unwrap();
+    let changed = run(dir, &docs);
+    let gap = &changed["documents"][1];
+    assert!(gap["error"].is_string());
+    assert_eq!(gap["sha256"], doc["sha256"]);
+    assert_eq!(fs::read(edited).unwrap(), pdf("manual"));
 }
 
 #[test]
@@ -93,18 +113,23 @@ fn stop_drops_pending_requests_without_erasing_saved_originals() {
     let tmp = pages();
     let dir = tmp.path();
     fs::create_dir(dir.join("Дело")).unwrap();
-    let html = linked(&linked(SOURCE, "a1", "one.pdf"), "a3", "two.pdf");
+    let html = linked(&linked(SOURCE, "a1", "one.pdf"), "a3", "one.pdf");
     fs::write(dir.join(SNAPSHOT), html).unwrap();
-    fs::write(dir.join("one.pdf"), pdf("one")).unwrap();
+    fs::write(source(dir, "a1", "one.pdf"), pdf("one")).unwrap();
     let link = &control(dir, PUBLIC)["link"];
     let docs = task(link, "documents");
     let first = run(dir, &docs);
     let files = first["documents"].as_array().unwrap();
     let done = files.iter().find(|d| d["path"].is_string()).unwrap();
     assert_eq!(saved(dir, done), pdf("one"));
-    assert!(done["path"].as_str().unwrap().contains("01 Первая инстанция"));
+    assert!(
+        done["path"]
+            .as_str()
+            .unwrap()
+            .contains("01 Первая инстанция")
+    );
     run(dir, &task(link, "stop"));
-    fs::write(dir.join("two.pdf"), pdf("two")).unwrap();
+    fs::write(source(dir, "a3", "one.pdf"), pdf("two")).unwrap();
     let stopped = run(dir, &docs);
     assert_eq!(stopped["mode"], "mail_only");
     assert_eq!(stopped["calls"], json!([]));
