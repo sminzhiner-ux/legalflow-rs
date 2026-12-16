@@ -350,7 +350,7 @@ impl Request {
                 if self.action == Action::Open {
                     if case.mode.is_none() {
                         case.mode = self.mode;
-                    } else if case.mode == Some(Mode::MailOnly) || case.kad.success().is_some() {
+                    } else if case.mode == Some(Mode::Monitor) && case.kad.success().is_some() {
                         return Ok(self.preview(card, Some(case)));
                     }
                 } else if self.action == Action::Monitor {
@@ -375,7 +375,7 @@ impl Request {
             && page.complete
             && page.error.is_none()
         {
-            case.archive.remember_sections(&page);
+            case.archive.fill_sections(&page);
         }
         if (source == Source::Mail || case.mode == Some(Mode::Monitor))
             && let Err(error) = case.process_page(&tx, self, card, source, received)

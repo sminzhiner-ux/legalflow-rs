@@ -102,6 +102,9 @@ pub(super) fn parse(uid: u32, at: DateTime<Utc>, body: &str) -> Option<Vec<Notic
             let path = link(&mut rows, "https://kad.arbitr.ru/PdfDocument/")?;
             let (_, rest) = path.split_once('/')?;
             let (event, _) = rest.split_once('/')?;
+            if !super::parse::id(event) {
+                return None;
+            }
             let title = text(&mut rows)?;
             let session = match rows.as_slice().first() {
                 Some(Part::Text(s)) if s.starts_with("Заседание: ") => {

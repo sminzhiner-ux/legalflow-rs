@@ -378,7 +378,10 @@ mod tests {
         assert_eq!(result["received"], json!([]));
         let path = result["cases"][0]["documents"][1]["path"].as_str().unwrap();
         assert_eq!(std::fs::read(folder.join(path))?, data);
-        assert_eq!(std::fs::read_dir(folder.join("03 Суд").join(dir))?.count(), 1);
+        assert_eq!(
+            std::fs::read_dir(folder.join("03 Суд").join(dir))?.count(),
+            1
+        );
         Ok(())
     }
 }

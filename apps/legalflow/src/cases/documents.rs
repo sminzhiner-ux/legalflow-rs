@@ -115,7 +115,14 @@ impl Archive {
         instance(&group.stage, index + 1, if repeat { 2 } else { 1 })
     }
 
-    pub(super) fn remember_sections(&mut self, page: &Page) {
+    pub(super) fn fill_sections(&mut self, page: &Page) {
+        let prior = page.sections.iter().map(|s| &s.id).take(self.sections.len());
+        if self.layout.is_empty() && prior.eq(&self.sections) {
+            self.remember_sections(page);
+        }
+    }
+
+    fn remember_sections(&mut self, page: &Page) {
         self.layout.clone_from(&page.sections);
         self.current.clone_from(&page.current);
     }
@@ -204,18 +211,18 @@ impl Archive {
                 (link.url, link.name)
             }
         };
-        let folder = self.folder(profile, page, event)?;
+        let folder = self.folder(profile, page, event);
         self.entries.push(Document {
             mail: Some(notice.clone()),
             event: event.id.clone(),
             source,
             original_name,
             title: format!("{} {kind}", event.date),
-            folder: Some(folder),
+            error: folder.is_none().then(|| REVIEW.into()),
+            folder,
             published: None,
             received_at: None,
             file: None,
-            error: None,
         });
         Some(())
     }

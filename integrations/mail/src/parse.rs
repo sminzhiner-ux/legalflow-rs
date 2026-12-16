@@ -2,7 +2,7 @@
 use super::{Change, GUARD, Hearing, Notice, Original};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 
-fn id(value: &str) -> bool {
+pub(super) fn id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value

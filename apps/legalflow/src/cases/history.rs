@@ -48,6 +48,14 @@ pub(super) struct Instance {
 }
 
 impl Event {
+    pub(super) fn compatible(&self, other: &Self) -> bool {
+        self.date == other.date
+            && match (&self.hearing, &other.hearing) {
+                (Some(a), Some(b)) => a.id == b.id && a.order == b.order,
+                _ => true,
+            }
+    }
+
     pub(super) fn belongs_to(&self, proceeding: &str) -> bool {
         self.instance
             .as_ref()
@@ -78,6 +86,8 @@ pub(super) struct Session {
 pub(super) struct Seen {
     pub(super) event: Event,
     pub(super) received_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) review: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -194,6 +204,7 @@ impl Stream {
             self.entries.push(Seen {
                 event,
                 received_at: at,
+                review: None,
             });
         }
         Ok(())
@@ -209,6 +220,9 @@ impl Stream {
     fn checks(&self, source: Source) -> BTreeMap<&str, Vec<Entry>> {
         let mut groups = BTreeMap::<&str, Vec<Entry>>::new();
         for seen in &self.entries {
+            if seen.review.is_some() {
+                continue;
+            }
             let event = &seen.event;
             if let Some(session) = &event.hearing {
                 groups
@@ -250,18 +264,36 @@ impl Case {
         let start = stream.len();
         stream.append(page, at, live)?;
         let mut notices = Vec::new();
-        for seen in &stream.entries[start..] {
+        for seen in &mut stream.entries[start..] {
             let event = &seen.event;
-            let same = other.entries.iter().find(|s| s.event.id == event.id);
-            if let Some(old) = same {
-                let binding = |e: &Event| e.hearing.as_ref().map(|h| (h.id.clone(), h.order));
-                if old.event.hearing.is_some()
-                    && event.hearing.is_some()
-                    && binding(&old.event) != binding(event)
-                {
-                    return Err("Не совпала связь акта с заседанием".into());
+            let mut same = false;
+            for old in other.entries.iter().filter(|s| s.event.id == event.id) {
+                same = true;
+                if !old.event.compatible(event) {
+                    // Противоречие в порядке внутри того же заседания
+                    // обрабатывает общая сверка актов в History.
+                    if let (Some(a), Some(b)) = (&old.event.hearing, &event.hearing)
+                        && a.id == b.id
+                        && a.order != b.order
+                    {
+                        continue;
+                    }
+                    // Не переносим чужую привязку на другое заседание и не
+                    // останавливаем всю страницу из-за одной спорной строки.
+                    let mut warning = event.clone();
+                    warning.title = format!("Сверьте связь акта с заседанием - {}", event.title);
+                    seen.review = Some(warning.title.clone());
+                    notices.push(warning);
+                    break;
                 }
-            } else if event.hearing.is_none() {
+            }
+            if !same
+                && event.hearing.is_none()
+                && !page
+                    .events
+                    .iter()
+                    .any(|e| e.id == event.id && e.hearing.is_some())
+            {
                 notices.push(event.clone());
             }
         }

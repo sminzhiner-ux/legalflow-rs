@@ -105,12 +105,7 @@ impl Case {
         let mut known = false;
         let saved = self.kad.history().iter().map(|s| &s.event);
         for old in saved.chain(&page.events).filter(|e| e.id == new.id) {
-            if old.date != new.date {
-                return None;
-            }
-            if let (Some(a), Some(b)) = (&old.hearing, &new.hearing)
-                && (a.id != b.id || a.order != b.order)
-            {
+            if !old.compatible(&new) {
                 return None;
             }
         }
@@ -135,7 +130,7 @@ impl Case {
                 let event = &seen.event;
                 let kad = self.kad.history().iter().find(|s| s.event.id == event.id);
                 let mut sources = vec![json!({"source":"Почта", "at":seen.received_at})];
-                if let Some(row) = kad {
+                if let Some(row) = kad.filter(|s| s.review.is_none()) {
                     sources.push(json!({"source":"КАД", "at":row.received_at}));
                 }
                 let variants: Vec<_> = self
@@ -242,20 +237,15 @@ impl Request {
         pages: &mut [Page],
         notice: &Notice,
         review: &mut Vec<Value>,
-    ) -> Result<()> {
+    ) {
         let mut choices = Vec::new();
         for (case, page) in cases.iter_mut().zip(pages) {
             if !case.matches_notice(notice) {
                 continue;
             }
             choices.push(self.choose(&case.profile));
-            if case.profile.key() == notice.proceeding {
-                if case.mail.success().is_some_and(|at| at >= self.as_of) {
-                    return Err("Для новых писем укажите более поздний момент проверки.".into());
-                }
-                if case.add_notice(page, notice).is_some() {
-                    return Ok(());
-                }
+            if case.add_notice(page, notice).is_some() {
+                return;
             }
         }
         review.push(json!({
@@ -263,7 +253,6 @@ impl Request {
             "court":notice.court, "event":notice.event, "date":notice.date,
             "title":notice.title, "received_at":notice.received_at
         }));
-        Ok(())
     }
 
     fn intake(
@@ -292,6 +281,14 @@ impl Request {
             }
         }
         let mut cases = active(&tx)?;
+        // При частичном чтении принятие отдельного акта может быть новее
+        // последнего полного успеха по делу. Старый ответ не закрывает UID.
+        if letters.iter().any(|(id, _)| !processed.contains(id))
+            && cases.iter().any(|c| c.mail.attempted() >= Some(self.as_of))
+        {
+            review.push(json!({"warning":"Повторите приём писем с более поздним временем."}));
+            return tx.finish();
+        }
         let mut pages: Vec<_> = cases.iter().map(Case::mail_page).collect();
         let mut incomplete = false;
         for (uid, letter) in letters {
@@ -309,7 +306,7 @@ impl Request {
                 }
                 Ok(notices) => {
                     for notice in notices {
-                        self.route(&mut cases, &mut pages, &notice, review)?;
+                        self.route(&mut cases, &mut pages, &notice, review);
                     }
                 }
             }

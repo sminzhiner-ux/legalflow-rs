@@ -604,7 +604,10 @@ fn partial_read_cannot_hide_a_delayed_cancellation() {
         .unwrap()
         .replace("a41", "a42")
         .replace("об отложении", "об отмене")
-        .replace("3 | 30.01.2030 11:00 | Europe/Moscow | зал 7", "4 | отменено");
+        .replace(
+            "3 | 30.01.2030 11:00 | Europe/Moscow | зал 7",
+            "4 | отменено",
+        );
     fs::remove_file(&file).unwrap();
     run(root, &inbox());
     fs::write(file, body).unwrap();
