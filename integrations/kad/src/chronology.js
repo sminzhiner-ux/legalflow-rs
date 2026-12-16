@@ -20,10 +20,10 @@ function dateFromKad(value) {
     return year + "-" + month + "-" + day;
 }
 
-function appointment(row, details, instance, zone) {
+function appointment(row, title, details, instance, zone) {
     const id = instance + "_" + token(row.dataset.session);
     const order = number(row.dataset.order);
-    if (details === "Судебное заседание отменено") return {id, order, decision: {kind: "cancelled"}};
+    if (isCancellation(title, [details])) return {id, order, decision: {kind: "cancelled"}};
     if (details === "Время заседания уточняется") return {id, order, decision: {kind: "unclear"}};
     const [, day, time, room] = requireField(
         /^Судебное заседание (\d\d\.\d\d\.\d{4}) в ([01]\d:\d\d|2[0-3]:\d\d)(?:, (зал [\dА-Яа-я-]+))?$/.exec(details)
@@ -34,17 +34,13 @@ function appointment(row, details, instance, zone) {
     }};
 }
 
-const unclearAppointment = new Error("неполные или противоречивые сведения о заседании");
 const schedulingTitle = /^(О назначении|Об отложении|О переносе) судебного заседания/i;
-const cancellationTitle = /^(Об отмене судебного заседания|Судебное заседание отменено)$/i;
 
 function courtAppointment(row, title, details, instance, zone) {
     try {
-        const hearing = appointment(row, details, instance, zone);
-        const cancelled = hearing.decision.kind === "cancelled";
-        if (title !== "Судебное заседание") {
-            requireField(cancelled ? cancellationTitle.test(title) :
-                schedulingTitle.test(title) && !/отмен/i.test(title));
+        const hearing = appointment(row, title, details, instance, zone);
+        if (hearing.decision.kind !== "cancelled" && title !== "Судебное заседание") {
+            requireField(schedulingTitle.test(title) && !/отмен/i.test(title));
         }
         return hearing;
     } catch {

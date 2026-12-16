@@ -5,6 +5,7 @@ const { createHash } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const inspect = require("./page.cjs");
 const { events, linkAppointments } = require("./events.cjs");
+const { unclearAppointment } = require("./cancellation.cjs");
 const input = JSON.parse(readFileSync(0, "utf8"));
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const hash = fields => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
@@ -167,13 +168,14 @@ async function main() {
         page = await connect();
         const cards = await load(page);
         response = {status: "ok", cards};
-    } catch {
+    } catch (cause) {
         if (!blocked && page) {
             const last = await page.evaluate(inspect, {}).catch(() => null);
             if (last?.status === "confirmation") blocked = true;
         }
         if (checkedCard && !blocked) {
-            const error = network ? "сайт КАД недоступен" : "не удалось проверить всю историю КАД";
+            const error = cause === unclearAppointment ? unclearAppointment.message :
+                network ? "сайт КАД недоступен" : "не удалось проверить всю историю КАД";
             checkedCard.kad = {complete: false, events: [], error};
             response = {status: "ok", cards: [checkedCard]};
         } else {

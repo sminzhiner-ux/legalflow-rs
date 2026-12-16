@@ -10,7 +10,7 @@ module.exports = function inspect({ section, target, action, expected }) {
     const fail = {status: "incomplete"};
     const loading = {status: "pending"};
     if (!document.body) return loading;
-    const challenge = /captcha|капч[аи]|подтвердите,? что вы|не робот|провер[кя][а-я]* браузер|проверка безопасности|доступ ограничен/i;
+    const challenge = /captcha|капч[аи]|подтвердите,? что вы|не робот|провер[кя][а-я]* браузер|проверка безопасности|доступ ограничен|введите\s+текст\s+с\s+картинки/i;
     if (challenge.test(document.body.innerText) ||
         shown(document, "iframe, form, [id], [class]").some(el =>
             /captcha|challenge|smartcaptcha|^confirm$/i.test([el.id, el.className,

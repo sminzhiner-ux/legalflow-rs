@@ -49,6 +49,10 @@ fn browse(request: &Value) -> std::io::Result<String> {
     std::fs::write(path.join("read.cjs"), include_str!("read.cjs"))?;
     std::fs::write(path.join("page.cjs"), include_str!("page.cjs"))?;
     std::fs::write(path.join("events.cjs"), include_str!("events.cjs"))?;
+    std::fs::write(
+        path.join("cancellation.cjs"),
+        include_str!("cancellation.cjs"),
+    )?;
     let mut input = tempfile::tempfile()?;
     input.write_all(request.to_string().as_bytes())?;
     input.rewind()?;

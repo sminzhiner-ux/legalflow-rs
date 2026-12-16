@@ -1,6 +1,6 @@
 # Передача проекта следующему агенту
 
-**Состояние на 14 декабря 2026 года.** Устав 0.67, стандарт архива 0.3. [PR № 2](https://github.com/sminzhiner-ux/legalflow-rs/pull/2) вошёл в `main` на `e988a6f`. [PR № 4](https://github.com/sminzhiner-ux/legalflow-rs/pull/4) вошёл в `main` на `bc54f32`. [PR № 6](https://github.com/sminzhiner-ux/legalflow-rs/pull/6) вошёл в main на 8450f1b. [PR № 8](https://github.com/sminzhiner-ux/legalflow-rs/pull/8) вошёл в `main` на `c18e1b3`. [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) вошёл в `main` на `fc10c1b`. [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) вошёл в `main` на `b3fd259`. [PR № 14](https://github.com/sminzhiner-ux/legalflow-rs/pull/14) вошёл в `main` на `52962db`. По [задаче № 15](https://github.com/sminzhiner-ux/legalflow-rs/issues/15) открыт [PR № 16](https://github.com/sminzhiner-ux/legalflow-rs/pull/16) из `feat/15-kad-chromium` в `main`. Слияние требует отдельного решения владельца.
+**Состояние на 16 декабря 2026 года.** Устав 0.67, стандарт архива 0.3. [PR № 2](https://github.com/sminzhiner-ux/legalflow-rs/pull/2) вошёл в `main` на `e988a6f`. [PR № 4](https://github.com/sminzhiner-ux/legalflow-rs/pull/4) вошёл в `main` на `bc54f32`. [PR № 6](https://github.com/sminzhiner-ux/legalflow-rs/pull/6) вошёл в main на 8450f1b. [PR № 8](https://github.com/sminzhiner-ux/legalflow-rs/pull/8) вошёл в `main` на `c18e1b3`. [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) вошёл в `main` на `fc10c1b`. [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) вошёл в `main` на `b3fd259`. [PR № 14](https://github.com/sminzhiner-ux/legalflow-rs/pull/14) вошёл в `main` на `52962db`. По [задаче № 15](https://github.com/sminzhiner-ux/legalflow-rs/issues/15) открыт [PR № 16](https://github.com/sminzhiner-ux/legalflow-rs/pull/16) из `feat/15-kad-chromium` в `main`. Слияние требует отдельного решения владельца.
 
 ## Решения владельца при передаче
 
@@ -83,6 +83,8 @@
 - При видимом требовании «Введите текст с картинки» приостановить запросы по всем делам, предупредить владельца один раз. Скрытый текст паузу не включает.
 
 Новых возможностей, изменений расписания, хранения и подключения к действующему сайту в этой доработке нет. Проверка на настоящем деле остаётся за её границами.
+
+На `b447145` в [GitHub Actions](https://github.com/sminzhiner-ux/legalflow-rs/actions/runs/49754741029) прошёл 31 прежний сценарий Chromium и упали четыре новые проверки этих дефектов. В исправлении проверяем часы и даты во всех строках события, используем общую проверку отмены для двух представлений карточки и учитываем видимое требование подтверждения без специальной формы. Готовность к слиянию определяется по повторному ревью и всем пяти заданиям GitHub Actions для итоговой версии. Решение о слиянии остаётся за владельцем.
 
 ## Следующий шаг
 
