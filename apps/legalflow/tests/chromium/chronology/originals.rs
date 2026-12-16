@@ -244,6 +244,16 @@ fn late_original_of_a_cancelled_hearing_does_not_send_a_new_invitation() {
 #[test]
 #[ignore = "Отдельный шаг GitHub Actions с Chromium"]
 fn mail_and_card_in_either_order_share_the_repeated_instance_and_original() {
+    exercise_mail(false);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn whole_mail_and_card_use_the_same_hearing_without_private_keys() {
+    exercise_mail(true);
+}
+
+fn exercise_mail(whole: bool) {
     for mail_first in [false, true] {
         let tmp = pages();
         let dir = tmp.path();
@@ -255,16 +265,28 @@ fn mail_and_card_in_either_order_share_the_repeated_instance_and_original() {
             serde_json::from_str(include_str!("../../../../../examples/inbox.json")).unwrap();
         let server = dir.join("mail");
         fs::create_dir(&server).unwrap();
-        let mail = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mail");
-        for name in ["inbox.json", "1.headers", "2.headers", "1.txt", "2.txt"] {
-            let body = fs::read_to_string(mail.join(name)).unwrap();
-            let adapted = body
-                .replace("romashka11", SNAPSHOT.trim_end_matches(".html"))
-                .replace("Акт: a41", "Акт: again:a41")
-                .replace("session | 3", "again_session | 2");
-            fs::write(server.join(name), adapted).unwrap();
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        if whole {
+            let raw = fs::read_to_string(examples.join("eml/17.eml")).unwrap();
+            let adapted = raw.replace("romashka11", SNAPSHOT.trim_end_matches(".html"));
+            fs::write(server.join("17.eml"), adapted).unwrap();
+            let index = json!([{
+                "uid":17,"from":"guard@arbitr.ru","dkim":"arbitr.ru",
+                "received_at":"2030-01-15T09:01:00Z"
+            }]);
+            fs::write(server.join("inbox.json"), index.to_string()).unwrap();
+        } else {
+            let mail = examples.join("mail");
+            for name in ["inbox.json", "1.headers", "2.headers", "1.txt", "2.txt"] {
+                let body = fs::read_to_string(mail.join(name)).unwrap();
+                let adapted = body
+                    .replace("romashka11", SNAPSHOT.trim_end_matches(".html"))
+                    .replace("Акт: a41", "Акт: again:a41")
+                    .replace("session | 3", "again_session | 2");
+                fs::write(server.join(name), adapted).unwrap();
+            }
+            fs::write(server.join("2.pdf"), pdf("move")).unwrap();
         }
-        fs::write(server.join("2.pdf"), pdf("move")).unwrap();
         fs::write(source(&server, "a41", "move.pdf"), pdf("move")).unwrap();
         fs::write(source(dir, "a41", "from-card.pdf"), pdf("move")).unwrap();
         fs::write(path, linked(&changed(), "a41", "from-card.pdf")).unwrap();
@@ -290,13 +312,14 @@ fn mail_and_card_in_either_order_share_the_repeated_instance_and_original() {
         let docs = task(&initial["link"], "documents");
         run(dir, &docs);
         assert_eq!(run(dir, second)["received"], json!([]));
+        assert_eq!(run(dir, &form)["received"], json!([]));
         let result = run(dir, &docs);
         assert_eq!(result["mail_count"], 1);
         assert_eq!(result["kad_count"], 41);
         let sources = result["mail_events"][0]["sources"].as_array().unwrap();
         assert_eq!(sources.len(), 2);
         let entries = result["documents"].as_array().unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), if whole { 2 } else { 3 });
         for entry in entries {
             assert_eq!(entry["event"], "again:a41");
             assert_eq!(entry["folder"], "03 Первая инстанция повторно");

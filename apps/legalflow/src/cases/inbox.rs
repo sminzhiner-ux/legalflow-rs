@@ -184,12 +184,7 @@ impl Request {
         None
     }
 
-    fn filing(
-        &self,
-        cases: &mut [Case],
-        filing: Filing,
-        review: &mut Vec<Value>,
-    ) -> Option<Value> {
+    fn filing(&self, cases: &mut [Case], filing: Filing, review: &mut Vec<Value>) -> Option<Value> {
         let mut matches: Vec<_> = cases
             .iter_mut()
             .filter(|c| {

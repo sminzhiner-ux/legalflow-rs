@@ -60,7 +60,8 @@ fn identify(header: &Message<'_>) -> Result<Subject> {
     let subject = header.subject().ok_or(AUTH)?;
     let (name, kind) = if subject == DIGEST {
         ("Электронный страж", Subject::Digest)
-    } else if let Some(n) = subject.strip_prefix("Мой арбитр - документы приняты по делу № ") {
+    } else if let Some(n) = subject.strip_prefix("Мой арбитр - документы приняты по делу № ")
+    {
         ("Мой арбитр", Subject::Accepted(n.into()))
     } else if let Some(n) = subject.strip_prefix("Мой арбитр - судебный акт ") {
         ("Мой арбитр", Subject::Act(n.into()))
@@ -156,7 +157,9 @@ fn parse(message: &Message<'_>, kind: &Subject, uid: u32, at: DateTime<Utc>) -> 
         let body = parts.next().ok_or(MIME)?;
         for part in parts {
             if !part.is_content_type("application", "pdf")
-                || !part.content_disposition().is_some_and(|d| d.is_attachment())
+                || !part
+                    .content_disposition()
+                    .is_some_and(|d| d.is_attachment())
             {
                 return Err(FORMAT);
             }

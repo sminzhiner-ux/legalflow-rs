@@ -118,9 +118,8 @@ impl Case {
         });
         let (basis, anchor) = anchors.next().ok_or(SESSION)?;
         if basis.instance.as_ref() != instance
-            || anchors.any(|(e, h)| {
-                e.id != basis.id || h.id != anchor.id || h.order != anchor.order
-            })
+            || anchors
+                .any(|(e, h)| e.id != basis.id || h.id != anchor.id || h.order != anchor.order)
         {
             return Err(SESSION);
         }
@@ -185,9 +184,9 @@ impl Case {
                 return Err(ACT);
             }
             if notice.proceeding.is_none()
-                && self.evidence(page).any(|e| {
-                    e.id != id && e.id.rsplit(':').next() == Some(notice.event.as_str())
-                })
+                && self
+                    .evidence(page)
+                    .any(|e| e.id != id && e.id.rsplit(':').next() == Some(notice.event.as_str()))
             {
                 return Err(ACT);
             }
@@ -212,9 +211,10 @@ impl Case {
 
     pub(super) fn add_notice(&mut self, page: &mut Page, notice: &Notice) -> Check<&'static str> {
         let new = self.resolve(page, notice)?;
-        let known = page.events.iter().any(|old| {
-            old.id == new.id && (old.hearing == new.hearing || new.hearing.is_none())
-        });
+        let known = page
+            .events
+            .iter()
+            .any(|old| old.id == new.id && (old.hearing == new.hearing || new.hearing.is_none()));
         let kad = self
             .kad
             .history()

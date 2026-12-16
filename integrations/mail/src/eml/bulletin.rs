@@ -5,6 +5,7 @@ use crate::{Change, Filing, Hearing, Notice, parse};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 
 const CASE: &str = "Новая информация по делу № ";
+const DOCUMENT: &str = "Суд направил документ по делу № ";
 const COURT: &str = "Проверьте номер дела, суд, инстанцию и стороны.";
 const DATE: &str = "Проверьте дату судебного акта.";
 const TIME: &str = "Проверьте дату, время и основание переноса заседания.";
@@ -17,7 +18,9 @@ pub(super) fn paragraphs(text: &str) -> Blocks {
     let mut blocks = Vec::new();
     let mut lines = Vec::new();
     for line in text.lines().map(str::trim) {
-        if (line.is_empty() || line.starts_with(CASE)) && !lines.is_empty() {
+        if (line.is_empty() || line.starts_with(CASE) || line.starts_with(DOCUMENT))
+            && !lines.is_empty()
+        {
             blocks.push(std::mem::take(&mut lines));
         }
         if !line.is_empty() {
@@ -53,7 +56,8 @@ fn filing(uid: u32, at: DateTime<Utc>, n: &str, lines: &[String]) -> Option<Fili
     let [service, title, court, code, document, applicant, received] = lines else {
         return None;
     };
-    if service != "Мой арбитр" || title.strip_prefix("Документы приняты по делу № ")? != n {
+    if service != "Мой арбитр" || title.strip_prefix("Документы приняты по делу № ")? != n
+    {
         return None;
     }
     let submission = value(code, "Отправление № ")?;
@@ -80,18 +84,19 @@ struct CaseBlock {
     parties: Vec<(String, String)>,
 }
 
-fn case_block(lines: &[String]) -> Option<CaseBlock> {
+fn case_block(lines: &[String], prefix: &str) -> Option<CaseBlock> {
     let [heading, court, stage, parties @ ..] = lines else {
         return None;
     };
-    let n = heading.strip_prefix(CASE)?;
+    let n = heading.strip_prefix(prefix)?;
     if !number(n) || !(2..=32).contains(&parties.len()) {
         return None;
     }
     let mut names = Vec::new();
     for party in parties {
         let (role, name) = party.split_once(": ")?;
-        if !matches!(role, "Истец" | "Ответчик" | "Третье лицо") || !field(name) {
+        if !matches!(role, "Истец" | "Ответчик" | "Третье лицо") || !field(name)
+        {
             return None;
         }
         names.push((role.to_lowercase(), name.into()));
@@ -221,12 +226,21 @@ pub(super) fn parse(
     let mut empty = false;
     for (index, lines) in blocks.iter().enumerate() {
         let other = alternative.map(|v| &v[index]).unwrap_or(lines);
-        let header = |block: &[String]| block.first().is_some_and(|s| s.starts_with(CASE));
+        let header = |block: &[String]| {
+            block
+                .first()
+                .is_some_and(|s| s.starts_with(CASE) || s.starts_with(DOCUMENT))
+        };
         if header(lines) || header(other) {
             if empty {
                 return Err(BOUNDS);
             }
-            current = case_block(lines);
+            let prefix = if matches!(kind, Subject::Act(_)) {
+                DOCUMENT
+            } else {
+                CASE
+            };
+            current = case_block(lines, prefix);
             if lines != other || current.is_none() {
                 current = None;
                 letter.warnings.push(Warning {
