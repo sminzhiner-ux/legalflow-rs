@@ -606,6 +606,27 @@ fn later_cancellation_survives_a_disputed_order_when_mail_arrived_first() {
 }
 
 #[test]
+fn a_cancellation_or_a_refusal_with_a_new_date_requires_review() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    replace(
+        &root.join("mail/1.txt"),
+        "об отложении",
+        "об отмене судебного заседания",
+    );
+    replace(
+        &root.join("mail/2.txt"),
+        "об отложении",
+        "об отказе в отложении",
+    );
+    let report = run(root, &inbox());
+    assert_eq!(report["review"].as_array().unwrap().len(), 2);
+    assert_eq!(report["received"], json!([]));
+    assert_eq!(report["calls"], json!(["Почта"]));
+}
+
+#[test]
 fn a_higher_disputed_position_cannot_keep_a_calendar_after_cancellation() {
     for cancel in [false, true] {
         let tmp = setup();
