@@ -181,6 +181,16 @@ fn renamed_pdf_keeps_both_sources_and_ignores_filings() {
 #[test]
 #[ignore = "Отдельный шаг GitHub Actions с Chromium"]
 fn visible_challenge_instead_of_pdf_stops_the_batch_and_another_case() {
+    for prompt in [
+        "Введите <b>текст</b>\nс картинки",
+        "<form action='/challenge'>Проверка</form>",
+        "<iframe src='/captcha'></iframe>",
+    ] {
+        confirm_instead_of_pdf(prompt);
+    }
+}
+
+fn confirm_instead_of_pdf(prompt: &str) {
     let tmp = pages();
     let dir = tmp.path();
     let acts = SOURCE.replace(">Документ<", ">Решение<");
@@ -189,8 +199,7 @@ fn visible_challenge_instead_of_pdf_stops_the_batch_and_another_case() {
     fs::create_dir(dir.join("Дело")).unwrap();
     fs::write(source(dir, "a40", "one.pdf"), pdf("one")).unwrap();
     let reply = source(dir, "a3", "two.pdf");
-    let prompt = "Введите <b>текст</b>\nс картинки";
-    fs::write(&reply, format!("<p hidden>{prompt}</p>")).unwrap();
+    fs::write(&reply, format!("<div hidden>{prompt}</div>")).unwrap();
     let case = control(dir, PUBLIC);
     let link = &case["link"];
     let docs = task(link, "documents");
@@ -205,7 +214,7 @@ fn visible_challenge_instead_of_pdf_stops_the_batch_and_another_case() {
     let relative = first["documents"][0]["path"].as_str().unwrap();
     let missing = dir.join("Дело").join(relative);
     fs::remove_file(&missing).unwrap();
-    fs::write(&reply, format!("<p>{prompt}</p>")).unwrap();
+    fs::write(&reply, format!("<div>{prompt}</div>")).unwrap();
     let paused = run(dir, &docs);
     assert!(paused["paused_since"].is_string());
     assert_eq!(paused["calls"], json!(["PDF"]));
@@ -216,4 +225,35 @@ fn visible_challenge_instead_of_pdf_stops_the_batch_and_another_case() {
     let other = run(dir, &preview);
     assert_eq!(other["calls"], json!([]));
     assert_eq!(other["received"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn late_original_of_a_cancelled_hearing_does_not_send_a_new_invitation() {
+    let tmp = pages();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("Дело")).unwrap();
+    let path = dir.join(SNAPSHOT);
+    fs::write(&path, SOURCE).unwrap();
+    let initial = control(dir, PUBLIC);
+    assert!(file(&initial).contains("DTSTART:20300128T080000Z"));
+    let notice = CHANGE.replace("Об отложении", "Об отмене");
+    let cancel = notice.replace(
+        "Судебное заседание 30.01.2030 в 11:00, зал 7",
+        "Судебное заседание отменено",
+    );
+    let html = changed().replace(CHANGE, &cancel);
+    fs::write(&path, &html).unwrap();
+    let noon = run(dir, &schedule("2030-01-15T09:00:00Z"));
+    let history = &noon["cases"][0]["confirmed"];
+    assert_eq!(noon["received"][0]["files"], json!([]));
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    fs::write(source(dir, "a40", "old.pdf"), pdf("old")).unwrap();
+    fs::write(&path, linked(&html, "a40", "old.pdf")).unwrap();
+    let evening = run(dir, &schedule("2030-01-15T15:00:00Z"));
+    assert_eq!(evening["received"], json!([]));
+    let result = run(dir, &task(&initial["link"], "documents"));
+    assert_eq!(saved(dir, &result["documents"][0]), pdf("old"));
+    assert_eq!(result["confirmed"], *history);
+    assert_eq!(result["received"], json!([]));
 }

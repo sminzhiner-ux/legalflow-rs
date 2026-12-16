@@ -16,7 +16,13 @@ function copyVisible(parent, target, depth) {
         const child = document.createElement("span");
         child.id = node.id;
         child.className = node.getAttribute("class") || "";
-        if (node.matches("form, iframe")) child.append(" ");
+        // На span атрибуты не вызывают загрузку и отправку данных.
+        if (node.matches("form, iframe, [id], [class]")) {
+            for (const name of ["src", "action"]) {
+                if (node.hasAttribute(name)) child.setAttribute(name, node.getAttribute(name));
+            }
+        }
+        if (node.matches("form, iframe")) child.append("\u00a0");
         target.append(child);
         copyVisible(node, child, depth + 1);
     }

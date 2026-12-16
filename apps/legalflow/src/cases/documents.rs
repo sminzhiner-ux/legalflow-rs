@@ -104,7 +104,10 @@ impl Archive {
             if live && selected != Some(section.id.as_str()) {
                 self.gaps.insert(
                     section.id.clone(),
-                    format!("{} - для загрузки выберите это рассмотрение.", section.stage),
+                    format!(
+                        "{} - для загрузки выберите это рассмотрение.",
+                        section.stage
+                    ),
                 );
             } else {
                 order.push(section.id.clone());
@@ -172,7 +175,8 @@ impl Request {
         let Some(mut case) = Case::read(&tx, link)? else {
             return Ok(false);
         };
-        if case.mode != Some(Mode::Monitor) || generation.as_u64() != Some(case.archive.generation) {
+        if case.mode != Some(Mode::Monitor) || generation.as_u64() != Some(case.archive.generation)
+        {
             return Ok(false);
         }
         if let Some(bound) = &case.archive.directory {
