@@ -550,9 +550,20 @@ fn digest_with_a_query_inside_an_identifier_does_not_store_the_query() {
         </body></html>"#,
     )
     .unwrap();
-    for _ in 0..2 {
+    for uid in [1, 2] {
+        let file = |ext: &str| root.join(format!("mail/{uid}.{ext}"));
+        if uid == 2 {
+            fs::copy(root.join("mail/1.headers"), file("headers")).unwrap();
+            fs::copy(root.join("mail/1.txt"), file("txt")).unwrap();
+            replace(
+                &file("txt"),
+                "romashka11/a41?private-example",
+                "romashka11?download=/private-example",
+            );
+            form["as_of"] = json!("2030-01-15T10:01:00Z");
+        }
         let report = run(root, &form);
-        assert_eq!(report["review"].as_array().unwrap().len(), 1);
+        assert_eq!(report["review"].as_array().unwrap().len(), uid);
         assert_eq!(report["calls"], json!(["Почта"]));
         assert!(!report.to_string().contains("private-example"));
     }
@@ -592,6 +603,30 @@ fn later_cancellation_survives_a_disputed_order_when_mail_arrived_first() {
     let last = next["received"].as_array().unwrap().last().unwrap();
     assert_eq!(last["files"], json!([]));
     assert_eq!(kad_move(root, true)["received"], json!([]));
+}
+
+#[test]
+fn a_higher_disputed_position_cannot_keep_a_calendar_after_cancellation() {
+    for cancel in [false, true] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &example());
+        for uid in [1, 2] {
+            let file = root.join(format!("mail/{uid}.txt"));
+            replace(&file, "session | 3", "session | 5");
+        }
+        run(root, &inbox());
+        let next = kad_move(root, cancel);
+        assert_eq!(next["received"].as_array().unwrap().len(), 1);
+        let notice = &next["received"][0];
+        assert!(notice["text"].as_str().unwrap().contains("сверк"));
+        assert_eq!(notice["files"], json!([]));
+        assert_eq!(kad_move(root, cancel)["received"], json!([]));
+        let mut db = legalflow_storage::Store::read_only(&root.join("db")).unwrap();
+        let history = db.load(&identity()).unwrap();
+        let now = "2030-01-15T12:00:00Z".parse().unwrap();
+        assert!(history.hearing().calendar(now).is_none());
+    }
 }
 
 #[test]
