@@ -3,7 +3,6 @@
 use super::{BOUNDS, FILE, FORMAT, GUARD, Original, Result, Subject, Warning, number};
 use crate::{Change, Filing, Hearing, Notice, parse};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
-use std::collections::BTreeSet;
 
 const CASE: &str = "Новая информация по делу № ";
 const DOCUMENT: &str = "Суд направил документ по делу № ";
@@ -16,7 +15,7 @@ pub(super) struct Block {
     pub heading: bool,
     pub ambiguous: bool,
     pub lines: Vec<String>,
-    rejected_names: BTreeSet<String>,
+    pub rejected_captions: Vec<String>,
 }
 
 #[derive(Default)]
@@ -43,16 +42,9 @@ fn case_details(lines: &[String]) -> bool {
     })
 }
 
-// Неполная строка может запретить привязку, но не подтвердить её.
-// Для принятия документа original по-прежнему требует точную подпись.
-fn possible_attachment(line: &str) -> Option<&str> {
-    let line = line.trim();
-    if let Some((label, name)) = line.split_once(':')
-        && label.trim() == "Вложение"
-    {
-        return Some(name.trim());
-    }
-    parse::filename(line).then_some(line)
+pub(super) fn attachment_name(line: &str) -> Option<&str> {
+    let name = line.strip_prefix("Вложение: ")?;
+    (field(name) && !name.contains('%') && parse::filename(name)).then_some(name)
 }
 
 impl Block {
@@ -61,34 +53,19 @@ impl Block {
             heading,
             ambiguous: false,
             lines: Vec::new(),
-            rejected_names: BTreeSet::new(),
-        }
-    }
-
-    pub fn rejected_caption(&mut self, text: &str) {
-        // Имя из спорной подписи исключает автоматическую привязку файла
-        // к другому акту, даже если сама эта запись не поддаётся разбору.
-        if let Some(name) = possible_attachment(text) {
-            self.rejected_names.insert(name.into());
+            rejected_captions: Vec::new(),
         }
     }
 
     pub fn reject_link(&mut self, text: &str) -> String {
         self.ambiguous = true;
-        self.rejected_caption(text);
         // Заголовки дел и сведения об отмене важны для сверки.
         if record_field(text) {
+            self.rejected_captions.push(text.into());
             String::new()
         } else {
             text.to_owned()
         }
-    }
-
-    pub fn attachment_names(&self) -> impl Iterator<Item = &str> {
-        self.lines
-            .iter()
-            .filter_map(|line| possible_attachment(line))
-            .chain(self.rejected_names.iter().map(String::as_str))
     }
 
     fn paragraph(lines: Vec<String>) -> Self {
@@ -256,8 +233,8 @@ fn original(lines: &[String]) -> Result<(String, Original)> {
         }
         [document, attachment] => {
             let id = document.strip_prefix("Документ № ").ok_or(LINK)?;
-            let name = attachment.strip_prefix("Вложение: ").ok_or(FILE)?;
-            if !parse::id(id) || !field(name) || name.contains('%') || !parse::filename(name) {
+            let name = attachment_name(attachment).ok_or(FILE)?;
+            if !parse::id(id) {
                 return Err(FILE);
             }
             Ok((id.into(), Original::Attachment(name.into())))

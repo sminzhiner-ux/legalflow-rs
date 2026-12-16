@@ -11,10 +11,47 @@ fn pdfs<'m>(message: &'m Message<'_>) -> impl Iterator<Item = MessagePart<'m>> {
         .filter(|part| part.is_content_type("application", "pdf"))
 }
 
-// Разметка письма может менять число видимых пробелов. Это только ключ
-// проверки неоднозначности. С частью MIME сравниваем исходное имя целиком.
+// Только для запрета неоднозначной привязки. В повреждённой записи имя
+// может быть разорвано переводом строки или невидимым разделителем.
+fn compact(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_ascii_graphic())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn visible_name(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ")
+    name.split_whitespace()
+        .map(compact)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// Принимаем только точные объявления. Остальной текст может запретить
+// выбор файла, но не назвать дело, акт или вложение. За границу блока
+// не переходим. Имя в ссылке КАД не относится к частям MIME.
+fn mentions(blocks: &[bulletin::Block]) -> (BTreeMap<String, usize>, String) {
+    let mut names = BTreeMap::new();
+    let mut fragments = String::new();
+    for block in blocks {
+        for line in &block.lines {
+            if let Some(name) = bulletin::attachment_name(line) {
+                *names.entry(visible_name(name)).or_default() += 1;
+                fragments.push('\n');
+            } else if line.starts_with("Скачать: https://") {
+                fragments.push('\n');
+            } else {
+                fragments.push_str(&compact(line));
+            }
+        }
+        fragments.push('\n');
+        for caption in &block.rejected_captions {
+            fragments.push_str(&compact(caption));
+            fragments.push('\n');
+        }
+    }
+    (names, fragments)
 }
 
 type Files<'m> = BTreeMap<String, Option<MessagePart<'m>>>;
@@ -61,12 +98,7 @@ pub(super) fn associate(
         warnings: parsed.warnings,
         filing: parsed.filing,
     };
-    // Считаем упоминания и в строках, отправленных на сверку. Иначе
-    // принадлежность файла может казаться однозначной из-за ошибки в дате.
-    let mut names = BTreeMap::new();
-    for name in blocks.iter().flat_map(bulletin::Block::attachment_names) {
-        *names.entry(visible_name(name)).or_insert(0) += 1;
-    }
+    let (names, fragments) = mentions(blocks);
     let mut events = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
     for (_, notice) in &parsed.rows {
@@ -96,6 +128,7 @@ pub(super) fn associate(
         };
         if names.get(&visible_name(name)) == Some(&1)
             && let Some(part) = exact(&files, name)
+            && !fragments.contains(&compact(name))
         {
             notice.original = Original::Embedded {
                 name: name.clone(),

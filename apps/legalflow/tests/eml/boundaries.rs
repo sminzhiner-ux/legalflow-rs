@@ -7,6 +7,13 @@ fn html_only(mut raw: String) -> String {
     raw
 }
 
+fn text_only(mut raw: String) -> String {
+    let begin = raw.find("--sample-alt\nContent-Type: text/html").unwrap();
+    let end = raw.find("--sample-alt--").unwrap();
+    raw.replace_range(begin..end, "");
+    raw
+}
+
 #[test]
 fn case_details_inside_a_row_end_the_previous_group() {
     let title = "Новая информация по делу № Д-012/2030";
@@ -71,6 +78,8 @@ fn attachment_named_in_a_malformed_row_cannot_go_to_the_other_case() {
         "Вложение :&nbsp;decision.pdf",
         "Вложение:\tdecision.pdf",
         "decision.pdf",
+        "Вложение: deci&#8203;sion.pdf",
+        "Вложение: deci&shy;sion.pdf",
     ] {
         let tmp = setup();
         let root = tmp.path();
@@ -96,6 +105,55 @@ fn attachment_named_in_a_malformed_row_cannot_go_to_the_other_case() {
         assert_eq!(repeat["received"], json!([]));
         assert_eq!(repeat["cases"], report["cases"]);
     }
+}
+
+#[test]
+fn an_incomplete_name_across_lines_only_blocks_the_ambiguous_file() {
+    for (html, label) in [
+        (true, "court\tdecision.pdf"),
+        (true, "Вложение: court\n  decision.pdf"),
+        (false, "Вложение: court\n decision.pdf"),
+        (false, "Вложение: court deci\nsion.pdf"),
+        (false, "Вложение: court deci\u{200b}sion.pdf"),
+    ] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &first());
+        only(root, 11);
+        edit(root, 11, |raw| {
+            let select = if html { html_only } else { text_only };
+            select(raw)
+                .replace("decision.pdf", "court decision.pdf")
+                .replace("Вложение: court decision.pdf", label)
+                .replace("Вложение: Запрос.pdf", "Вложение: court decision.pdf")
+        });
+        let report = run(root, &inbox());
+        assert_eq!(report["mail_results"][0]["status"], "Частично");
+        assert_eq!(report["cases"][0]["mail_count"], 1);
+        assert_eq!(report["cases"][0]["documents"][0]["event"], "a41");
+        assert_eq!(report["cases"][1]["documents"], json!([]));
+        assert!(!report["mail_log"].to_string().contains("ATTACHMENT"));
+        let text = report["received"].to_string();
+        assert!(text.contains("DTSTART:20300130T080000Z"));
+        assert_eq!(run(root, &inbox())["received"], json!([]));
+    }
+}
+
+#[test]
+fn one_exact_filename_can_be_the_suffix_of_another_exact_filename() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    edit(root, 11, |mut raw| {
+        let start = raw.rfind("filename=").unwrap();
+        let end = start + raw[start..].find('\n').unwrap();
+        raw.replace_range(start..end, "filename=\"court decision.pdf\"");
+        raw.replace("Запрос.pdf", "court decision.pdf")
+    });
+    let report = run(root, &inbox());
+    assert_eq!(report["review"], json!([]));
+    super::check_documents(root, &report["cases"][0], &report["cases"][1]);
 }
 
 #[test]
@@ -240,6 +298,37 @@ fn rejected_record_numbers_survive_attachment_matching_and_restart() {
     assert_eq!(report["review"][1]["row"], 2);
     assert_eq!(report["review"].as_array().unwrap().len(), 2);
     assert_eq!(run(root, &inbox())["review"], report["review"]);
+}
+
+#[test]
+fn competing_attachment_reference_before_retry_stops_both_files_until_restored() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    let lock = root.join("db.pdf-lock");
+    fs::create_dir(&lock).unwrap();
+    let initial = run(root, &inbox());
+    assert_eq!(initial["review"], json!([]));
+    fs::remove_dir(lock).unwrap();
+
+    let path = root.join("mail/11.eml");
+    let saved = fs::read(&path).unwrap();
+    edit(root, 11, |raw| {
+        raw.replace("Вложение: Запрос.pdf", "Вложение: decision.pdf")
+    });
+    let mut retry = inbox();
+    retry["action"] = json!("mail_files");
+    let conflict = run(root, &retry);
+    assert!(conflict["cases"][0]["documents"][1]["path"].is_null());
+    assert!(conflict["cases"][1]["documents"][0]["path"].is_null());
+    assert!(!conflict["mail_log"].to_string().contains("ATTACHMENT"));
+    assert_eq!(conflict["received"], json!([]));
+    fs::write(path, saved).unwrap();
+    let restored = run(root, &retry);
+    super::check_documents(root, &restored["cases"][0], &restored["cases"][1]);
+    assert_eq!(restored["received"], json!([]));
+    assert_eq!(run(root, &retry)["mail_log"], json!([]));
 }
 
 #[test]

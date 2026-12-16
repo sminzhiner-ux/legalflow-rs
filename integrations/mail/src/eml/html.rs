@@ -33,7 +33,8 @@ impl Table {
         if name == "a" {
             let caption = self.caption.trim();
             if caption != "Скачать" {
-                self.blocks.last_mut()?.rejected_caption(caption);
+                let block = self.blocks.last_mut()?;
+                block.rejected_captions.push(caption.into());
                 self.href = Some(String::new());
             }
             self.caption.clear();
