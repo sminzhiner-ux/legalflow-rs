@@ -11,6 +11,7 @@
 *.db
 *.db-*
 *.kad-lock
+*.pdf-lock
 *.log
 *.zip
 *.pdf

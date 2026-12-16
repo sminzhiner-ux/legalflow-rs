@@ -47,6 +47,9 @@ impl Request {
             case.kad.start(self.as_of);
             case.save(tx, self, &[])?;
             view["mode"] = json!(case.mode);
+            view["link"] = json!(case.profile.link());
+            view["client"] = json!(case.client);
+            view["generation"] = json!(case.archive.generation);
         } else {
             tx.finish()?;
         }

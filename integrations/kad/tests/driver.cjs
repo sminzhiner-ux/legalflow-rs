@@ -96,8 +96,20 @@ function history(mode, key, n) {
     }
     if (mode === "nozone" || mode === "configured") return initial.replace(" МСК", "").replace("</div>",
         '<p hidden class="js-case-publish_info">Дата публикации: 11.01.2030 г. 12:30:00 МСК</p></div>') + pager;
+    if (mode.startsWith("pdf")) {
+        const address = "/PdfDocument/" + id + "/00000000-0000-4000-8000-000000000040/order.pdf";
+        return initial.replace("</div>", '<a href="' + address + '">PDF</a></div>') + pager;
+    }
     return (mode === "moved" ? move : "") + initial + pager;
 }
+
+// Запросы PDF из Node.js тоже никогда не выходят в сеть.
+globalThis.fetch = async (url, options) => {
+    const target = "https://kad.arbitr.ru/PdfDocument/" + id +
+        "/00000000-0000-4000-8000-000000000040/order.pdf";
+    if (url !== target || options.redirect !== "manual" || options.method !== "GET") throw Error();
+    return new Response("Доступ ограничен", {status: 429});
+};
 
 module.exports = mode => ({
     chromium: {

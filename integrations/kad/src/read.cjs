@@ -1,5 +1,6 @@
 // Отдельный процесс с временным профилем. В stdout только результат протокола.
 const { chromium } = require(process.env.LEGALFLOW_PLAYWRIGHT);
+if (typeof chromium?.launch !== "function") throw Error("driver");
 const { readFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -150,7 +151,8 @@ async function load(page) {
     await snapshot(page, expected);
     requireValid(!blocked && !network);
     linkAppointments(history);
-    card.kad = {complete: true, events: history};
+    const sections = groups.map(({id, stage, court}) => ({id, stage, court})).reverse();
+    card.kad = {complete: true, events: history, sections};
     return [card];
 }
 
@@ -188,4 +190,26 @@ async function main() {
     process.stdout.write(JSON.stringify(response));
 }
 
-main().catch(() => { process.exitCode = 1; });
+// Отдельный запрос из проверенной строки. Страница не управляет загрузкой.
+async function pdf() {
+    const url = new URL(input.pdf);
+    requireValid(url.origin === origin && !url.username && !url.password &&
+        !url.search && !url.hash && /^\/PdfDocument\/[^/]+\/[^/]+\/[^/]+\.pdf$/i.test(url.pathname));
+    const response = await fetch(url.href, {
+        method: "GET", redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(18000)
+    });
+    if ([401, 403, 429].includes(response.status)) return "confirmation";
+    if (response.status !== 200) return "unavailable";
+    const chunks = [];
+    let size = 0;
+    for await (const piece of response.body) {
+        size += piece.length;
+        if (size > 32 * 1024 * 1024) return "large";
+        chunks.push(piece);
+    }
+    require("node:fs").writeFileSync("original", Buffer.concat(chunks), {flag: "wx"});
+    return "ok";
+}
+
+const operation = input.pdf ? pdf().then(status => process.stdout.write(status)) : main();
+operation.catch(() => { process.exitCode = 1; });

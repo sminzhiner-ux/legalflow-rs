@@ -20,7 +20,7 @@ pub struct Context {
     pub chat: Chat,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chat {
     pub recipient: String,

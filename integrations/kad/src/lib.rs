@@ -1,6 +1,7 @@
 //! Два источника КАД. Только явно выбранный режим live может обратиться к сайту.
 mod browser;
 pub mod live;
+pub mod pdf;
 
 use serde_json::Value;
 use std::collections::BTreeSet;

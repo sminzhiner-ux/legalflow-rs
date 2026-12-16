@@ -214,6 +214,7 @@ impl Page {
     pub(super) fn failure(reason: &str) -> Self {
         Self {
             complete: false,
+            sections: Vec::new(),
             events: Vec::new(),
             error: Some(reason.into()),
         }
@@ -254,6 +255,43 @@ mod tests {
         let tx = db.case_session()?;
         assert_eq!(tx.pauses()?.len(), 1);
         assert_eq!(Case::read(&tx, &input.query)?.unwrap().kad.len(), 40);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+    use crate::cases::Pages;
+
+    #[test]
+    fn stop_during_first_read_wins_over_the_old_monitor_request() -> Result<()> {
+        stopped(None)?;
+        stopped(Some(Mode::MailOnly))
+    }
+
+    fn stopped(mode: Option<Mode>) -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("cases.db");
+        let mut db = Store::open(&path)?;
+        let mut other = Store::open(&path)?;
+        let raw = include_str!("../../../../examples/case.json");
+        let mut input: Request = serde_json::from_str(raw)?;
+        input.mode = mode;
+        let view = input.process(&mut db, &mut vec![], &mut vec![], |_| unreachable!())?;
+        input.action = Action::Monitor;
+        input.query = view["link"].as_str().unwrap().into();
+        let mut stop: Request = serde_json::from_str(raw)?;
+        stop.query = input.query.clone();
+        stop.action = Action::Stop;
+        input.pages = Some(Pages::Local(tmp.path().into()));
+        let mut messages = Vec::new();
+        let result = input.process(&mut db, &mut vec![], &mut messages, |_| {
+            stop.process(&mut other, &mut vec![], &mut vec![], |_| unreachable!())?;
+            Ok(input.supplied(&input.query, Source::Kad))
+        })?;
+        assert_eq!(result["mode"], "mail_only");
+        assert!(messages.is_empty());
         Ok(())
     }
 }

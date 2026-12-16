@@ -1,5 +1,5 @@
 // Выполняется в странице. Вызов получает только ключ раздела и номер страницы.
-// Возвращаем обычные поля, без HTML, ссылок на документы и реквизитов доступа.
+// Возвращаем поля строки и ссылки на оригиналы, без HTML и реквизитов доступа.
 module.exports = function inspect({ section, target, action, expected }) {
     const all = (parent, selector) => Array.from(parent.querySelectorAll(selector));
     const visible = node => node.getClientRects().length && node.checkVisibility({
@@ -104,7 +104,10 @@ module.exports = function inspect({ section, target, action, expected }) {
         const title = text(titles[0]).replace(/^\[Подписано\]\s*/i, "");
         const details = shown(item, ".additional-info").map(text).filter(Boolean);
         const publication = all(item, ".js-case-publish_info").map(text).filter(Boolean);
-        rows.push({id: item.dataset.id || "", date: item.dataset.date, kind: text(kind), title, details, publication});
+        const pdfs = all(item, "a[href]").filter(a => /\/PdfDocument\//i.test(a.pathname))
+            .map(a => a.href);
+        rows.push({id: item.dataset.id || "", date: item.dataset.date, kind: text(kind),
+            title, details, publication, pdfs});
     }
     return {...snapshot, rows, pages};
 };

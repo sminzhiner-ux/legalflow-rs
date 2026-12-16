@@ -27,7 +27,16 @@ pub(super) fn extract(dir: &Path, name: &str) -> Result<Value, Failure> {
     let html = File::open(path)
         .and_then(|file| read_limited(file, LIMIT))
         .map_err(|_| missing)?;
-    let dump = render(&html).map_err(|error| match error.kind() {
+    inspect(&html, false)
+}
+
+pub(super) fn challenge(data: &[u8]) -> Result<bool, Failure> {
+    let text = String::from_utf8_lossy(data);
+    Ok(inspect(&text, true)?["challenge"] == true)
+}
+
+fn inspect(html: &str, challenge_only: bool) -> Result<Value, Failure> {
+    let dump = render(html, challenge_only).map_err(|error| match error.kind() {
         std::io::ErrorKind::TimedOut => Unavailable("Chromium не ответил вовремя"),
         _ => Unavailable("не удалось прочитать страницу в Chromium"),
     })?;
@@ -36,7 +45,7 @@ pub(super) fn extract(dir: &Path, name: &str) -> Result<Value, Failure> {
     serde_json::from_str(json).map_err(|_| super::UNKNOWN)
 }
 
-fn render(html: &str) -> std::io::Result<String> {
+fn render(html: &str, challenge_only: bool) -> std::io::Result<String> {
     let executable = std::env::var_os("LEGALFLOW_CHROMIUM")
         .filter(|path| Path::new(path).is_absolute())
         .ok_or(std::io::ErrorKind::NotFound)?;
@@ -44,15 +53,23 @@ fn render(html: &str) -> std::io::Result<String> {
     let dir = temp.path();
     // Строка не может завершить script или добавить элемент на исполняемую страницу.
     let input = serde_json::to_string(html)?.replace('<', "\\u003c");
-    let cancellation = include_str!("cancellation.cjs");
-    let chronology = include_str!("chronology.js");
-    let script = include_str!("extract.js");
+    let script = if challenge_only {
+        concat!(
+            "const module = {};\n",
+            include_str!("page.cjs"),
+            include_str!("challenge.js")
+        )
+    } else {
+        concat!(
+            include_str!("cancellation.cjs"),
+            include_str!("chronology.js"),
+            include_str!("extract.js")
+        )
+    };
     let page = format!(
         r#"<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-bGVnYWxmbG93'; base-uri 'none'; form-action 'none'">
 <pre></pre><script nonce="bGVnYWxmbG93">const html = {input};
-{cancellation}
-{chronology}
 {script}</script>"#
     );
     fs::write(dir.join("index.html"), page)?;

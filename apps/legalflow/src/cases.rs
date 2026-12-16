@@ -1,5 +1,6 @@
 //! Общий сценарий добавления дела, разового запроса и проверки выбранного источника.
 mod card;
+mod documents;
 mod history;
 mod schedule;
 mod source;
@@ -24,6 +25,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 enum Action {
     Open,
     Monitor,
+    Stop,
+    Documents,
     Poll,
     Schedule,
     Mail,
@@ -57,6 +60,11 @@ struct Request {
     cards: Option<Vec<Value>>,
     #[serde(skip)]
     pages: Option<Pages>,
+    #[serde(skip)]
+    folder: Option<PathBuf>,
+    #[serde(skip)]
+    background: bool,
+    batch: Option<(u64, usize)>,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +93,8 @@ struct Confirmation {
 
 #[derive(Deserialize, Serialize)]
 struct Case {
+    #[serde(default)]
+    archive: documents::Archive,
     confirmed: Vec<Confirmation>,
     profile: Profile,
     client: String,
@@ -94,8 +104,15 @@ struct Case {
 }
 
 impl Case {
+    fn superseded(&self, at: DateTime<Utc>) -> Value {
+        let mut view = self.view(at, false);
+        view["superseded"] = json!(true);
+        view
+    }
+
     fn initial(profile: &Profile, client: String, mode: Option<Mode>) -> Self {
         Self {
+            archive: documents::Archive::default(),
             confirmed: Vec::new(),
             profile: profile.clone(),
             client,
@@ -130,6 +147,10 @@ impl Case {
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
             "confirmed": self.confirmed, "deadlines": self.deadlines(),
+            "documents": self.archive.documents(),
+            "document_gaps": self.archive.gaps(),
+            "archive_bound": self.archive.bound(),
+            "generation": self.archive.generation,
         });
         if behind || self.kad.warning().is_some() {
             view["gap"] = self.gap(at);
@@ -147,6 +168,9 @@ impl Request {
             return Ok((Store::open(db)?, None));
         }
         let store = Store::open_live(db)?;
+        if matches!(self.action, Action::Documents | Action::Stop) {
+            return Ok((store, None));
+        }
         // Один сетевой обход на базу до фиксации паузы. В ожидании сайта
         // SQLite свободна. Файл остаётся пустым, блокировку снимает ОС.
         let mut path = db.canonicalize()?.into_os_string();
@@ -219,8 +243,21 @@ impl Request {
         mut read: impl FnMut(&mut Store) -> Result<source::Reply>,
     ) -> Result<Value> {
         let mut reply = None;
+        let mut generation = None;
         let (tx, source, saved, raw) = loop {
             let tx = store.case_session()?;
+            if let Some(start) = generation
+                && let Some(case) = Case::read(&tx, &self.query)?
+                && start != case.archive.generation
+            {
+                if matches!(reply, Some(Err(Failure::Confirmation(_))))
+                    && tx.paused_since()?.is_none()
+                {
+                    self.pause(&tx, received)?;
+                }
+                tx.finish()?;
+                return Ok(case.superseded(self.as_of));
+            }
             // Подтверждение относится ко всему источнику. Параллельное
             // успешное включение контроля не отменяет уже полученную форму.
             if let Some(Err(Failure::Confirmation(profile))) = &reply {
@@ -234,6 +271,13 @@ impl Request {
                         return Ok(json!({"warning": "Сначала выберите дело и клиента."}));
                     };
                     let controlled = case.mode == Some(Mode::Monitor);
+                    if action == Action::Stop {
+                        let mut case = case;
+                        case.mode = Some(Mode::MailOnly);
+                        case.archive.stop();
+                        case.save(tx, self, &[])?;
+                        return Ok(case.view(self.as_of, false));
+                    }
                     if (action == Action::Poll && !controlled)
                         || (action == Action::Monitor && controlled && case.kad.success().is_some())
                         || (action == Action::Mail && case.mode.is_none())
@@ -257,6 +301,9 @@ impl Request {
             calls.push(source_name(source));
             if self.pages.is_none() {
                 break (tx, source, saved, self.supplied(&self.query, source));
+            }
+            if self.action == Action::Monitor {
+                generation = saved.as_ref().map(|case| case.archive.generation);
             }
             tx.finish()?;
             reply = Some(read(store)?);
@@ -328,6 +375,11 @@ impl Request {
             received.clear();
             let tx = store.case_session()?;
             let saved = Case::read(&tx, &key)?;
+            if let Some(current) = &saved
+                && case.archive.generation != current.archive.generation
+            {
+                return Ok(current.superseded(self.as_of));
+            }
             let reason = "карточка не принята, требуется сверка";
             if first_open && saved.is_none() {
                 let clean = Case::initial(profile, case.client, self.mode);
@@ -397,6 +449,9 @@ impl Case {
         let live = matches!(req.pages, Some(Pages::Live));
         let notices = self.accept(tx, source, &page, req.as_of, live)?;
         if source == Source::Kad {
+            if req.pages.is_some() {
+                self.archive.record(&card.profile, &page, live);
+            }
             let mut profile = card.profile.clone();
             if req.pages.is_some() {
                 profile.deadlines = std::mem::take(&mut self.profile.deadlines);
@@ -425,20 +480,37 @@ impl Case {
     }
 }
 
-pub fn run(path: &OsStr, db: &Path, pages: Option<Pages>) -> std::result::Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример дела.")?;
-    let mut req: Request = serde_json::from_reader(std::io::BufReader::new(file))
-        .map_err(|_| "Проверьте формат примера дела.")?;
+pub fn run(
+    path: &OsStr,
+    db: &Path,
+    pages: Option<Pages>,
+    folder: Option<&Path>,
+) -> std::result::Result<String, String> {
+    let worker = path == "-";
+    let mut req: Request = if worker {
+        serde_json::from_reader(std::io::stdin().lock())
+    } else {
+        let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример дела.")?;
+        serde_json::from_reader(std::io::BufReader::new(file))
+    }
+    .map_err(|_| "Проверьте формат примера дела.")?;
+    if worker != req.batch.is_some() || (worker && req.action != Action::Documents) {
+        return Err("Неизвестное задание загрузки.".into());
+    }
+    req.background = worker;
+    req.folder = folder.map(Path::to_owned);
     if pages.is_some() == req.cards.is_some() || (pages.is_some() && req.action == Action::Mail) {
         return Err("Укажите один источник. Для почты нужен учебный JSON.".into());
     }
     req.pages = pages;
     let allowed = match req.action {
-        Action::Schedule | Action::Mail => req.chat.owner_channel(),
+        Action::Documents if worker => req.chat.owner_channel(),
+        Action::Schedule | Action::Mail | Action::Stop => req.chat.owner_channel(),
         _ => req.chat.permitted(),
     };
     let mut calls = Vec::new();
     let mut received = Vec::new();
+    let mut alerts = Vec::new();
     let open_page = req.action == Action::Open && req.pages.is_some();
     if open_page
         && let Some(number) = req.query.strip_prefix(legalflow_kad::BY_NUMBER)
@@ -460,22 +532,38 @@ pub fn run(path: &OsStr, db: &Path, pages: Option<Pages>) -> std::result::Result
         let (mut store, _guard) = req
             .open_source(db)
             .map_err(|_| "Не удалось открыть базу. Для сайта КАД нужна отдельная база.")?;
-        if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
+        let view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
             json!({"warning": "Время запроса раньше восстановления доступа к КАД."})
-        } else if schedule {
-            let report = req
-                .schedule(&mut store)
-                .map_err(|e| format!("Не удалось завершить обход. {e}"))?;
-            return serde_json::to_string_pretty(&report)
-                .map_err(|_| "Не удалось вывести отчёт.".into());
+        } else if req.action == Action::Documents {
+            req.download(db, &mut store, &mut calls, &mut received)
+                .map_err(|_| "Не удалось завершить загрузку актов.")?
         } else {
-            req.process(&mut store, &mut calls, &mut received, |db| {
-                req.lookup(db, &req.query)
-            })
-            .map_err(|e| format!("Не удалось обработать дело. {e}"))?
+            let mut view = if schedule {
+                req.schedule(&mut store)
+                    .map_err(|e| format!("Не удалось завершить обход. {e}"))?
+            } else {
+                req.process(&mut store, &mut calls, &mut received, |db| {
+                    req.lookup(db, &req.query)
+                })
+                .map_err(|e| format!("Не удалось обработать дело. {e}"))?
+            };
+            drop(_guard);
+            req.start_downloads(db, &mut store, &mut view);
+            view
+        };
+        if !worker {
+            alerts = req
+                .alerts(&mut store)
+                .map_err(|_| "Проверьте журнал КАД.")?;
         }
+        view
     };
-    result["calls"] = json!(calls);
-    result["received"] = json!(received);
+    if !result["calls"].is_array() {
+        result["calls"] = json!(calls);
+        result["received"] = json!(received);
+    }
+    if let Some(messages) = result["received"].as_array_mut() {
+        messages.extend(alerts.into_iter().map(|message| json!(message)));
+    }
     serde_json::to_string_pretty(&result).map_err(|_| "Не удалось вывести отчёт.".into())
 }
