@@ -31,26 +31,37 @@ pub(super) fn hearing(line: &str, title: &str) -> Option<Hearing> {
         }
         _ => return None,
     };
-    // В обоих шаблонах время допустимо только в строке о назначении
-    // или переносе. Отказ и отмена с новой датой требуют сверки.
-    let title = title.to_lowercase();
-    let action = title.strip_prefix("определение ")?;
-    let action = action
-        .strip_suffix(" судебного заседания")
-        .unwrap_or(action);
-    let consistent = match change {
-        Change::Cancelled => action == "об отмене",
-        _ => matches!(action, "о назначении" | "об отложении" | "о переносе"),
-    };
-    if !consistent {
+    let order = order.parse().ok()?;
+    if !id(session) || order == 0 || order > i32::MAX as u32 || !consistent(title, &change) {
         return None;
     }
-    let order = order.parse().ok()?;
-    (id(session) && order > 0 && order <= i32::MAX as u32).then(|| Hearing {
+    Some(Hearing::Known {
         session: session.to_string(),
         order,
         change,
     })
+}
+
+pub(super) fn consistent(title: &str, change: &Change) -> bool {
+    let title = title.to_lowercase();
+    let Some(action) = title.strip_prefix("определение ") else {
+        return false;
+    };
+    let action = action
+        .strip_suffix(" судебного заседания")
+        .unwrap_or(action);
+    match change {
+        Change::Cancelled => action == "об отмене",
+        _ => matches!(action, "о назначении" | "об отложении" | "о переносе"),
+    }
+}
+
+pub(super) fn filename(name: &str) -> bool {
+    name.len() <= 255
+        && !name.starts_with('.')
+        && name.to_ascii_lowercase().ends_with(".pdf")
+        && !name.contains(['/', '\\', ':', '<', '>', '|', '*', '?', '"'])
+        && !name.chars().any(char::is_control)
 }
 
 pub(super) fn notice(
@@ -114,11 +125,7 @@ pub(super) fn notice(
         location.strip_prefix("https://kad.arbitr.ru/PdfDocument/")?;
         Original::Link(location.into())
     } else {
-        if location.len() > 255
-            || location.starts_with('.')
-            || !location.to_ascii_lowercase().ends_with(".pdf")
-            || location.contains(['/', '\\', ':', '<', '>', '|', '*', '?', '"'])
-        {
+        if !filename(location) {
             return None;
         }
         Original::Attachment(location.into())
@@ -140,7 +147,7 @@ pub(super) fn notice(
         court: court.into(),
         stage: stage.into(),
         parties,
-        proceeding: proceeding.into(),
+        proceeding: Some(proceeding.into()),
         event: event.to_string(),
         date,
         title: title.to_string(),

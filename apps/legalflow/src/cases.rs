@@ -98,6 +98,8 @@ struct Confirmation {
 struct Case {
     #[serde(default)]
     archive: documents::Archive,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    filings: Vec<legalflow_mail::Filing>,
     confirmed: Vec<Confirmation>,
     profile: Profile,
     client: String,
@@ -116,6 +118,7 @@ impl Case {
     fn initial(profile: &Profile, client: String, mode: Option<Mode>) -> Self {
         Self {
             archive: documents::Archive::default(),
+            filings: Vec::new(),
             confirmed: Vec::new(),
             profile: profile.clone(),
             client,
@@ -148,6 +151,7 @@ impl Case {
             "client": self.client, "mode": self.mode,
             "kad_history": self.kad.history(),
             "mail_events": mail_events,
+            "filings": self.filings,
             "kad_count": self.kad.len(), "mail_count": mail_events.len(),
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),

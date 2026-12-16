@@ -21,7 +21,7 @@ external = ["serde_json", "tempfile"]
 path = "integrations/mail"
 layer = "adapter"
 local = []
-external = ["chrono", "html5gum", "serde", "serde_json"]
+external = ["chrono", "html5gum", "mail-parser", "serde", "serde_json", "sha2"]
 
 [legalflow-storage]
 path = "crates/storage"

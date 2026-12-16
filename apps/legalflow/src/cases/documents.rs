@@ -209,7 +209,9 @@ impl Archive {
     ) -> Option<()> {
         let kind = pdf::act_kind(&notice.title)?;
         let (source, original_name) = match &notice.original {
-            MailOriginal::Attachment(name) => (format!("Письмо № {}", notice.uid), name.clone()),
+            MailOriginal::Attachment(name) | MailOriginal::Embedded { name, .. } => {
+                (format!("Письмо № {}", notice.uid), name.clone())
+            }
             MailOriginal::Link(href) => {
                 let link = pdf::link(&profile.link(), &event.id, href, false).ok()?;
                 (link.url, link.name)

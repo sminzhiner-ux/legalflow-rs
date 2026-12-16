@@ -1,0 +1,237 @@
+//! Привязка почтовой записи к уже выбранному производству и акту.
+//! Внутренний ключ заседания в письме не требуется. Результат, как и у
+//! учебной страницы, поступает в общую историю заседаний.
+use super::{Case, Notice, Page};
+use crate::cases::history::{Event, Instance, Session};
+use legalflow_hearings::Decision;
+use legalflow_kad::pdf;
+use legalflow_mail::{Change, Hearing, Original};
+
+pub(super) const REVIEW: &str = "Сверьте производство, реквизиты акта и ссылку на оригинал.";
+const SESSION: &str = "Сверьте прежнюю дату заседания и последовательность определений.";
+const ACT: &str = "Проверьте дату и принадлежность акта выбранному рассмотрению.";
+const LINK: &str = "Проверьте принадлежность ссылки на документ этому делу и акту.";
+type Check<T> = Result<T, &'static str>;
+
+fn session(id: &str, order: u32, change: &Change) -> Session {
+    Session {
+        id: id.into(),
+        order,
+        decision: match change {
+            Change::Cancelled => Decision::Cancelled {},
+            Change::Unclear => Decision::Unclear {},
+            Change::Scheduled(local, zone, room) => Decision::Scheduled {
+                local: *local,
+                zone: zone.clone(),
+                room: room.clone(),
+            },
+        },
+        note: None,
+        fingerprint: None,
+    }
+}
+
+impl Case {
+    pub(super) fn matches_notice(&self, notice: &Notice) -> bool {
+        let p = &self.profile;
+        let parties = |mut list: Vec<(String, String)>| {
+            for (role, _) in &mut list {
+                *role = role.to_lowercase();
+            }
+            list.sort();
+            list
+        };
+        p.number == notice.number
+            && p.court == notice.court
+            && p.stage == notice.stage
+            && parties(
+                p.parties
+                    .iter()
+                    .map(|p| (p.role.clone(), p.name.clone()))
+                    .collect(),
+            ) == parties(notice.parties.clone())
+    }
+
+    pub(super) fn belongs(&self, notice: &Notice) -> Check<()> {
+        if let Some(key) = &notice.proceeding
+            && *key != self.profile.key()
+        {
+            return Err(REVIEW);
+        }
+        if let Original::Link(url) = &notice.original {
+            pdf::link(&self.profile.link(), &notice.event, url, false).map_err(|_| LINK)?;
+        }
+        Ok(())
+    }
+
+    fn section(&self, page: &Page, notice: &Notice) -> Check<Option<Instance>> {
+        let explicit = notice.event.split_once(':').map(|(key, _)| key);
+        if !self.archive.has_sections() {
+            return explicit.is_none().then_some(None).ok_or(ACT);
+        }
+        let id = page.current.as_deref().ok_or(ACT)?;
+        if notice.proceeding.is_some() && explicit != Some(id) {
+            return Err(ACT);
+        }
+        let section = page.sections.iter().find(|s| s.id == id).ok_or(ACT)?;
+        if section.stage != notice.stage || section.court != notice.court {
+            return Err(ACT);
+        }
+        Ok(Some(section.clone()))
+    }
+
+    fn evidence<'a>(&'a self, page: &'a Page) -> impl Iterator<Item = &'a Event> {
+        self.kad
+            .history()
+            .iter()
+            .filter(|s| s.review.is_none())
+            .map(|s| &s.event)
+            .chain(&page.events)
+    }
+
+    fn transfer(
+        &self,
+        page: &Page,
+        id: &str,
+        instance: Option<&Instance>,
+        notice: &Notice,
+    ) -> Check<Session> {
+        let Some(Hearing::Transfer { previous, change }) = &notice.hearing else {
+            return Err(SESSION);
+        };
+        let Change::Scheduled(next, zone, _) = change else {
+            return Err(SESSION);
+        };
+        if notice.date > next.date() {
+            return Err(SESSION);
+        }
+        let mut anchors = self.evidence(page).filter_map(|e| {
+            let h = e.hearing.as_ref()?;
+            if let Decision::Scheduled { local, zone: z, .. } = &h.decision
+                && local == previous
+                && z == zone
+                && e.date < notice.date
+            {
+                return Some((e, h));
+            }
+            None
+        });
+        let (basis, anchor) = anchors.next().ok_or(SESSION)?;
+        if basis.instance.as_ref() != instance
+            || anchors.any(|(e, h)| {
+                e.id != basis.id || h.id != anchor.id || h.order != anchor.order
+            })
+        {
+            return Err(SESSION);
+        }
+        // Прямой перенос с названной даты. Если такой акт уже есть,
+        // берём его порядок. Не вставляем неизвестный акт между другими.
+        let known = self
+            .evidence(page)
+            .filter(|e| e.id == id)
+            .find_map(|e| e.hearing.as_ref());
+        let order = if let Some(h) = known {
+            if h.id != anchor.id || h.order <= anchor.order {
+                return Err(SESSION);
+            }
+            h.order
+        } else {
+            let mut sessions = self.evidence(page).filter_map(|e| e.hearing.as_ref());
+            if sessions.any(|h| {
+                h.id == anchor.id
+                    && (h.order > anchor.order
+                        || h.order == anchor.order && h.decision != anchor.decision)
+            }) {
+                return Err(SESSION);
+            }
+            anchor
+                .order
+                .checked_add(1)
+                .filter(|&n| n <= i32::MAX as u32)
+                .ok_or(SESSION)?
+        };
+        Ok(session(&anchor.id, order, change))
+    }
+
+    fn resolve(&self, page: &Page, notice: &Notice) -> Check<Event> {
+        let instance = self.section(page, notice)?;
+        let id = match &instance {
+            Some(s) if notice.proceeding.is_none() => format!("{}:{}", s.id, notice.event),
+            _ => notice.event.clone(),
+        };
+        let hearing = match &notice.hearing {
+            Some(Hearing::Known {
+                session: key,
+                order,
+                change,
+            }) => Some(session(key, *order, change)),
+            Some(Hearing::Transfer { .. }) => {
+                Some(self.transfer(page, &id, instance.as_ref(), notice)?)
+            }
+            None => None,
+        };
+        if let Some(section) = &instance {
+            if let Some(h) = &hearing {
+                let prefix = format!("{}_", section.id);
+                if !h.id.starts_with(&prefix) || h.id == prefix {
+                    return Err(SESSION);
+                }
+            } else if notice.proceeding.is_none()
+                && !self.evidence(page).any(|e| e.id == id)
+                && page.sections.iter().any(|s| {
+                    s.id != section.id && s.court == section.court && s.stage == section.stage
+                })
+            {
+                return Err(ACT);
+            }
+            if notice.proceeding.is_none()
+                && self.evidence(page).any(|e| {
+                    e.id != id && e.id.rsplit(':').next() == Some(notice.event.as_str())
+                })
+            {
+                return Err(ACT);
+            }
+        }
+        let new = Event {
+            id,
+            date: notice.date,
+            title: notice.title.clone(),
+            published: None,
+            document_kind: String::new(),
+            pdfs: Vec::new(),
+            instance,
+            hearing,
+        };
+        for old in self.evidence(page).filter(|e| e.id == new.id) {
+            if !old.compatible(&new) {
+                return Err(ACT);
+            }
+        }
+        Ok(new)
+    }
+
+    pub(super) fn add_notice(&mut self, page: &mut Page, notice: &Notice) -> Check<&'static str> {
+        let new = self.resolve(page, notice)?;
+        let known = page.events.iter().any(|old| {
+            old.id == new.id && (old.hearing == new.hearing || new.hearing.is_none())
+        });
+        let kad = self
+            .kad
+            .history()
+            .iter()
+            .any(|s| s.event.id == new.id && s.review.is_none());
+        self.archive
+            .record_mail(&self.profile, page, &new, notice)
+            .ok_or(REVIEW)?;
+        if !known {
+            page.events.push(new);
+        }
+        Ok(if kad {
+            "Уже известно из КАД"
+        } else if known {
+            "Повтор письма"
+        } else {
+            "Добавлено"
+        })
+    }
+}

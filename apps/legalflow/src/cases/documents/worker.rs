@@ -116,7 +116,7 @@ impl Request {
             let attachment = doc
                 .mail
                 .as_ref()
-                .is_some_and(|m| matches!(m.original, Original::Attachment(_)));
+                .is_some_and(|m| !matches!(m.original, Original::Link(_)));
             if !attachment {
                 if self.stale(store)? {
                     break;
@@ -168,7 +168,7 @@ impl Request {
         mailbox: Option<&mut Mailbox>,
     ) -> std::result::Result<Plan, Failure> {
         let data = match (&doc.mail, mailbox) {
-            (Some(notice), Some(server)) if matches!(notice.original, Original::Attachment(_)) => {
+            (Some(notice), Some(server)) if !matches!(notice.original, Original::Link(_)) => {
                 let data = server.attachment(notice).map_err(Failure::Unavailable)?;
                 if !pdf::complete(&data) {
                     return Err(Failure::Unavailable("Проверьте PDF во вложении."));

@@ -1,5 +1,6 @@
 //! Учебный ящик. Данные о проверенной подписи даёт сервер отдельно от письма.
 mod digest;
+mod eml;
 mod parse;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -35,7 +36,7 @@ pub struct Notice {
     pub court: String,
     pub stage: String,
     pub parties: Vec<(String, String)>,
-    pub proceeding: String,
+    pub proceeding: Option<String>,
     pub event: String,
     pub date: NaiveDate,
     pub title: String,
@@ -44,10 +45,19 @@ pub struct Notice {
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct Hearing {
-    pub session: String,
-    pub order: u32,
-    pub change: Change,
+#[serde(untagged)]
+pub enum Hearing {
+    // Прежний учебный ящик с заранее подготовленной привязкой.
+    Known {
+        session: String,
+        order: u32,
+        change: Change,
+    },
+    // Из целого письма известны только реквизиты переноса.
+    Transfer {
+        previous: NaiveDateTime,
+        change: Change,
+    },
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -60,7 +70,35 @@ pub enum Change {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Original {
     Attachment(String),
+    Embedded { name: String, sha256: String },
     Link(String),
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Filing {
+    pub uid: u32,
+    pub received_at: DateTime<Utc>,
+    pub number: String,
+    pub court: String,
+    pub submission: String,
+    pub document: String,
+    pub applicant: String,
+    pub date: NaiveDate,
+    pub status: String,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Warning {
+    pub number: Option<String>,
+    pub row: usize,
+    pub reason: &'static str,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub struct Letter {
+    pub notices: Vec<Notice>,
+    pub filing: Option<Filing>,
+    pub warnings: Vec<Warning>,
 }
 
 pub struct Mailbox {
@@ -138,7 +176,7 @@ impl Mailbox {
         String::from_utf8(read(&path, 64 * 1024)?).map_err(|_| FORMAT)
     }
 
-    pub fn notices(&mut self, uid: u32) -> Result<Vec<Notice>> {
+    fn authenticated(&mut self, uid: u32) -> Result<DateTime<Utc>> {
         self.search()?;
         let row = self
             .candidates
@@ -148,7 +186,23 @@ impl Mailbox {
         if row.dkim.as_deref() != Some("arbitr.ru") {
             return Err(AUTH);
         }
-        let received_at = row.received_at;
+        Ok(row.received_at)
+    }
+
+    pub fn letter(&mut self, uid: u32) -> Result<Letter> {
+        let at = self.authenticated(uid)?;
+        let path = self.root.join(format!("{uid}.eml"));
+        match path.symlink_metadata() {
+            Ok(_) => Ok(eml::open(&path, uid, at, &mut self.log)?.letter),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Letter {
+                notices: self.separate(uid, at)?,
+                ..Letter::default()
+            }),
+            Err(_) => Err(UNAVAILABLE),
+        }
+    }
+
+    fn separate(&mut self, uid: u32, received_at: DateTime<Utc>) -> Result<Vec<Notice>> {
         let headers = self.text(uid, "HEADERS", "headers")?;
         let mut lines = headers.lines();
         let from = lines.next().and_then(|s| s.strip_prefix("From: "));
@@ -196,8 +250,18 @@ impl Mailbox {
 
     pub fn attachment(&mut self, expected: &Notice) -> Result<Vec<u8>> {
         let uid = expected.uid;
+        if let Original::Embedded { name, .. } = &expected.original {
+            let at = self.authenticated(uid)?;
+            let path = self.root.join(format!("{uid}.eml"));
+            let mail = eml::open(&path, uid, at, &mut self.log)?;
+            if !mail.letter.notices.contains(expected) {
+                return Err(AUTH);
+            }
+            self.log.push(format!("ATTACHMENT {uid}"));
+            return mail.attachment(name);
+        }
         if !matches!(expected.original, Original::Attachment(_))
-            || self.notices(uid)?.as_slice() != std::slice::from_ref(expected)
+            || self.letter(uid)?.notices.as_slice() != std::slice::from_ref(expected)
         {
             return Err(AUTH);
         }
