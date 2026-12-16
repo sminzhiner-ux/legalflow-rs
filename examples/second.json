@@ -1,0 +1,28 @@
+{
+  "action": "open",
+  "query": "Д-012/2030",
+  "client": "flower",
+  "mode": "mail_only",
+  "as_of": "2030-01-15T06:01:00Z",
+  "chat": {
+    "recipient": "owner",
+    "confirmed_private_chat": true,
+    "access": true,
+    "subscribed": true,
+    "channel_allowed": true
+  },
+  "cards": [{
+    "case_id": "second",
+    "proceeding_id": "first",
+    "court_id": "demo",
+    "number": "Д-012/2030",
+    "court": "Учебный суд Москвы",
+    "stage": "Первая инстанция",
+    "title": "Оплата по договору поставки № 32",
+    "parties": [
+      {"id": "flower", "name": "ООО «Василёк»", "role": "истец"},
+      {"id": "buyer", "name": "ООО «Учебный покупатель»", "role": "ответчик"}
+    ],
+    "deadlines": []
+  }]
+}

@@ -1,0 +1,105 @@
+From: =?UTF-8?B?0K3Qu9C10LrRgtGA0L7QvdC90YvQuSDRgdGC0YDQsNC2?= <guard@arbitr.ru>
+Subject: =?UTF-8?B?0J7QsdC90L7QstC70LXQvdC40Y8g0LIg0LrQsNGA0YLQvtGC0LXQutC1IA==?=
+ =?UTF-8?B?0LDRgNCx0LjRgtGA0LDQttC90YvRhSDQtNC10Ls=?=
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="sample-mixed"
+
+--sample-mixed
+Content-Type: multipart/alternative; boundary="sample-alt"
+
+--sample-alt
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Новая информация по делу № Д-011/2030
+Суд: Учебный суд Москвы
+Инстанция: Первая инстанция
+Истец: ООО «Ромашка»
+Ответчик: ООО «Учебный покупатель»
+
+Определение от 14.01.2030
+Об отложении судебного заседания
+Перенесено с 28.01.2030 11:00 на 30.01.2030 11:00 (МСК), зал 7
+Скачать: https://kad.arbitr.ru/PdfDocument/romashka11/a41/move.pdf
+
+Определение от 15.01.2030
+Об истребовании доказательств
+Документ № 701
+Вложение: Запрос.pdf
+
+Новая информация по делу № Д-012/2030
+Суд: Учебный суд Москвы
+Инстанция: Первая инстанция
+Истец: ООО «Василёк»
+Ответчик: ООО «Учебный покупатель»
+
+Решение от 14.01.2030
+О взыскании долга
+Документ № 902
+Вложение: decision.pdf
+--sample-alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<!doctype html>
+<html><body>
+<h2>Новая информация по делу № Д-011/2030</h2>
+<p>Суд: Учебный суд Москвы</p>
+<p>Инстанция: Первая инстанция</p>
+<p>Истец: ООО «Ромашка»</p>
+<p>Ответчик: ООО «Учебный покупатель»</p>
+<table>
+<tr>
+<td>Определение от 14.01.2030</td>
+<td>Об отложении судебного заседания</td>
+<td>Перенесено с 28.01.2030 11:00 на 30.01.2030 11:00 (МСК), зал 7</td>
+<td><a href="https://kad.arbitr.ru/PdfDocument/romashka11/a41/move.pdf">Скачать</a></td>
+</tr>
+<tr>
+<td>Определение от 15.01.2030</td>
+<td>Об истребовании доказательств</td>
+<td>Документ № 701</td>
+<td>Вложение: Запрос.pdf</td>
+</tr>
+</table>
+<h2>Новая информация по делу № Д-012/2030</h2>
+<p>Суд: Учебный суд Москвы</p>
+<p>Инстанция: Первая инстанция</p>
+<p>Истец: ООО «Василёк»</p>
+<p>Ответчик: ООО «Учебный покупатель»</p>
+<table>
+<tr>
+<td>Решение от 14.01.2030</td>
+<td>О взыскании долга</td>
+<td>Документ № 902</td>
+<td>Вложение: decision.pdf</td>
+</tr>
+</table>
+</body></html>
+--sample-alt--
+--sample-mixed
+Content-Type: application/pdf
+Content-Disposition: attachment;
+ filename="decision.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJWRlY2lzaW9uCjEgMCBvYmoKPDwvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFI+
+PgplbmRvYmoKMiAwIG9iago8PC9UeXBlIC9QYWdlcyAvQ291bnQgMSAvS2lkcyBbMyAwIFJdPj4K
+ZW5kb2JqCjMgMCBvYmoKPDwvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAw
+IDEwMCAxMDBdPj4KZW5kb2JqCnhyZWYKMCA0CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAx
+OSAwMDAwMCBuIAowMDAwMDAwMDY2IDAwMDAwIG4gCjAwMDAwMDAxMjEgMDAwMDAgbiAKdHJhaWxl
+cgo8PCAvU2l6ZSA0IC9Sb290IDEgMCBSID4+CnN0YXJ0eHJlZgoxOTAKJSVFT0YK
+--sample-mixed
+Content-Type: application/pdf
+Content-Disposition: attachment;
+ filename="=?UTF-8?B?0JfQsNC/0YDQvtGBLnBkZg==?="
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJWV2aWRlbmNlCjEgMCBvYmoKPDwvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFI+
+PgplbmRvYmoKMiAwIG9iago8PC9UeXBlIC9QYWdlcyAvQ291bnQgMSAvS2lkcyBbMyAwIFJdPj4K
+ZW5kb2JqCjMgMCBvYmoKPDwvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAw
+IDEwMCAxMDBdPj4KZW5kb2JqCnhyZWYKMCA0CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAx
+OSAwMDAwMCBuIAowMDAwMDAwMDY2IDAwMDAwIG4gCjAwMDAwMDAxMjEgMDAwMDAgbiAKdHJhaWxl
+cgo8PCAvU2l6ZSA0IC9Sb290IDEgMCBSID4+CnN0YXJ0eHJlZgoxOTAKJSVFT0YK
+--sample-mixed--
