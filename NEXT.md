@@ -1,6 +1,6 @@
 # Передача проекта следующему агенту
 
-**Состояние на 16 декабря 2026 года.** Устав 0.67, стандарт архива 0.3. [PR № 2](https://github.com/sminzhiner-ux/legalflow-rs/pull/2) вошёл в `main` на `e988a6f`. [PR № 4](https://github.com/sminzhiner-ux/legalflow-rs/pull/4) вошёл в `main` на `bc54f32`. [PR № 6](https://github.com/sminzhiner-ux/legalflow-rs/pull/6) вошёл в main на 8450f1b. [PR № 8](https://github.com/sminzhiner-ux/legalflow-rs/pull/8) вошёл в `main` на `c18e1b3`. [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) вошёл в `main` на `fc10c1b`. [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) вошёл в `main` на `b3fd259`. [PR № 14](https://github.com/sminzhiner-ux/legalflow-rs/pull/14) вошёл в `main` на `52962db`. [PR № 16](https://github.com/sminzhiner-ux/legalflow-rs/pull/16) вошёл в main на bdc6cb1. Текущая [задача № 17](https://github.com/sminzhiner-ux/legalflow-rs/issues/17) в ветке feat/17-kad-originals.
+**Состояние на 16 декабря 2026 года.** Устав 0.67, стандарт архива 0.3. [PR № 2](https://github.com/sminzhiner-ux/legalflow-rs/pull/2) вошёл в `main` на `e988a6f`. [PR № 4](https://github.com/sminzhiner-ux/legalflow-rs/pull/4) вошёл в `main` на `bc54f32`. [PR № 6](https://github.com/sminzhiner-ux/legalflow-rs/pull/6) вошёл в main на 8450f1b. [PR № 8](https://github.com/sminzhiner-ux/legalflow-rs/pull/8) вошёл в `main` на `c18e1b3`. [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) вошёл в `main` на `fc10c1b`. [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) вошёл в `main` на `b3fd259`. [PR № 14](https://github.com/sminzhiner-ux/legalflow-rs/pull/14) вошёл в `main` на `52962db`. [PR № 16](https://github.com/sminzhiner-ux/legalflow-rs/pull/16) вошёл в main на bdc6cb1. [PR № 18](https://github.com/sminzhiner-ux/legalflow-rs/pull/18) вошёл в main на a3ff4eb. Текущая [задача № 19](https://github.com/sminzhiner-ux/legalflow-rs/issues/19) в ветке feat/19-court-mail.
 
 ## Решения владельца при передаче
 
@@ -93,13 +93,22 @@
 - [x] В GitHub Actions воспроизвести на Д-011/2030 пропуск поздней ссылки после переноса и отсутствие команды снятия с контроля. Проверки в tests/chromium/chronology.rs и tests/cases.rs.
 - [x] В integrations/kad читать ссылки по событию и разделу, проверять адрес и ответ. В cases/history.rs принимать публикацию без повторной рассылки. В сценарии дела отделить фоновое получение от проверки карточки, проверять режим и общую паузу.
 - [x] В crates/archive сравнить размер, SHA-256 и байты. Проверить занятое имя, повторное рассмотрение, подпапку, чужой файл и восстановление после записи до подтверждения в базе.
-- [ ] Сверить результаты на последнем коммите и получить независимое ревью. Слияние и установка на NAS требуют отдельных решений.
+- [x] PR № 18 вошёл в основную ветку. Установка на NAS отдельно.
 
 [PR № 18](https://github.com/sminzhiner-ux/legalflow-rs/pull/18) из feat/17-kad-originals в main. На 8030150 прежняя версия не приняла команду остановки и отклонила карточку с поздней ссылкой. На 9a41c95 воспроизведено возобновление контроля из-за запоздалого ответа. На c6d1b1a прошёл 41 сценарий Chromium. После этого уточнены границы выбранного рассмотрения, реакция на требование подтверждения вместо PDF, доступ к остановке после отписки и сверка исчезнувшего файла. [Решение 015](docs/architecture/ADR-015-kad-originals.md) описывает версию базы 9 и возврат. Ограничения для целевого окружения и действующего сайта см. в [TD-004 и TD-005](TECH_DEBT.md).
 
+## Задача № 19. Судебное письмо и КАД дают одно изменение
+
+Основание - разделы 5, 6, 18, 19, 21, 29 и 36 устава. Учебный ящик отделяет серверный отбор и заголовки от текста и вложений. Обычную переписку не запрашиваем. На Д-011/2030 проверяем один перенос с 28 на 30 января и один PDF при любом порядке поступления.
+
+- [ ] В apps/legalflow/tests/inbox.rs проверить чтение вымышленных писем через case с --mail-dir и отказ прежней версии в GitHub Actions.
+- [ ] В integrations/mail отделить проверку отправителя и заголовков от разбора двух форматов. Проверить журнал обращений к ящику.
+- [ ] В apps/legalflow/src/cases/inbox.rs сопоставить уведомление с сохранённым производством. Передать страницу в общую историю. Сохранить сомнительные случаи на сверку в SQLite. Проверить повтор, выбор, отмену и ручную правку.
+- [ ] В cases/documents подключить вложения и проверенные ссылки к общей публикации. В tests/chromium/chronology/originals.rs проверить один файл после двух источников. Проверить восстановление при паузе КАД и повтор без рассылки.
+
 ## Следующий шаг
 
-Сверить все пять заданий GitHub Actions и повторное независимое ревью с итоговым коммитом PR № 18. До слияния дождаться явного решения владельца по этой версии. После слияния по этапу 4 предстоит работа с судебными письмами и сверка с актами КАД. Подключение рабочей почты, Telegram, перенос старого архива и установка на NAS не согласованы.
+Проверить последнюю версию в GitHub Actions и на независимом ревью. Слияние и установка на NAS требуют отдельных решений. Рабочий ящик, Telegram и разбор текста PDF вне задачи.
 
 ## Если запрошена только проверка готовности
 
