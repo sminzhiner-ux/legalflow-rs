@@ -367,6 +367,15 @@ impl Request {
                 Case::initial(profile, client.clone(), self.mode)
             }
         };
+        if self.action == Action::Open
+            && matches!(self.pages, Some(Pages::Local(_)))
+            && case.mode == Some(Mode::MailOnly)
+            && let Ok(page) = Page::deserialize(&card.kad)
+            && page.complete
+            && page.error.is_none()
+        {
+            case.archive.remember_sections(&page);
+        }
         if (source == Source::Mail || case.mode == Some(Mode::Monitor))
             && let Err(error) = case.process_page(&tx, self, card, source, received)
         {

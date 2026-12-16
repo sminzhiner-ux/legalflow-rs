@@ -251,7 +251,11 @@ fn late_copy_does_not_reopen_a_cancelled_date_or_replace_a_manual_edit() {
             assert!(file.is_none());
             assert_eq!(report["received"], json!([]));
         } else {
-            assert!(file.unwrap().contains("DTSTART:20300130T093000Z"));
+            // Новый источник не видел правки. Сохраняем ручное значение до
+            // сверки, как и для остальных новых расхождений по решению 009.
+            assert!(file.is_none());
+            let chosen = history.hearing().selected().unwrap();
+            assert!(chosen.label().contains("30.01.2030 12:30"));
         }
     }
 }
@@ -416,4 +420,76 @@ fn incomplete_hearing_details_in_mail_cannot_block_a_later_cancellation() {
     let result = kad_move(root, true);
     assert_eq!(result["kad_count"], 42);
     assert_eq!(result["received"][0]["files"], json!([]));
+}
+
+#[test]
+fn another_copy_after_manual_correction_keeps_the_calendar() {
+    use legalflow_storage::Store;
+
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    let mut first = inbox();
+    first["as_of"] = json!("2030-01-15T09:01:00Z");
+    run(root, &first);
+    let id = identity();
+    let db = root.join("db");
+    let mut store = Store::open(&db).unwrap();
+    let edit = serde_json::from_value(json!({
+        "act_id":"a41", "edited_at":"2030-01-15T09:01:30Z", "author":"Юрист",
+        "action":{"kind":"manual", "local":"2030-01-30T12:30:00"}
+    }))
+    .unwrap();
+    store.record(&id, 1, &edit).unwrap();
+    drop(store);
+    let next = run(root, &inbox());
+    assert_eq!(next["received"], json!([]));
+    let history = Store::read_only(&db).unwrap().load(&id).unwrap();
+    let now = "2030-01-15T12:00:00Z".parse().unwrap();
+    let file = history.hearing().calendar(now).unwrap();
+    assert!(file.contains("DTSTART:20300130T093000Z"));
+}
+
+#[test]
+fn one_guard_digest_has_two_cases_and_several_independent_records() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    let mut second = example();
+    let number = json!("Д-012/2030");
+    second["query"] = number.clone();
+    second["cards"][0]["number"] = number;
+    second["cards"][0]["case_id"] = json!("second");
+    run(root, &second);
+    let mut form = inbox();
+    form["as_of"] = json!("2030-01-15T09:01:00Z");
+    fs::write(
+        root.join("mail/1.headers"),
+        "From: guard@arbitr.ru\nSubject: Обновления в картотеке арбитражных дел\nContent-Type: text/html; charset=utf-8\nContent-Transfer-Encoding: 8bit\n",
+    )
+    .unwrap();
+    let body = r#"<html><body>
+        <h2>Новая информация по делу <a href="https://kad.arbitr.ru/Card/romashka11.first.demo">Д-011/2030</a></h2>
+        <p>Суд: Учебный суд Москвы</p><p>Первая инстанция</p>
+        <p>Истцы</p><p>ООО «Ромашка»</p>
+        <p>Ответчики</p><p>ООО «Учебный покупатель»</p>
+        <p>Определение от 14.01.2030</p>
+        <a href="https://kad.arbitr.ru/PdfDocument/romashka11/a41/move.pdf">Об отложении</a>
+        <p>Заседание: session | 3 | 30.01.2030 11:00 | Europe/Moscow | зал 7</p>
+        <p>Решение от 15.01.2030</p>
+        <a href="https://kad.arbitr.ru/PdfDocument/romashka11/a42/decision.pdf">Взыскать долг</a>
+        <h2>Новая информация по делу <a href="https://kad.arbitr.ru/Card/second.first.demo">Д-012/2030</a></h2>
+        <p>Суд: Учебный суд Москвы</p><p>Первая инстанция</p>
+        <p>Истцы</p><p>ООО «Ромашка»</p>
+        <p>Ответчики</p><p>ООО «Учебный покупатель»</p>
+        <p>Решение от 14.01.2030</p>
+        <a href="https://kad.arbitr.ru/PdfDocument/second/a41/decision.pdf">Взыскать долг</a>
+        </body></html>"#;
+    fs::write(root.join("mail/1.txt"), body).unwrap();
+    let report = run(root, &form);
+    assert_eq!(report["received"].as_array().unwrap().len(), 3);
+    assert_eq!(report["cases"][0]["mail_count"], 2);
+    assert_eq!(report["cases"][1]["mail_count"], 1);
+    assert_eq!(report["review"], json!([]));
+    assert_eq!(run(root, &form)["received"], json!([]));
 }

@@ -25,6 +25,10 @@ pub(super) struct Archive {
     gaps: BTreeMap<String, String>,
     sections: Vec<String>,
     #[serde(default)]
+    layout: Vec<super::history::Instance>,
+    #[serde(default)]
+    current: Option<String>,
+    #[serde(default)]
     pub(super) generation: u64,
 }
 
@@ -97,13 +101,22 @@ impl Archive {
         let Some(group) = &event.instance else {
             return instance(&profile.stage, 1, 1);
         };
-        let index = self.sections.iter().position(|id| id == &group.id)?;
+        let index = if page.inbox {
+            page.sections.iter().position(|s| s == group)?
+        } else {
+            self.sections.iter().position(|id| id == &group.id)?
+        };
         let repeat = page
             .sections
             .iter()
             .take(index)
             .any(|s| s.stage == group.stage);
         instance(&group.stage, index + 1, if repeat { 2 } else { 1 })
+    }
+
+    pub(super) fn remember_sections(&mut self, page: &Page) {
+        self.layout.clone_from(&page.sections);
+        self.current.clone_from(&page.current);
     }
 
     pub(super) fn record(&mut self, profile: &Profile, page: &Page, live: bool) {
@@ -126,6 +139,9 @@ impl Archive {
         let stable = order.starts_with(&self.sections);
         if stable {
             self.sections = order;
+            self.remember_sections(page);
+        } else {
+            self.current = None;
         }
         for row in &page.events {
             let Some(title) = pdf::act_kind(&row.document_kind) else {
@@ -203,8 +219,18 @@ impl Archive {
         Some(())
     }
 
-    pub(super) fn sections(&self) -> &[String] {
-        &self.sections
+    pub(super) fn mail_layout(&self) -> (Option<String>, Vec<super::history::Instance>) {
+        (self.current.clone(), self.layout.clone())
+    }
+
+    pub(super) fn has_sections(&self) -> bool {
+        !self.sections.is_empty() || !self.layout.is_empty()
+    }
+
+    pub(super) fn overlaps(&self, path: &Path) -> bool {
+        self.directory
+            .as_ref()
+            .is_some_and(|root| root.starts_with(path) || path.starts_with(root))
     }
 }
 
@@ -228,9 +254,7 @@ impl Request {
             return Ok(bound == &root);
         }
         for key in tx.keys()? {
-            if let Some(existing) = Case::read(&tx, &key)?.and_then(|c| c.archive.directory)
-                && (existing.starts_with(&root) || root.starts_with(existing))
-            {
+            if Case::read(&tx, &key)?.is_some_and(|c| c.archive.overlaps(&root)) {
                 return Ok(false);
             }
         }

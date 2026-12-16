@@ -60,6 +60,11 @@ impl Request {
         let Some(root) = case.archive.directory.clone() else {
             return Ok(case.view(self.as_of, false));
         };
+        if let Some(server) = &mailbox
+            && case.archive.overlaps(server.directory())
+        {
+            return Err("Папка дела пересекается с ящиком.".into());
+        }
         let generation = case.archive.generation;
         let count = case.archive.entries.len();
         let (expected, limit) = self.batch.unwrap_or((generation, count));

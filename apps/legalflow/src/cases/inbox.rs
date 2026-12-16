@@ -61,20 +61,10 @@ impl Case {
     }
 
     fn mail_page(&self) -> Page {
-        let mut sections = Vec::new();
-        for id in self.archive.sections() {
-            let section = self
-                .kad
-                .history()
-                .iter()
-                .filter_map(|s| s.event.instance.as_ref())
-                .find(|group| group.id == *id);
-            let Some(section) = section else {
-                break;
-            };
-            sections.push(section.clone());
-        }
+        let (current, sections) = self.archive.mail_layout();
         Page {
+            current,
+            inbox: true,
             events: self
                 .mail
                 .history()
@@ -93,40 +83,54 @@ impl Case {
         }
         let instance = match notice.event.split_once(':') {
             Some((id, _)) => {
+                if page.current.as_deref() != Some(id) {
+                    return None;
+                }
+                if let Some(h) = &notice.hearing {
+                    let suffix = h.session.strip_prefix(id)?.strip_prefix('_')?;
+                    if suffix.is_empty() {
+                        return None;
+                    }
+                }
                 let section = page.sections.iter().find(|s| s.id == id)?;
                 if section.stage != notice.stage || section.court != notice.court {
                     return None;
                 }
                 Some(section.clone())
             }
-            None if self.archive.sections().is_empty() => None,
+            None if !self.archive.has_sections() => None,
             None => return None,
         };
         let new = event(notice, instance);
-        if let Some(old) = self.kad.history().iter().find(|s| s.event.id == new.id) {
-            let binding = |e: &Event| e.hearing.as_ref().map(|h| (h.id.clone(), h.order));
-            if old.event.date != new.date || binding(&old.event) != binding(&new) {
+        let mut known = false;
+        let saved = self.kad.history().iter().map(|s| &s.event);
+        for old in saved.chain(&page.events).filter(|e| e.id == new.id) {
+            if old.date != new.date {
+                return None;
+            }
+            if let (Some(a), Some(b)) = (&old.hearing, &new.hearing)
+                && (a.id != b.id || a.order != b.order)
+            {
                 return None;
             }
         }
-        let known = page.events.iter().find(|e| e.id == new.id);
-        if let Some(old) = known
-            && (old.date != new.date || old.hearing != new.hearing)
-        {
-            return None;
+        for old in page.events.iter().filter(|e| e.id == new.id) {
+            known |= old.hearing == new.hearing || new.hearing.is_none();
         }
         self.archive
             .record_mail(&self.profile, page, &new, notice)?;
-        if known.is_none() {
+        if !known {
             page.events.push(new);
         }
         Some(())
     }
 
     pub(super) fn mail_events(&self) -> Vec<Value> {
+        let mut listed = BTreeSet::new();
         self.mail
             .history()
             .iter()
+            .filter(|s| listed.insert(&s.event.id))
             .map(|seen| {
                 let event = &seen.event;
                 let kad = self.kad.history().iter().find(|s| s.event.id == event.id);
@@ -134,7 +138,14 @@ impl Case {
                 if let Some(row) = kad {
                     sources.push(json!({"source":"КАД", "at":row.received_at}));
                 }
-                json!({"event":event, "sources":sources})
+                let variants: Vec<_> = self
+                    .mail
+                    .history()
+                    .iter()
+                    .filter(|s| s.event.id == event.id)
+                    .filter_map(|s| s.event.hearing.as_ref())
+                    .collect();
+                json!({"event":event, "sources":sources, "variants":variants})
             })
             .collect()
     }
@@ -166,8 +177,30 @@ impl Request {
     }
 
     fn read_mail(&mut self, db: &Path, dir: &Path) -> Result<Value> {
+        let root = dir.canonicalize()?;
+        let unsafe_path = json!({
+            "warning":"Храните учебный ящик отдельно от базы и папок дел.",
+            "calls":[], "received":[]
+        });
+        // Ящик не может быть местом записи даже для служебных файлов.
+        let db_dir = std::path::absolute(db)?;
+        let parent = db_dir.parent().ok_or("Укажите файл базы.")?;
+        if parent.canonicalize()?.starts_with(&root)
+            || db.canonicalize().is_ok_and(|path| path.starts_with(&root))
+        {
+            return Ok(unsafe_path);
+        }
         let mut store = Store::open(db)?;
-        let mut mailbox = Mailbox::examine(dir, self.as_of)?;
+        let tx = store.case_session()?;
+        if active(&tx)?.iter().any(|c| c.archive.overlaps(&root)) {
+            return Ok(unsafe_path);
+        }
+        tx.finish()?;
+        let mut mailbox = if self.action == Action::Inbox {
+            Mailbox::examine(dir, self.as_of)?
+        } else {
+            Mailbox::retry(dir, self.as_of)?
+        };
         let mut received = Vec::new();
         let mut calls = Vec::new();
         let mut review = Vec::new();
@@ -182,13 +215,18 @@ impl Request {
         let mut views = Vec::new();
         for case in cases {
             self.query = case.profile.link();
-            let view = self.download(
+            let result = self.download(
                 db,
                 &mut store,
                 &mut calls,
                 &mut received,
                 Some(&mut mailbox),
-            )?;
+            );
+            let view = result.unwrap_or_else(|_| {
+                let mut view = case.view(self.as_of, false);
+                view["archive_error"] = json!("Не удалось завершить получение оригиналов.");
+                view
+            });
             views.push(view);
         }
         received.extend(self.alerts(&mut store)?);
@@ -257,7 +295,11 @@ impl Request {
                             continue;
                         }
                     }
-                    json!({"uid":uid, "warning":REVIEW, "notice":notice, "choices":choices})
+                    json!({
+                        "uid":uid, "warning":REVIEW, "choices":choices, "number":notice.number,
+                        "court":notice.court, "event":notice.event, "date":notice.date,
+                        "title":notice.title, "received_at":notice.received_at
+                    })
                 }
             };
             if warning["warning"] != UNAVAILABLE {
@@ -267,9 +309,13 @@ impl Request {
         }
         for (case, page) in cases.iter_mut().zip(pages) {
             let start = received.len();
+            let last = case.mail.success();
             if page.events.len() != case.mail.len() {
                 let profile = case.profile.clone();
                 case.apply_page(&tx, self, &profile, Source::Mail, &page, received)?;
+                if incomplete {
+                    case.mail.partial_mail(last);
+                }
             } else if case.mail.attempted() != Some(self.as_of) {
                 let page = if incomplete {
                     Page::failure(UNAVAILABLE)

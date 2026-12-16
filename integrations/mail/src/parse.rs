@@ -1,6 +1,6 @@
 //! Два вымышленных текстовых шаблона. Неизвестное поле не игнорируем.
 use super::{Change, GUARD, Hearing, MY, Notice, Original};
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 
 fn id(value: &str) -> bool {
     !value.is_empty()
@@ -21,6 +21,12 @@ fn hearing(line: &str) -> Option<Hearing> {
         [local, zone] | [local, zone, _] => {
             let local = NaiveDateTime::parse_from_str(local, "%d.%m.%Y %H:%M").ok()?;
             let room = rest.get(2).map(|s| s.to_string());
+            if !(1..=9999).contains(&local.year())
+                || zone.trim().is_empty()
+                || room.as_deref().is_some_and(|r| r.trim().is_empty())
+            {
+                return None;
+            }
             Change::Scheduled(local, zone.to_string(), room)
         }
         _ => return None,
@@ -80,6 +86,7 @@ pub(super) fn notice(
         || body.lines().any(|s| s.chars().any(char::is_control))
         || !event.split(':').all(id)
         || event.matches(':').count() > 1
+        || !(1..=9999).contains(&date.year())
         || title.trim() != *title
         || title.is_empty()
         || parties.is_empty()

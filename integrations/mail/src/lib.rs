@@ -64,6 +64,7 @@ pub enum Original {
 pub struct Mailbox {
     root: PathBuf,
     candidates: Vec<Envelope>,
+    pending_search: Option<DateTime<Utc>>,
     pub log: Vec<String>,
 }
 
@@ -101,16 +102,28 @@ impl Mailbox {
     }
 
     pub fn examine(dir: &Path, at: DateTime<Utc>) -> Result<Self> {
-        let root = dir.canonicalize().map_err(|_| UNAVAILABLE)?;
-        let candidates = search(&root, at)?;
+        let mut mailbox = Self::retry(dir, at)?;
+        mailbox.search()?;
+        Ok(mailbox)
+    }
+
+    pub fn retry(dir: &Path, at: DateTime<Utc>) -> Result<Self> {
         Ok(Self {
-            root,
-            candidates,
-            log: vec![
-                "EXAMINE".into(),
-                format!("SEARCH FROM {GUARD} OR FROM {MY}"),
-            ],
+            candidates: Vec::new(),
+            pending_search: Some(at),
+            root: dir.canonicalize().map_err(|_| UNAVAILABLE)?,
+            log: Vec::new(),
         })
+    }
+
+    fn search(&mut self) -> Result<()> {
+        if let Some(at) = self.pending_search {
+            self.log.push("EXAMINE".into());
+            self.log.push(format!("SEARCH FROM {GUARD} OR FROM {MY}"));
+            self.candidates = search(&self.root, at)?;
+            self.pending_search = None;
+        }
+        Ok(())
     }
 
     pub fn candidates(&self) -> Vec<u32> {
@@ -124,6 +137,7 @@ impl Mailbox {
     }
 
     pub fn notice(&mut self, uid: u32) -> Result<Notice> {
+        self.search()?;
         let row = self
             .candidates
             .iter()

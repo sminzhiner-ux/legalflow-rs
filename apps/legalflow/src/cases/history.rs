@@ -16,6 +16,9 @@ pub(super) struct Page {
     pub events: Vec<Event>,
     #[serde(default)]
     pub sections: Vec<Instance>,
+    pub current: Option<String>,
+    #[serde(skip)]
+    pub inbox: bool,
     pub error: Option<String>,
 }
 
@@ -151,7 +154,7 @@ impl Stream {
             event.pdfs.clear();
             event.document_kind.clear();
         }
-        if !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
+        if !page.inbox && !self.entries.is_empty() && events.iter().all(|e| e.instance.is_some()) {
             // При смене страницы прежние строки могут сдвинуться. Сначала
             // сверяем их в порядке первого получения, затем добавляем новые.
             let positions: BTreeMap<_, _> = self
@@ -180,7 +183,9 @@ impl Stream {
         }
         let mut ids = BTreeSet::new();
         for event in &page.events {
-            if !ids.insert(&event.id) || event.id.trim().is_empty() || event.title.trim().is_empty()
+            if (!page.inbox && !ids.insert(&event.id))
+                || event.id.trim().is_empty()
+                || event.title.trim().is_empty()
             {
                 return Err("Проверьте ключи и названия записей источника".into());
             }
@@ -192,6 +197,13 @@ impl Stream {
             });
         }
         Ok(())
+    }
+
+    pub(super) fn partial_mail(&mut self, last: Option<DateTime<Utc>>) {
+        if let Some(progress) = &mut self.progress {
+            progress.success = last;
+            progress.error = Some("Почта - не все судебные письма доступны.".into());
+        }
     }
 
     fn checks(&self, source: Source) -> BTreeMap<&str, Vec<Entry>> {
@@ -243,7 +255,10 @@ impl Case {
             let same = other.entries.iter().find(|s| s.event.id == event.id);
             if let Some(old) = same {
                 let binding = |e: &Event| e.hearing.as_ref().map(|h| (h.id.clone(), h.order));
-                if binding(&old.event) != binding(event) {
+                if old.event.hearing.is_some()
+                    && event.hearing.is_some()
+                    && binding(&old.event) != binding(event)
+                {
                     return Err("Не совпала связь акта с заседанием".into());
                 }
             } else if event.hearing.is_none() {
