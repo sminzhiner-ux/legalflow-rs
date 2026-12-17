@@ -2,6 +2,7 @@
 
 from datetime import date, time
 from io import BytesIO
+from pathlib import Path
 import unittest
 
 from reportlab.pdfbase import pdfmetrics
@@ -32,13 +33,14 @@ ORDER = ("Перенести судебное заседание с 28 янва�
 
 
 def romashka():
-    return demo()
+    return Path("/demo.pdf").read_bytes()
 
 
 class Example(unittest.TestCase):
     def test_move_from_pdf(self):
         pages = read_pdf(romashka())
         self.assertEqual(len(pages), 2)
+        self.assertEqual(pages, read_pdf(demo()))
         self.assertIn("Д-011/2030", pages[0])
         self.assertIn("5 февраля 2030 года в 15:00", " ".join(pages[0].split()))
         self.assertIn(ORDER, pages[1])
