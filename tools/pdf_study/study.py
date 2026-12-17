@@ -4,8 +4,10 @@ from collections import Counter
 from pathlib import Path
 import sys
 
-from corpus import inventory, load, split
-from reference import read_again, verify
+from corpus import groups, inventory, load, split
+from extract import recognize
+from metrics import show, summarize
+from reference import read_again, uncertainty, verify
 
 
 def audit(part, docs):
@@ -19,6 +21,8 @@ def audit(part, docs):
                       supported=result.supported)
         status = result.exclusion or ("positive" if result.events else "negative")
         totals[("tagged_" if doc.labels else "untagged_") + status] += 1
+        if result.exclusion:
+            totals["cause_" + uncertainty(doc.pages)] += 1
         if not result.exclusion:
             totals.update(t.kind for t in result.events)
             totals["additional"] += len(result.events) - len(doc.labels)
@@ -29,7 +33,16 @@ def audit(part, docs):
 def main():
     docs = load(Path("/corpus"))
     inventory(docs)
-    audit("dev", split(docs)["dev"])
+    part = "dev"
+    sample = split(docs)[part]
+    audited = audit(part, sample)
+    batches = groups(sample)
+    for dictionary in (False, True):
+        label = "dictionary" if dictionary else "basic"
+        answers = {d.key: recognize(d.pages, dictionary=dictionary) for d in sample}
+        show(part, label, *summarize(batches, audited, answers))
+        causes = Counter(f.reason for doc in sample for f in answers[doc.key] if f.reason)
+        print("SUMMARY", part, label, "checks", dict(sorted(causes.items())))
 
 
 if __name__ == "__main__":

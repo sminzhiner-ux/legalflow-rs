@@ -79,13 +79,26 @@ def moments(page):
 def near(day, clock, text):
     a, b = sorted((day, clock), key=lambda m: m.start())
     return bool(re.fullmatch(
-        r"(?:(?:года|год|г|минуты?|мин|мск|в|к|на|по|местному|времени|часов|[().,;_-])*)",
+        r"(?:года|год|г|минуты?|мин|мск|в|к|на|по|местному|времени|часов|[().,;_-])*",
         text[a.end():b.start()],
     ))
 
 
 def by_page(pages):
     return [moments(compact(p)) for p in pages]
+
+
+def uncertainty(pages):
+    text = "\f".join(compact(p) for p in pages)
+    marks = list(RULING.finditer(text))
+    if not marks:
+        return "no_heading"
+    tail = text[marks[-1].end():]
+    if not ACTIONS.search(tail):
+        return "indirect"
+    if not CLOCK.search(tail):
+        return "no_clock"
+    return "link"
 
 
 def scan(pages):

@@ -50,7 +50,7 @@ jobs:
         run: |
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g -v "$PWD/published:/corpus:ro" pdf-study study.py 2>/dev/null
-      - name: Check reference on fictitious PDFs
+      - name: Check fictitious PDFs and evaluation
         run: |
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
-            --pids-limit 64 --memory 1g pdf-study -m unittest -v test_reference
+            --pids-limit 64 --memory 1g pdf-study -m unittest discover -v
