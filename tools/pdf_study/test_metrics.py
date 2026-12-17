@@ -37,6 +37,15 @@ class Scoring(unittest.TestCase):
         result = count([self.expected], [move], self.pages)
         self.assertEqual((result["set"]["missed"], result["move"]["extra"]), (1, 1))
 
+    def test_partial_adds_known_targets_only_to_extended_recall(self):
+        doc = Copy("a", "x", "a", 2, self.pages, ())
+        audit = {"a": Audit((self.expected,), 1, 1, "partial")}
+        report, totals = summarize([[doc]], audit, {"a": [self.good, self.good]})
+        row = report["set"]
+        self.assertEqual((row["partial_correct"], row["partial_expected"]), (1, 1))
+        self.assertEqual((row["correct"], row["extra"], row["expected"]), (0, 0, 0))
+        self.assertEqual(totals["outside_automatic_set"], 2)
+
     def test_negative_exclusion_and_repeat(self):
         docs = [Copy(k, "x", k, 2, self.pages, ()) for k in "abcd"]
         audited = {k: Audit((self.expected,), 1, 1, None) for k in "ab"}

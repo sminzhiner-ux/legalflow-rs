@@ -27,18 +27,23 @@ HEADING = re.compile(
     r"\b(?:" + "|".join(map(spaced, ("определил", "постановил", "решил")))
     + r")(?:\s*[аио])?\b[ \t]*(?::|$)", re.I | re.M
 )
+NOTICE = re.compile(
+    r"^[ \t]*(?:объявление|извещение)\s+о\s+перерыве"
+    r"(?:\s+в\s+судебном\s+заседании)?[ \t]*[.:]?[ \t]*$", re.M | re.I
+)
 BOUNDARY = re.compile(
     r"(?<=[;!?])\s+|(?<=\.)\s+(?=[А-ЯЁ][а-яё]{3,}\b|\d{1,2}[.)]\s+)|"
     r"\n[ \t]*(?=\d{1,2}[.)]\s+)"
 )
 ACTION = {
     "назначить": "set", "отложить": "move", "перенести": "move",
-    "изменить": "move", "отменить": "cancel", "объявить": "break",
+    "изменить": "move", "отменить": "cancel", "объявить": "break", "объявлен": "break",
 }
 OBJECTS = {"заседание", "слушание", "разбирательство", "рассмотрение"}
 IGNORE = re.compile(
     r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству\w*|"
-    r"отказ\w*|отклон\w*|если|вправе|может|предлаг\w*)\b|без\s+удовлетворения|"
+    r"отказ\w*|отклон\w*|если|вправе|может|предлаг\w*)\b|"
+    r"без\s+(?:удовлетворения|рассмотрения)|"
     r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен)"
 )
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -77,12 +82,13 @@ def vocabulary(dictionary):
 
 def paragraphs(pages):
     marks = [(i, m.end()) for i, page in enumerate(pages, 1) for m in HEADING.finditer(page)]
-    first, pos = marks[-1] if marks else (1, 0)
+    notice = NOTICE.search(pages[0]) if pages and not marks else None
+    first, pos = marks[-1] if marks else (1, notice.end() if notice else 0)
     for number in range(first, len(pages) + 1):
         page = pages[number - 1][pos if number == first else 0:]
         for clause in BOUNDARY.split(page):
             if clause.strip():
-                yield number, clause.strip(), bool(marks)
+                yield number, clause.strip(), bool(marks), bool(notice)
 
 
 def action(text, dictionary):
@@ -93,6 +99,9 @@ def action(text, dictionary):
         r"(?:определение|постановление|решение|экспертизу|исполнение)\b",
         text,
     ):
+        return None
+    if ("отменено" in words and
+            {"определение", "решение", "постановление"}.intersection(words)):
         return None
     kinds = []
     for w in words:
@@ -152,6 +161,11 @@ def event(kind, number, quote, text, ordered):
         return check("Не найдена резолютивная часть")
     if kind == "conflict":
         return check("Несколько распоряжений в одном предложении")
+    if kind == "break":
+        end = re.search(r"\bперерыв\s+(?:(?:объявлен|объявить)\s+)?до\s+", text)
+        if not end:
+            return check("Не установлено окончание перерыва")
+        text = text[end.end():]
     try:
         days = dates(text)
         times = clocks(text, days)
@@ -194,9 +208,9 @@ def event(kind, number, quote, text, ordered):
 
 def recognize(pages: tuple[str, ...], *, dictionary: bool) -> list[Finding]:
     results = []
-    for number, quote, ordered in paragraphs(pages):
+    for number, quote, ordered, notice in paragraphs(pages):
         text = " ".join(quote.lower().replace("ё", "е").split())
         kind = action(text, dictionary)
         if kind:
-            results.append(event(kind, number, quote, text, ordered))
+            results.append(event(kind, number, quote, text, ordered or (notice and kind == "break")))
     return results

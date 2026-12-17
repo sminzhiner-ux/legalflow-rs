@@ -50,6 +50,8 @@ OBJECT = re.compile(r"заседани|слушани|разбирательст
 BLOCKED = re.compile(
     r"просит|просил|просят|прошу|отказат|отклонить|безудовлетворения|неподлежит|возразил|"
     r"просьб|был[оаи]назначен|не(?:назначить|перенести|отложить|отменить|объявить)|"
+    r"безрассмотрения|не(?:назначен|перенесен|отменен|отложен|объявлен)|"
+    r"(?:определение|решение|постановление).{0,250}отменено|"
     r"отменить(?:ранее)?(?:вынесенное)?(?:судебное)?(?:определение|решение|постановление)"
 )
 # В том числе неразобранные и неразмеченные акты с возможным распоряжением.
@@ -94,7 +96,7 @@ def by_page(pages):
     return [moments(compact(p)) for p in pages]
 
 
-def classify(unit, number, ordered):
+def classify(unit, number, ordered, notice):
     """В одном пункте допускаем только одну надёжно связанную цель."""
     if BLOCKED.search(unit):
         return None, None
@@ -107,7 +109,7 @@ def classify(unit, number, ordered):
         if days and times:
             return None, "no_verb"
         return None, "indirect" if SUSPECT.search(unit) else None
-    if not ordered:
+    if not ordered and not (notice and actions[0].lastgroup == "break_"):
         return None, "no_heading"
     if len(actions) != 1:
         return None, "actions"
@@ -116,6 +118,13 @@ def classify(unit, number, ordered):
     kind = actions[0].lastgroup.removesuffix("_")
     if kind != "break" and not OBJECT.search(unit):
         return None, "object"
+
+    if kind == "break":
+        until = unit.find("до", actions[0].end())
+        days = [(m, d) for m, d in days if m.start() > until]
+        times = [(m, t) for m, t in times if m.start() > until]
+        if until < 0 or not days:
+            return None, "no_end"
 
     # В формуле «с ... на ...» исходная дата не является вторым ответом.
     lead = unit[:days[0][0].start()]
@@ -147,13 +156,14 @@ def scan(pages):
         )
         texts.append(compact(separated))
     marks = [(i, m.end()) for i, text in enumerate(texts) for m in RULING.finditer(text)]
+    notice = not marks and re.search(r"(?:объявление|извещение)оперерыве", texts[0][:500])
     start, position = marks[-1] if marks else (0, 0)
     uncertain = set()
     targets = []
     for i in range(start, len(texts)):
         body = texts[i][position if i == start else 0:]
         for unit in body.split(";"):
-            target, pending = classify(unit, i + 1, bool(marks))
+            target, pending = classify(unit, i + 1, bool(marks), notice)
             if pending:
                 uncertain.add(pending)
             if target:

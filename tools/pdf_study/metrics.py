@@ -103,7 +103,14 @@ def summarize(batches, audited, answers):
         totals["open"] += flagged
         reason = exclusion(batch, audited)
         if reason:
-            count((), results, doc.pages)  # Контроль происхождения и за пределами оценки.
+            # Дополнительно считаем полноту на согласованных пунктах неполных актов.
+            # Ответ вне этих пунктов ещё нельзя объявлять ложным.
+            partial = reason == "partial"
+            stats = count(ref.events if partial else (), results, doc.pages)
+            if partial:
+                for kind, row in stats.items():
+                    for key in ("expected", "correct", "missed", "referred"):
+                        report[kind]["partial_" + key] += row[key]
             totals["excluded_" + reason] += 1
             for f in results:
                 totals[("outside_checks_" if f.reason else "outside_automatic_") + f.kind] += 1
@@ -131,6 +138,8 @@ def show(part, label, report, totals, output):
     for kind in sorted(report.keys() | set(KINDS)):
         row = report[kind]
         if (row["correct"] + row["missed"] + row["referred"] != row["expected"]
+                or row["partial_correct"] + row["partial_missed"]
+                + row["partial_referred"] != row["partial_expected"]
                 or row["correct"] + row["extra"] != row["automatic"]):
             raise ValueError("Нарушен баланс ответов")
         print("RESULT", part, label, kind, {k: v for k, v in sorted(row.items()) if v}, file=output)
