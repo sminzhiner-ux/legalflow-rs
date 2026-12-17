@@ -57,12 +57,13 @@ jobs:
             /manifest.csv
             /schedule.csv
             /pdf/
-      - name: Check evidence in development cases
+      - name: Compare frozen rules on development and held-out cases
         if: github.event_name != 'pull_request'
         run: |
+          test "$(git rev-parse HEAD:tools/pdf_study)" = 6e79fbab3109a746b0e021db6b97f600bff0c7e2
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g --log-driver=none \
             -v "$PWD/published/pdf:/corpus/pdf:ro" \
             -v "$PWD/published/manifest.csv:/corpus/manifest.csv:ro" \
             -v "$PWD/published/schedule.csv:/corpus/schedule.csv:ro" \
-            pdf-study study.py 2>/dev/null
+            pdf-study study.py --include-control 2>/dev/null
