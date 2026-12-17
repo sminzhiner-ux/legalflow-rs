@@ -111,6 +111,8 @@ def classify(unit, number, ordered, notice):
         return None, "indirect" if SUSPECT.search(unit) else None
     if not ordered and not (notice and actions[0].lastgroup == "break_"):
         return None, "no_heading"
+    if any(word in unit for word in ("вслучае", "если", "приусловии")):
+        return None, "condition"
     if len(actions) != 1:
         return None, "actions"
     if not days:

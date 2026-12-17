@@ -1,9 +1,10 @@
 """Приёмочные ситуации. Оба варианта получают страницы одних и тех же PDF."""
 
+from collections import Counter
 from datetime import date, time
 import unittest
 
-from extract import recognize
+from extract import additional_forms, recognize
 from reader import read_pdf
 from reference import Target, read_again, verify
 from test_example import pdf
@@ -96,9 +97,19 @@ class Cases:
 
 
 class Orders(Cases, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.summary = Counter()
+
+    @classmethod
+    def tearDownClass(cls):
+        print("SYNTH shared", dict(sorted(cls.summary.items())))
+
     def check(self, body, *expected, cause=None, heading="ОПРЕДЕЛИЛ:"):
         pages = read_pdf(pdf(heading + "\n" + body))
         self.assertEqual(len(pages), 1)
+        self.summary["review" if cause else "positive" if expected else "negative"] += 1
+        self.summary.update(kind for kind, _, _ in expected)
         for dictionary in (False, True):
             with self.subTest(dictionary=dictionary):
                 events = recognize(pages, dictionary=dictionary)
@@ -118,6 +129,7 @@ class Orders(Cases, unittest.TestCase):
         self.assertEqual(recognize(pages, dictionary=False), [])
         event, = recognize(pages, dictionary=True)
         self.assertEqual((event.kind, event.day, event.at), hearing("move", 30, 11))
+        self.assertEqual(additional_forms(event.quote), "participle")
         self.assertIsNone(event.previous)
         self.assertIsNone(event.zone)
 

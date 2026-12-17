@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from corpus import groups, inventory, load, require, split
-from extract import recognize
+from extract import additional_forms, recognize
 from metrics import KINDS, exclusion, show, summarize
 from reference import Target, read_again, verify
 
@@ -37,6 +37,7 @@ def compare(part, sample, root, output):
     audited = audit(part, sample, root, output)
     batches = groups(sample)
     exact = {}
+    forms = Counter()
     for dictionary in (False, True):
         label = "dictionary" if dictionary else "basic"
         answers = {}
@@ -53,10 +54,16 @@ def compare(part, sample, root, output):
             for event in (auto & Counter(audited[key].events)).elements():
                 matches[key, event] += 1
         exact[label] = matches
+        if dictionary:
+            for key, event in (matches - exact["basic"]).elements():
+                match = next(f for f in answers[key] if not f.reason
+                             and Target(f.kind, f.page, f.day, f.at) == event)
+                forms[additional_forms(match.quote)] += 1
         show(part, label, *summarize(batches, audited, answers), output=output)
     for a, b in (("dictionary", "basic"), ("basic", "dictionary")):
         diff = Counter(event.kind for _, event in (exact[a] - exact[b]).elements())
         print("SUMMARY", part, "only", a, {k: diff[k] for k in KINDS}, file=output)
+    print("SUMMARY", part, "new_forms", dict(sorted(forms.items())), file=output)
 
 
 def main(output):

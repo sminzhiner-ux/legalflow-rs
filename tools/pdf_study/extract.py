@@ -42,7 +42,7 @@ ACTION = {
 OBJECTS = {"заседание", "слушание", "разбирательство", "рассмотрение"}
 IGNORE = re.compile(
     r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству\w*|"
-    r"отказ\w*|отклон\w*|если|вправе|может|предлаг\w*)\b|"
+    r"отказ\w*|отклон\w*|вправе|может|предлаг\w*)\b|"
     r"без\s+(?:удовлетворения|рассмотрения)|"
     r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен)"
 )
@@ -89,6 +89,18 @@ def paragraphs(pages):
         for clause in BOUNDARY.split(page):
             if clause.strip():
                 yield number, clause.strip(), bool(marks), bool(notice)
+
+
+def additional_forms(quote):
+    """По каким группам слов отличается покрытие цитаты, без выдачи самих слов."""
+    words = set(re.findall("[а-я]+", quote.lower().replace("ё", "е")))
+    verbs, nouns = vocabulary(False)
+    expanded_verbs, expanded_nouns = vocabulary(True)
+    verb = bool(words & (expanded_verbs.keys() - verbs.keys()))
+    noun = bool(words & (expanded_nouns - nouns))
+    if verb:
+        return "both" if noun else "participle"
+    return "noun" if noun else "neither"
 
 
 def action(text, dictionary):
@@ -159,6 +171,8 @@ def event(kind, number, quote, text, ordered):
 
     if not ordered:
         return check("Не найдена резолютивная часть")
+    if re.search(r"\b(?:если|в случае|при условии)\b", text):
+        return check("Распоряжение зависит от условия")
     if kind == "conflict":
         return check("Несколько распоряжений в одном предложении")
     if kind == "break":
