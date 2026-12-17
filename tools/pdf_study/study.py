@@ -41,7 +41,7 @@ def main():
         label = "dictionary" if dictionary else "basic"
         answers = {d.key: recognize(d.pages, dictionary=dictionary) for d in sample}
         show(part, label, *summarize(batches, audited, answers))
-        causes = Counter(f.reason for doc in sample for f in answers[doc.key] if f.reason)
+        causes = Counter(f.reason for batch in batches for f in answers[batch[0].key] if f.reason)
         print("SUMMARY", part, label, "checks", dict(sorted(causes.items())))
 
 

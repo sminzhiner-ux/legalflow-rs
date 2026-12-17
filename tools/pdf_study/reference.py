@@ -37,18 +37,20 @@ DATE = re.compile(
     r"(?<!\d)[«\"]?(\d{1,2})[»\"]?(?:[./-](\d{1,2})[./-]|("
     + "|".join(MONTHS) + r"))((?:19|20)\d\d)(?!\d)"
 )
-CLOCK = re.compile(
-    r"(?<![\d.])(\d{1,2})(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])(\d\d)(?!\d|[./-]\d)"
-)
+CLOCK = re.compile(r"(?<!\d)(\d{1,2})(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])(\d\d)(?!\d)")
 RULING = re.compile(r"(?:определил|постановил|решил)[аио]?:?")
 ACTIONS = re.compile(
-    r"(?P<move>отложить|перенести|изменить(?:дату|время))"
-    r"|(?P<cancel>отменить|снятьсрассмотрения)"
-    r"|(?P<break_>объявить(?:в.{0,70}?)?перерыв|перерывобъявить)"
-    r"|(?P<set>назначить)"
+    r"(?P<move>отложить|перенести|изменить(?:дату|время)|(?:отложен|перенесен)[оаы])"
+    r"|(?P<cancel>отменить|отменен[оаы]|снятьсрассмотрения)"
+    r"|(?P<break_>объяв(?:ить|лен)(?:в.{0,70}?)?перерыв|перерывобъяв(?:ить|лен))"
+    r"|(?P<set>назначить|назначен[аоы])"
 )
 OBJECT = re.compile(r"заседани|слушани|разбирательств|рассмотрени")
-BLOCKED = re.compile(r"просит|отказать|безудовлетворения|неподлежит|возразил|просьб")
+BLOCKED = re.compile(
+    r"просит|просил|просят|прошу|отказат|отклонить|безудовлетворения|неподлежит|возразил|"
+    r"просьб|был[оаи]назначен|не(?:назначить|перенести|отложить|отменить|объявить)|"
+    r"отменить(?:ранее)?(?:вынесенное)?(?:судебное)?(?:определение|решение|постановление)"
+)
 # В том числе неразобранные и неразмеченные акты с возможным распоряжением.
 SUSPECT = re.compile(r"назнач|отлож|перен[ое]|отмен|объяв\w{0,15}перерыв|возобнов|снять|перерывдо")
 
@@ -67,7 +69,7 @@ def moments(page):
         except ValueError:
             continue
     for match in CLOCK.finditer(page):
-        if any(m.start() <= match.start() < m.end() for m, _ in days):
+        if any(m.start() < match.end() and match.start() < m.end() for m, _ in days):
             continue
         try:
             times.append((match, time(*map(int, match.groups()))))
@@ -76,11 +78,14 @@ def moments(page):
     return days, times
 
 
-def near(day, clock, text):
+def near(day, clock, text, kind):
     a, b = sorted((day, clock), key=lambda m: m.start())
+    between = text[a.end():b.start()]
+    if kind == "break":
+        between = between.removesuffix("до")
     return bool(re.fullmatch(
-        r"(?:года|год|г|минуты?|мин|мск|в|к|на|по|местному|времени|часов|[().,;_-])*",
-        text[a.end():b.start()],
+        r"(?:года|год|г|минуты?|мин|мск|в|к|на|по|местному|времени|часов|[().,_-])*",
+        between,
     ))
 
 
@@ -101,44 +106,64 @@ def uncertainty(pages):
     return "link"
 
 
+def classify(unit, number, ordered):
+    """В одном пункте допускаем только одну надёжно связанную цель."""
+    if BLOCKED.search(unit):
+        return None, False
+    actions = list(ACTIONS.finditer(unit))
+    days, times = moments(unit)
+    obj = OBJECT.search(unit) or "перерыв" in unit
+    if not obj:
+        return None, False
+    if not actions:
+        return None, bool(SUSPECT.search(unit) or (days and times))
+    if not ordered or len(actions) != 1 or not days:
+        return None, True
+    kind = actions[0].lastgroup.removesuffix("_")
+    if kind != "break" and not OBJECT.search(unit):
+        return None, True
+
+    # В формуле «с ... на ...» исходная дата не является вторым ответом.
+    lead = unit[:days[0][0].start()]
+    if kind == "move" and (lead.endswith("с") or re.search(r"назначенн.{1,3}на$", lead)):
+        if len(days) != 2:
+            return None, True
+        left, right = days[0][0], days[1][0]
+        if not unit[left.end():right.start()].endswith("на"):
+            return None, True
+        days = days[1:]
+        times = [(m, t) for m, t in times if m.start() > right.end()]
+    if len(days) != 1 or len(times) > 1:
+        return None, True
+    day, value = days[0]
+    if not times and kind == "cancel":
+        return Target(kind, number, value, None), False
+    if not times or not near(day, times[0][0], unit, kind):
+        return None, True
+    return Target(kind, number, value, times[0][1]), False
+
+
 def scan(pages):
-    """Отметить и сомнительные случаи, даже если в CSV и в выдаче их нет."""
-    texts = [compact(p) for p in pages]
-    whole = "\f".join(texts)
-    marks = list(RULING.finditer(whole))
-    start = marks[-1].end() if marks else 0
-    orders = list(ACTIONS.finditer(whole, start))
-    possible = False
+    """В том числе пункты без меток рядом с уже подтверждёнными."""
+    texts = []
+    for page in pages:
+        separated = re.sub(
+            r"(?<=[.!?])\s+(?=[А-ЯЁ][а-яё]{3,}|\d{1,2}[.)]\s)|\n\s*(?=\d{1,2}[.)]\s)",
+            ";", page,
+        )
+        texts.append(compact(separated))
+    marks = [(i, m.end()) for i, text in enumerate(texts) for m in RULING.finditer(text)]
+    start, position = marks[-1] if marks else (0, 0)
+    uncertain = False
     targets = []
-    offset = 0
-    for number, text in enumerate(texts, 1):
-        days, times = moments(text)
-        for day, value in days:
-            pos = offset + day.start()
-            if pos < start:
-                continue
-            before = whole[max(start, pos - 450):pos]
-            clocks = [at for m, at in times if near(day, m, text)]
-            if OBJECT.search(before) and clocks:
-                possible = True
-            action = next((a for a in reversed(orders) if a.end() <= pos), None)
-            if not action or pos - action.end() > 400:
-                continue
-            context = whole[max(start, action.start() - 90):pos]
-            kind = action.lastgroup.removesuffix("_")
-            if kind != "break" and not OBJECT.search(context):
-                continue
-            possible = True
-            if not marks or BLOCKED.search(context) or whole[:action.start()].endswith("не"):
-                continue
-            if kind == "cancel" and not clocks:
-                clocks = [None]
-            if len(clocks) == 1:
-                targets.append(Target(kind, number, value, clocks[0]))
-        offset += len(text) + 1
-    tail = whole[start:]
-    possible |= bool(SUSPECT.search(tail) and (OBJECT.search(tail) or "перерыв" in tail))
-    return tuple(targets), possible
+    for i in range(start, len(texts)):
+        body = texts[i][position if i == start else 0:]
+        for unit in body.split(";"):
+            target, pending = classify(unit, i + 1, bool(marks))
+            uncertain |= pending
+            if target:
+                targets.append(target)
+    return tuple(targets), uncertain
 
 
 def read_again(data):
@@ -178,8 +203,8 @@ def verify(pages, other, labels):
         reason = "label_context"
     elif Counter(primary) != Counter(secondary):
         reason = "disagreement"
-    elif not primary and (maybe or maybe_other):
-        reason = "uncertain"
+    elif maybe or maybe_other:
+        reason = "partial" if primary else "uncertain"
     else:
         reason = None
     return Audit(primary, checked, supported, reason)

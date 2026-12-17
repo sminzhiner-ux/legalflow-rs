@@ -38,7 +38,7 @@ ACTION = {
 OBJECTS = {"заседание", "слушание", "разбирательство", "рассмотрение"}
 IGNORE = re.compile(
     r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству\w*|"
-    r"отказ\w*|если|вправе|может|предлаг\w*)\b|без\s+удовлетворения|"
+    r"отказ\w*|отклон\w*|если|вправе|может|предлаг\w*)\b|без\s+удовлетворения|"
     r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен)"
 )
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -89,7 +89,8 @@ def action(text, dictionary):
     actions, nouns = vocabulary(dictionary)
     words = re.findall("[а-я]+", text)
     if IGNORE.search(text) or re.search(
-        r"\b(?:отменить|назначить|отложить)\s+(?:определение|решение|экспертизу|исполнение)\b",
+        r"\b(?:отменить|назначить|отложить)\s+(?:(?:ранее|вынесенное|судебное)\s+)*"
+        r"(?:определение|постановление|решение|экспертизу|исполнение)\b",
         text,
     ):
         return None
@@ -131,6 +132,14 @@ def clocks(text, days):
     for m in HOUR.finditer(text):
         if any(day.start() < m.end() and day.end() > m.start() for day, _ in days):
             continue
+        left = text[:m.start()]
+        if re.search(r"(?:№|\bзал[ае]?|\bкаб\.?|\bдел[уао])\s*$", left):
+            continue
+        if re.search("[.-]", m[0]) and "ч" not in m[0]:
+            if not re.search(r"\b(?:в|на|до)\s*$", left) and not re.match(
+                r"\s*(?:ч|мин)", text[m.end():]
+            ):
+                continue
         result.append((m, time(int(m[1]), int(m[2]))))
     return result
 
