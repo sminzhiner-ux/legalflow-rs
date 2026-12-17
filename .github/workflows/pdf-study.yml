@@ -19,6 +19,10 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated image without court data
         run: docker build -t pdf-study tools/pdf_study
+      - name: Check fictitious PDFs and evaluation
+        run: |
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 1g pdf-study -m unittest discover -v
       - name: Read two pinned FrameBank dictionary tables
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -49,8 +53,8 @@ jobs:
       - name: Check evidence in development cases
         run: |
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
-            --pids-limit 64 --memory 1g -v "$PWD/published:/corpus:ro" pdf-study study.py 2>/dev/null
-      - name: Check fictitious PDFs and evaluation
-        run: |
-          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
-            --pids-limit 64 --memory 1g pdf-study -m unittest discover -v
+            --pids-limit 64 --memory 1g --log-driver=none \
+            -v "$PWD/published/pdf:/corpus/pdf:ro" \
+            -v "$PWD/published/manifest.csv:/corpus/manifest.csv:ro" \
+            -v "$PWD/published/schedule.csv:/corpus/schedule.csv:ro" \
+            pdf-study study.py 2>/dev/null

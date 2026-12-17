@@ -4,10 +4,16 @@ from datetime import date, time
 from corpus import Copy, groups, split
 from reader import read_pdf
 from reference import Target, read_again, verify
-from test_example import ORDER, pdf
+from test_example import ORDER, pdf, romashka
 
 
 class AuditTest(unittest.TestCase):
+    def test_romashka(self):
+        data = romashka()
+        result = verify(read_pdf(data), read_again(data), [])
+        self.assertIsNone(result.exclusion)
+        self.assertEqual(result.events, (Target("move", 2, date(2030, 1, 30), time(11)),))
+
     def test_unmarked_positive_and_negative(self):
         data = pdf("ООО «Ромашка» просит отложить заседание на 5 февраля 2030 г.",
                    "О П Р Е Д Е Л И Л:\n" + ORDER)
