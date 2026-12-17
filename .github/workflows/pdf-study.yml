@@ -19,6 +19,21 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated image without court data
         run: docker build -t pdf-study tools/pdf_study
+      - name: Read two pinned FrameBank dictionary tables
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: olesar/framebank
+          ref: e60da2a38f645db21c55aa0e7ff9730e92e7e2ca
+          persist-credentials: false
+          path: dictionary
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /framebank_dict_cx.txt
+            /framebank_dict_cx_items.txt
+      - name: Check verbs and time roles without court data
+        run: |
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 1g -v "$PWD/dictionary:/dictionary:ro" pdf-study framebank.py
       - name: Read pinned published copies
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -31,11 +46,11 @@ jobs:
             /manifest.csv
             /schedule.csv
             /pdf/
-      - name: Check inventory and freeze split
+      - name: Check evidence in development cases
         run: |
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g -v "$PWD/published:/corpus:ro" pdf-study study.py 2>/dev/null
-      - name: Check fictitious PDF
+      - name: Check reference on fictitious PDFs
         run: |
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
-            --pids-limit 64 --memory 1g pdf-study -m unittest discover -v
+            --pids-limit 64 --memory 1g pdf-study -m unittest -v test_reference

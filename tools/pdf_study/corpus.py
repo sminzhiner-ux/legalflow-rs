@@ -10,6 +10,13 @@ import re
 from reader import read_pdf
 
 
+# Прогон 49980005677 до подбора правил. Только общие отпечатки состава.
+EXPECTED = {
+    "dev": "04b8bcf98d80b06c7257e6c1bee22fcefde5fae83744415ccd589a8552fce359",
+    "control": "47c73863b6af4530e89669f8548cd03530ec5c68165681021547ff55f91609ba",
+}
+
+
 @dataclass(frozen=True)
 class Copy:
     key: str
@@ -99,6 +106,7 @@ def fingerprint(docs):
 def inventory(docs):
     groups(docs)  # В том числе проверка пересечений до разделения.
     for part, copies in split(docs).items():
+        require(fingerprint(copies) == EXPECTED[part])
         print(part, fingerprint(copies), flush=True)
         print(part, "cases pdf pages read_failures extra_copies",
               len({d.case for d in copies}), len(copies), sum(d.count for d in copies),
