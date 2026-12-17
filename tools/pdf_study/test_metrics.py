@@ -44,5 +44,5 @@ class Scoring(unittest.TestCase):
         answers = {k: [self.good] for k in "abcd"}
         report, totals = summarize([docs[:2], [docs[2]], [docs[3]]], audited, answers)
         self.assertEqual((report["set"]["correct"], report["set"]["extra"]), (1, 1))
-        self.assertEqual((totals["copies"], totals["outside_automatic"], totals["negative"]),
+        self.assertEqual((totals["copies"], totals["outside_automatic_set"], totals["negative"]),
                          (1, 1, 1))

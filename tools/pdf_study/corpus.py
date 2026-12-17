@@ -103,11 +103,11 @@ def fingerprint(docs):
     return sha256(repr(keys).encode()).hexdigest()
 
 
-def inventory(docs):
+def inventory(docs, output):
     groups(docs)  # В том числе проверка пересечений до разделения.
     for part, copies in split(docs).items():
         require(fingerprint(copies) == EXPECTED[part])
-        print(part, fingerprint(copies), flush=True)
+        print(part, fingerprint(copies), file=output)
         print(part, "cases pdf pages read_failures extra_copies",
               len({d.case for d in copies}), len(copies), sum(d.count for d in copies),
-              sum(not d.pages for d in copies), len(copies) - len(groups(copies)), flush=True)
+              sum(not d.pages for d in copies), len(copies) - len(groups(copies)), file=output)

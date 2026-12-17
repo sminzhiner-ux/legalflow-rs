@@ -30,6 +30,7 @@ class Audit:
     checked: int
     supported: int
     exclusion: str | None
+    doubts: frozenset[str] = frozenset()
 
 
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -38,7 +39,7 @@ DATE = re.compile(
     + "|".join(MONTHS) + r"))((?:19|20)\d\d)(?!\d)"
 )
 CLOCK = re.compile(r"(?<!\d)(\d{1,2})(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])(\d\d)(?!\d)")
-RULING = re.compile(r"(?:определил|постановил|решил)[аио]?:?")
+RULING = re.compile(r"(?:определил|постановил|решил)[аио]?(?::|(?=\d{1,2}[.)]))")
 ACTIONS = re.compile(
     r"(?P<move>отложить|перенести|изменить(?:дату|время)|(?:отложен|перенесен)[оаы])"
     r"|(?P<cancel>отменить|отменен[оаы]|снятьсрассмотрения)"
@@ -93,54 +94,47 @@ def by_page(pages):
     return [moments(compact(p)) for p in pages]
 
 
-def uncertainty(pages):
-    text = "\f".join(compact(p) for p in pages)
-    marks = list(RULING.finditer(text))
-    if not marks:
-        return "no_heading"
-    tail = text[marks[-1].end():]
-    if not ACTIONS.search(tail):
-        return "indirect"
-    if not CLOCK.search(tail):
-        return "no_clock"
-    return "link"
-
-
 def classify(unit, number, ordered):
     """В одном пункте допускаем только одну надёжно связанную цель."""
     if BLOCKED.search(unit):
-        return None, False
+        return None, None
     actions = list(ACTIONS.finditer(unit))
     days, times = moments(unit)
     obj = OBJECT.search(unit) or "перерыв" in unit
     if not obj:
-        return None, False
+        return None, None
     if not actions:
-        return None, bool(SUSPECT.search(unit) or (days and times))
-    if not ordered or len(actions) != 1 or not days:
-        return None, True
+        if days and times:
+            return None, "no_verb"
+        return None, "indirect" if SUSPECT.search(unit) else None
+    if not ordered:
+        return None, "no_heading"
+    if len(actions) != 1:
+        return None, "actions"
+    if not days:
+        return None, "no_day"
     kind = actions[0].lastgroup.removesuffix("_")
     if kind != "break" and not OBJECT.search(unit):
-        return None, True
+        return None, "object"
 
     # В формуле «с ... на ...» исходная дата не является вторым ответом.
     lead = unit[:days[0][0].start()]
     if kind == "move" and (lead.endswith("с") or re.search(r"назначенн.{1,3}на$", lead)):
         if len(days) != 2:
-            return None, True
+            return None, "no_new_day"
         left, right = days[0][0], days[1][0]
         if not unit[left.end():right.start()].endswith("на"):
-            return None, True
+            return None, "old_day"
         days = days[1:]
         times = [(m, t) for m, t in times if m.start() > right.end()]
     if len(days) != 1 or len(times) > 1:
-        return None, True
+        return None, "alternatives"
     day, value = days[0]
     if not times and kind == "cancel":
-        return Target(kind, number, value, None), False
+        return Target(kind, number, value, None), None
     if not times or not near(day, times[0][0], unit, kind):
-        return None, True
-    return Target(kind, number, value, times[0][1]), False
+        return None, "link" if times else "no_clock"
+    return Target(kind, number, value, times[0][1]), None
 
 
 def scan(pages):
@@ -154,13 +148,14 @@ def scan(pages):
         texts.append(compact(separated))
     marks = [(i, m.end()) for i, text in enumerate(texts) for m in RULING.finditer(text)]
     start, position = marks[-1] if marks else (0, 0)
-    uncertain = False
+    uncertain = set()
     targets = []
     for i in range(start, len(texts)):
         body = texts[i][position if i == start else 0:]
         for unit in body.split(";"):
             target, pending = classify(unit, i + 1, bool(marks))
-            uncertain |= pending
+            if pending:
+                uncertain.add(pending)
             if target:
                 targets.append(target)
     return tuple(targets), uncertain
@@ -207,4 +202,4 @@ def verify(pages, other, labels):
         reason = "partial" if primary else "uncertain"
     else:
         reason = None
-    return Audit(primary, checked, supported, reason)
+    return Audit(primary, checked, supported, reason, frozenset(maybe | maybe_other))
