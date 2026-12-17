@@ -1,8 +1,5 @@
 name: PDF study
 on:
-  push:
-    branches: [feat/23-pdf-study]
-    paths: ['tools/pdf_study/**', '.github/workflows/pdf-study.yml']
   pull_request:
     paths: ['tools/pdf_study/**', 'examples/pdf-study/**', '.github/workflows/pdf-study.yml']
   workflow_dispatch:
@@ -28,7 +25,7 @@ jobs:
             --pids-limit 64 --memory 1g -v "$PWD/examples/pdf-study/romashka.pdf:/demo.pdf:ro" \
             pdf-study -m unittest discover -v
       - name: Read two pinned FrameBank dictionary tables
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: olesar/framebank
@@ -40,12 +37,12 @@ jobs:
             /framebank_dict_cx.txt
             /framebank_dict_cx_items.txt
       - name: Check verbs and time roles without court data
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         run: |
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g -v "$PWD/dictionary:/dictionary:ro" pdf-study framebank.py
       - name: Read pinned published copies
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: sminzhiner-ux/legalflow-kad-examples
@@ -58,7 +55,7 @@ jobs:
             /schedule.csv
             /pdf/
       - name: Reproduce the published aggregate counts on both sets
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         run: |
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g --log-driver=none \
