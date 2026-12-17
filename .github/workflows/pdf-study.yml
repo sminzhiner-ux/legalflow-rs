@@ -1,0 +1,41 @@
+name: PDF study
+on:
+  push:
+    branches: [feat/23-pdf-study]
+    paths: ['tools/pdf_study/**', '.github/workflows/pdf-study.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  study:
+    name: PDF / Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare isolated image without court data
+        run: docker build -t pdf-study tools/pdf_study
+      - name: Read pinned published copies
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: sminzhiner-ux/legalflow-kad-examples
+          ref: c1ccc6a011b911089b756930a8cc4c05885f43ac
+          persist-credentials: false
+          path: published
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /manifest.csv
+            /schedule.csv
+            /pdf/
+      - name: Check inventory and freeze split
+        run: |
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 1g -v "$PWD/published:/corpus:ro" pdf-study study.py 2>/dev/null
+      - name: Check fictitious PDF
+        run: |
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 1g pdf-study -m unittest discover -v
