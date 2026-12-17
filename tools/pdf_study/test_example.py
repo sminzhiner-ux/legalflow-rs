@@ -9,6 +9,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 from reader import read_pdf
+from demo import demo
 
 
 def pdf(*pages):
@@ -31,18 +32,15 @@ ORDER = ("Перенести судебное заседание с 28 янва�
 
 
 def romashka():
-    return pdf(
-        "Д-011/2030. ООО «Ромашка».\n"
-        "Заседание назначено на 28 января 2030 года в 10:00.\n"
-        "Ответчик просит отложить заседание на 5 февраля 2030 года в 15:00.",
-        "ОПРЕДЕЛИЛ:\n" + ORDER,
-    )
+    return demo()
 
 
 class Example(unittest.TestCase):
     def test_move_from_pdf(self):
         pages = read_pdf(romashka())
         self.assertEqual(len(pages), 2)
+        self.assertIn("Д-011/2030", pages[0])
+        self.assertIn("5 февраля 2030 года в 15:00", " ".join(pages[0].split()))
         self.assertIn(ORDER, pages[1])
 
         from extract import recognize

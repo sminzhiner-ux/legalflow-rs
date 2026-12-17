@@ -19,6 +19,21 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated image without court data
         run: docker build -t pdf-study tools/pdf_study
+      - name: Create only the two fictitious pages
+        run: |
+          mkdir demo
+          docker run --rm --network none --read-only --cap-drop=ALL pdf-study demo.py > demo/romashka.pdf
+          docker run --rm --network none --read-only --cap-drop=ALL --user "$(id -u):$(id -g)" \
+            -v "$PWD/demo:/demo" --entrypoint pdftoppm pdf-study -png -r 110 /demo/romashka.pdf /demo/page
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fictional-demo
+          path: |
+            demo/romashka.pdf
+            demo/page-1.png
+            demo/page-2.png
+          if-no-files-found: error
+          retention-days: 1
       - name: Check fictitious PDFs and evaluation
         run: |
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
