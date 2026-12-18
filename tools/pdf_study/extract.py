@@ -68,6 +68,8 @@ def event(order, previous):
         return Finding(kind, number, quote, reason=reason, continuation=order.continuation,
                        prefix=order.prefix, note=order.note)
 
+    if order.disputed_note:
+        return check("Неясно, относится ли сноска к этому заседанию")
     if order.conditional:
         return check("Распоряжение зависит от условия")
     if not order.ordered:

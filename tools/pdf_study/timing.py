@@ -80,7 +80,7 @@ RESUMPTION = re.compile(
     r"|\bпосле окончания перерыва судебное заседание продолжено $"
 )
 APPOINTED = re.compile(
-    r"\bсудебное (?:заседание|разбирательство) (?:назначено|отложено) на $"
+    r"\bсудебное (?:заседание|разбирательство) (?:назначено на|отложено (?:на|до)) $"
 )
 
 
@@ -116,12 +116,23 @@ def source_date(pages, order):
         elif record or (SOURCE_DAY.search(left) and (local or not subjects)):
             group = candidates
         elif (order.kind == "break" and local
+              and re.search(r"\b(?:объявление о перерыве|уведомление об объявлении перерыва) $", left)
               and re.match(r"(?: года)? в судебном заседании\b", text[m.end():])):
             group = candidates
-        elif not local and not subjects and APPOINTED.search(left):
+        elif not local and not subjects and (plan := APPOINTED.search(left)):
             if re.search(r"\b(?:ошибочн\w*|по мнению|полага\w*|счита\w*|со слов|не подтвержд\w*)"
                          r"[^.;]{0,80}$", left):
                 return None
+            # Для цепочки нужна ссылка на определение именно в ранее назначенный день.
+            if len(scheduled) == 1 and "отложено" in plan[0]:
+                reference = left[:plan.start()]
+                match = re.search(r"\bопределением [^.;]{1,80} от ([\d./-]+) $", reference)
+                if match and DAY.fullmatch(match[1]):
+                    try:
+                        if dates(match[1])[0][1] in scheduled:
+                            scheduled.clear()
+                    except ValueError:
+                        return None
             group = scheduled
         else:
             continue
@@ -129,6 +140,10 @@ def source_date(pages, order):
             group.add(dates(m[0])[0][1])
         except ValueError:
             return None
+    # Объявление давнего перерыва без даты самого заседания не доказывает,
+    # какое из слушаний теперь отложено.
+    if resumed and not candidates:
+        return None
     values = resumed or candidates or scheduled
     return next(iter(values)) if len(values) == 1 else None
 

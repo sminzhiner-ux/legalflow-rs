@@ -20,6 +20,7 @@ HEADING = re.compile(
 )
 # Сохраняем разделители между связанными фразами, чтобы цитата была дословной.
 BOUNDARY = re.compile(
+    r'(?<=[»”"])\s+(?=(?:Настоящее )?Определение может быть обжаловано\b)|'
     r"(?<=[;!?])\s+|(?<=\.)\s+"
     r"(?=[А-ЯЁ][а-яё]{2,}\b|В\s|На\s|По\s|(?:ООО|АО|ПАО|ИП)\b|\d{1,2}[.)](?:\s+|[А-ЯЁ]))|"
     r"\n[ \t]*(?=\d{1,2}[.)](?:\s+|[А-ЯЁ]))"
@@ -128,6 +129,7 @@ class Order:
     continuation: str | None = None
     prefix: str | None = None
     note: tuple[int, str] | None = None
+    disputed_note: bool = False
 
 
 # На новой странице допускается только явное продолжение оборванной фразы.
@@ -219,14 +221,27 @@ def merged_hearing(pages, first, pos, disposition):
                 yield Order("set", number, quote, True, bool(CONDITION.search(text)))
 
 
+# В таблице Poppler читает строки слева направо. У частей одной графы могут
+# оказаться соседние ячейки, а номер дела может переноситься после дефиса.
+REGISTER_COLUMN = re.compile(
+    r"\bдата (?:[а-я() /]{1,90} )?продолжения (?:[а-я() /]{1,90} )?судебного "
+    r"(?:[а-я() /]{1,90} )?заседания (?:[а-я() /]{1,90} )?после перерыва\b"
+)
+DOCKET_START = re.compile(r"\b[аaд]\d* *-")
+DOCKET_END = re.compile(r"\b\d+ */ *\d{4}\b")
+
+
 def register_row(page, text):
     """Только однострочный реестр с одним делом и заголовком нужной графы."""
-    marker = "дата продолжения судебного заседания после перерыва"
-    if not REGISTER.search(text) or marker not in text:
+    if len(page) >= 3500 or not REGISTER.search(text):
         return False
-    row = text.partition(marker)[2]
-    return (len(CASE_NUMBER.findall(row)) == 1 and not IGNORE.search(row)
-            and not NEW_ORDER.search(row) and len(page) < 3500)
+    column = REGISTER_COLUMN.search(text)
+    if not column:
+        return False
+    row = text[column.end():]
+    return (len(DOCKET_START.findall(row)) == len(DOCKET_END.findall(row)) == 1
+            and DOCKET_START.search(row).end() <= DOCKET_END.search(row).start()
+            and not IGNORE.search(row) and not NEW_ORDER.search(row))
 
 
 def dated_point(clause, page, known):
@@ -235,14 +250,22 @@ def dated_point(clause, page, known):
         return None
     header = HEADER.match(page)
     tail = page[header.end():]
-    start, end = next(spans(tail))
+    parts = iter(spans(tail))
+    start, end = next(parts)
+    if INSTEAD.search(clause):
+        # Не теряем отказ даже при неизвестной шапке или повторе предмета.
+        following = next(parts, None)
+        if following and REVISION.match(normalize(tail[following[0]:following[1]])):
+            end = following[1]
+        right = normalize(tail[start:end])
+        if (IGNORE.search(clause) or PAST.search(clause)) and REVISION.search(right):
+            return tail[start:end].strip(), header.end() + end
     target = set(CASE_NUMBER.findall(normalize(page[:header.end() + end])))
     if target and (len(target) != 1 or target != known):
         return None
     quote = tail[start:end].strip()
     right = normalize(quote)
-    if (not quote or IGNORE.search(right) or DISPUTE.search(right)
-            or CONDITION.search(right)):
+    if not quote or IGNORE.search(right) or CONDITION.search(right):
         return None
     if redated(clause, right) or (
         INSTEAD.search(clause) and revision_of_hearing(clause + " " + right)
@@ -332,34 +355,37 @@ def orders(pages, dictionary):
             yield Order(kind, number, quote, ordered, bool(conditional), extra)
 
 
-def hearing_note(pages, order, stars):
-    """Сноска может следовать за отдельным пунктом либо на следующей странице."""
-    page = pages[order.page - 1]
-    _, _, tail = page.partition(order.quote)
-    for number, part in enumerate((tail, *pages[order.page:order.page + 1]), order.page):
-        marker = re.search(r"(?<!\*)" + re.escape(stars) + r"\s*Условием\b", part, re.I)
-        if not marker:
-            continue
-        if number > order.page:
-            current = set(CASE_NUMBER.findall(normalize(page)))
-            others = set(CASE_NUMBER.findall(normalize(part[:marker.start()])))
-            if others and (len(others) != 1 or current != others):
-                return None
-        body = part[marker.start():]
-        start, end = next(spans(body))
-        text = body[start:end].strip()
-        if FOOTNOTE.match(normalize(text)):
-            return number, text
-        break
-    return None
+def qualify_footnote(pages, order):
+    """Маркер бывает и рядом с часами на второй странице распоряжения."""
+    page, quote = order.page, order.quote
+    if "*" not in quote and order.continuation:
+        page, quote = page + 1, order.continuation
+    ref = re.search(r"\*+", quote)
+    if not ref:
+        return order
+    before, _, after = pages[page - 1].partition(quote)
+    source = normalize(" ".join((*pages[:page - 1], before, quote[:ref.start()])))
+    current = set(CASE_NUMBER.findall(source))
+    suffix = quote[ref.start():]
+    # Ищем именно * или **. Условие для иной пометки отношения к дате не имеет.
+    pattern = re.compile(r"(?<!\*)" + re.escape(ref[0]) + r"\s*Условием\b", re.I)
+    for number, part in enumerate((suffix + after, *pages[page:page + 1]), page):
+        for marker in pattern.finditer(part):
+            body = part[marker.start():]
+            start, end = next(spans(body))
+            text = body[start:end].strip()
+            if not FOOTNOTE.match(normalize(text)):
+                continue
+            target = set(CASE_NUMBER.findall(normalize(part[:marker.start() + end])))
+            if target and (len(target) != 1 or current != target):
+                return replace(order, disputed_note=True)
+            embedded = number == page and marker.start() + end <= len(suffix)
+            return replace(order, conditional=True, note=None if embedded else (number, text))
+    return order
 
 
 def instructions(pages, dictionary):
     for order in orders(pages, dictionary):
-        if order.kind in ("set", "move") and "*" in order.quote:
-            mark = re.search(r"\*+", order.quote)[0]
-            if any(m[1] == mark for m in FOOTNOTE.finditer(normalize(order.quote))):
-                order = replace(order, conditional=True)
-            elif note := hearing_note(pages, order, mark):
-                order = replace(order, conditional=True, note=note)
+        if order.kind in ("set", "move"):
+            order = qualify_footnote(pages, order)
         yield order

@@ -19,7 +19,7 @@ REASONS = (
     "Не установлена новая дата", "Несколько возможных дат", "Несколько указаний времени",
     "Не установлено время до минуты", "Неясна связь даты и времени", "Указано несколько залов",
     "Несколько указаний часового пояса", "Неясно смещение относительно Москвы",
-    "Оборвано указание часового пояса",
+    "Оборвано указание часового пояса", "Неясно, относится ли сноска к этому заседанию",
 )
 
 
@@ -80,7 +80,8 @@ def claim(f, pages):
     note = getattr(f, "note", None)
     if note is not None:
         number, quote = note
-        require(f.reason == CONDITION and number in (f.page, f.page + 1))
+        last = f.page + int(bool(getattr(f, "continuation", None)))
+        require(f.reason == CONDITION and f.page <= number <= last + 1)
         detail["note"] = position(pages, number, quote)
     prefix = getattr(f, "prefix", None)
     if prefix is not None:
