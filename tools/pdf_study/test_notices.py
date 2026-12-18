@@ -414,3 +414,23 @@ class PublishedForms(unittest.TestCase):
                      "был объявлен перерыв до 13 часов 30 минут 28.01.2030"):
             self.one("move", "В судебном заседании " + past + ".\n"
                      + ORDER + "Отложить судебное заседание на 30.01.2030 в 16:00.", previous=None)
+
+    def test_short_ruling_identifies_the_postponed_hearing_in_the_next_sentence(self):
+        for subject in (" дела", "", " рассмотрения заявления"):
+            self.one("move", "Суд выносит протокольное определение об отложении" + subject +
+                     ". Судебное разбирательство по делу возобновится в судебном заседании "
+                     "30.01.2030 в 16:00 МСК+1, зал 3.02.", room="3.02", zone="МСК+1")
+
+    def test_two_different_note_markers_in_one_order(self):
+        left = ORDER + "Назначить судебное заседание по иску ООО «Ромашка»* на 30.01.2030 в"
+        right = "16:00 МСК+1, зал 3.02.**"
+        notes = ("* Условием для получения копии является заявление.\n"
+                 "** Условием для завершения предварительного заседания и открытия судебного "
+                 "заседания в вышеуказанное время является согласие сторон.")
+        for parts in ((left, right, notes), (left + " " + right, notes)):
+            for events, pages in self.results(*parts):
+                event, = events
+                self.assertIn("услови", event.reason)
+                self.assertIn("завершения", event.note[1])
+                self.assertNotIn("получения", event.note[1])
+                self.assertEqual(assess([], events, pages)["claims"][0]["note"]["page"], len(parts))
