@@ -139,8 +139,6 @@ def continuation(kind, clause, page, known):
     if kind not in ("set", "move", "break") or not re.search(r"\d{4}", clause):
         return None
     header = HEADER.match(page)
-    if known and set(CASE_NUMBER.findall(normalize(header[0]))) - known:
-        return None
     tail = page[header.end():]
     start, end = next(spans(tail))
     duty = OBLIGATION.search(tail, start, end)
@@ -150,9 +148,15 @@ def continuation(kind, clause, page, known):
     text = normalize(quote)
     if not text:
         return None
+    # Упоминание чужого дела во вводной части не связывает с ним распоряжение.
+    # Если далее есть номер, у него должно быть одно надёжное соответствие.
+    target = set(CASE_NUMBER.findall(normalize(header[0]))) | set(CASE_NUMBER.findall(text))
+    source = set(CASE_NUMBER.findall(clause)) or known
+    if target and (len(source) != 1 or target != source):
+        return None
     if clause.endswith(",") and CONDITION.match(text):
         return None if second_hearing(clause, text) else quote
-    if DISPUTE.search(text) or (known and set(CASE_NUMBER.findall(text)) - known):
+    if DISPUTE.search(text):
         return None
     # После оборванного «(МСК +» цифра и скобка завершают пояс, не пункт.
     if (re.search(r"\(мск\s*(?:[+\-−–]|плюс|минус)$", clause)
@@ -238,6 +242,7 @@ def instructions(pages, dictionary):
                            or (short and RECORD.search(clause)))
             extra = None
             if i == len(pieces) and number < len(pages):
-                extra = continuation(kind, text, pages[number], known)
+                current = set(CASE_NUMBER.findall(normalize(pages[number - 1])))
+                extra = continuation(kind, text, pages[number], known | current)
             conditional = CONDITION.search(text) or (extra and CONDITION.match(normalize(extra)))
             yield Order(kind, number, quote, ordered, bool(conditional), extra)
