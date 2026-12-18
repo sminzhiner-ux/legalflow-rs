@@ -183,3 +183,68 @@ class Continuation(unittest.TestCase):
         for events in self.answers("В заседании 28.01.2030 объявлен перерыв до 30.01.2030 в 16:00.\n"
                                    "После перерыва суд заслушал представителя и рассмотрел дело."):
             self.assertFalse(any(not f.reason for f in events))
+
+    def test_first_hearing_with_condition_in_the_same_sentence(self):
+        body = ("Назначить предварительное заседание на 30.01.2030 в 16:00, а в случае\n"
+                "отсутствия возражений судебное заседание провести 30.01.2030 в 16:10.")
+        for events in self.answers(ORDER + body):
+            first, other = events
+            self.assertEqual((first.kind, first.at, first.day), ("set", CLOCK, DAY))
+            self.assertNotIn("16:10", first.quote)
+            self.assertIn("услови", other.reason)
+            self.assertIn("16:10", other.quote)
+            self.assertNotIn("16:00", other.quote)
+
+    def test_rejected_proposals_and_cancellations(self):
+        for text in (
+            "Ходатайство ответчика перенести заседание на 30.01.2030 в 16:00 не удовлетворять.",
+            "Просьбу отложить заседание до 30.01.2030 оставить без удовлетворения.",
+            "Судебный приказ от 30.01.2030, вынесенный без судебного заседания, отменить.",
+            "Решение от 30.01.2030, вынесенное в судебном заседании, отменить.",
+            "Назначить дело к рассмотрению в порядке упрощенного производства судьей суда.",
+            "В порядке подготовки к судебному разбирательству предложить истцу\n"
+            "провести сверку расчетов не позднее 30.01.2030 в 16:00 (при наличии долга).",
+        ):
+            with self.subTest(text=text):
+                for events in self.answers(ORDER + text):
+                    self.assertEqual(events, [])
+
+    def test_negative_and_unrelated_continuation(self):
+        self.warning(FIRST + "\nЗаседание не будет продолжено 30.01.2030 в 16:00.",
+                     "break", "не будет продолжено")
+        for events in self.answers(ORDER + "Объявить перерыв в заседании по заявлению № 1.\n"
+                                   "Заседание по заявлению № 2 будет продолжено 30.01.2030 в 16:00."):
+            self.assertTrue(events)
+            self.assertFalse(any(not e.reason for e in events))
+            self.assertNotIn("№ 2", events[0].quote)
+        for events in self.answers("Ранее в судебном заседании по делу № Д-011/2030\n"
+                                   "объявлен перерыв до 30.01.2030 в 16:00."):
+            self.assertEqual(events, [])
+
+    def test_relative_zone_words_and_incomplete_offset(self):
+        self.fact("Назначить заседание на 30.01.2030 в 16:00 (МСК плюс 1 час).",
+                  "set", zone="МСК+1")
+        self.fact("Назначить заседание на 30.01.2030 в 16:00 (МСК минус 1 час).",
+                  "set", zone="МСК-1")
+        self.warning("Назначить заседание на 30.01.2030 в 16:00 (МСК плюс час).",
+                     "set", "МСК плюс час")
+
+    def test_addresses_and_next_duty(self):
+        self.fact("В судебном заседании объявлен перерыв до 16 часов 00 минут 30.01.2030\n"
+                  "(зал № 2). ООО «Ромашка» направить отзыв от 25.01.2030.",
+                  "break", heading="ПРОТОКОЛЬНОЕ ОПРЕДЕЛЕНИЕ\n", room="2")
+        for place, room in (("пр. Луговой, д. 5, каб.218", "218"), ("зал с/з № 405", "405"),
+                            ("зал (каб.) № 204", "204"), ("зал №\n5", "5")):
+            with self.subTest(place=place):
+                self.fact(f"Назначить заседание на 30.01.2030 в 16:00, {place}.", "set", room=room)
+        self.fact("Отложить заседание на 30.01.2030 в 16:00.\n"
+                  "Судебное заседание состоится по адресу: 000000, пер. Луговой, д. 1,\n"
+                  "зал № 7. Телефон (1111) 00-00-00.", "move", room="7")
+
+    def test_distinguish_different_times_on_both_sides_of_break(self):
+        self.warning("Объявить перерыв до 30.01.2030 в 16:00.\n"
+                     "Заседание будет продолжено 30.01.2030 в 17:00.", "break", "17:00")
+
+    def test_unrelated_deadline_does_not_supply_continuation(self):
+        self.warning("Объявить перерыв в заседании, представить документы до 30.01.2030 в 16:00.",
+                     "break", "представить документы")

@@ -68,12 +68,21 @@ class Measure(unittest.TestCase):
     def test_first_phrase_can_be_the_marked_warning(self):
         before = "Суд объявил перерыв."
         after = "Заседание будет продолжено 30.01.2030 в 16:00."
-        label = dict(LABEL, action="break", anchor=after, signal=before)
+        label = dict(LABEL, action="break", anchor=before + " " + after, signal=before)
         check = Finding("break", 1, before, reason=FLAG)
         pages = (before + " " + after,)
         self.assertEqual(assess([label], [check], pages)["outcome"], ["referred"])
         wrong = Finding("break", 1, before, DAY, AT)
         self.assertEqual(assess([label], [wrong], pages)["outcome"], ["missed"])
+
+    def test_other_break_on_the_same_page(self):
+        past = "Объявлен перерыв до 12:00."
+        new = "После перерыва заседание будет продолжено 30.01.2030 в 16:00."
+        label = dict(LABEL, action="break", anchor=new, signal="Объявлен перерыв")
+        check = Finding("break", 1, past, reason=FLAG)
+        record = assess([label], [check], (past + " " + new,))
+        self.assertEqual(record["outcome"], ["missed"])
+        self.assertEqual(record["claims"][0]["state"], "unrelated")
 
     def test_read_failure_load_and_fields(self):
         wrong = Finding("set", 1, ONE, DAY, AT, zone="Москва", previous=DAY)
