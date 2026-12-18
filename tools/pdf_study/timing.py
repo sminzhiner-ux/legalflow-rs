@@ -5,18 +5,19 @@ import re
 
 from language import (
     AFTER, CASE_NUMBER, DISPUTE, DISPUTED_DATE, EDITION, FIX, HOUR, ISSUED,
-    POST_NOTICE, POST_PROTOCOL, REGISTER, different_subjects, normalize, revision_of_hearing,
+    POST_NOTICE, POST_PROTOCOL, PROTOCOL_NOTICE, REGISTER, different_subjects, normalize,
+    revision_of_hearing,
 )
 
 
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 DAY = re.compile(
-    r"(?<!\d)[«\"]?(\d{1,2})[»\"]?(?:\s*[./-]\s*(\d{1,2})\s*[./-]|\s*("
+    r'(?<!\d)(?:[«"“„]\s*)?(\d{1,2})(?:\s*[»"“”])?(?:\s*[./-]\s*(\d{1,2})\s*[./-]|\s*('
     + "|".join(MONTHS) + r")\s*)\s*((?:19|20)\d\d)(?!\d)"
 )
 ROOM = re.compile(
     r"\b(?:зал[ае]?\.?(?:\s+(?:(?:судебн\w+ )?заседани[яй]|с/з|\(каб\.\)))?|"
-    r"(?:каб(?:инет[ае]?)?|кб|помещение(?=\s*№))\.?)"
+    r"(?:каб(?:инет[ае]?)?|кб|помещение(?=\s*№)|(?<=, )помещение)\.?)"
     r"\s*№?\s*(\d+(?:[./-]\d+)*[а-яa-z]?)\b(?![./-]\d)"
 )
 
@@ -54,10 +55,15 @@ def rooms(text):
     matches = list(ROOM.finditer(text))
     result = set()
     for i, m in enumerate(matches):
-        if (i and m[0].startswith("каб") and matches[i - 1][0].startswith("зал")
-                and text[matches[i - 1].end():m.start()].strip() == "("
-                and text[m.end():].lstrip().startswith(")")):
-            continue
+        if m[0].startswith("каб"):
+            if re.search(r"\bпомощник(?:а)? судьи\b[^()№\d;]{0,60}$", text[:m.start()]):
+                continue
+            if i and matches[i - 1][0].startswith("зал"):
+                between = text[matches[i - 1].end():m.start()].strip()
+                tail = text[m.end():].lstrip()
+                if ((between == "(" and tail.startswith(")"))
+                        or (between == "," and re.match(r", этаж \d+\b", tail))):
+                    continue
         result.add(m[1])
     return result
 
@@ -71,6 +77,18 @@ SOURCE_DAY = re.compile(
 RECORD_TITLE = re.compile(
     r"протокол(?:предварительного)?судебногозаседания"
     r"(?:\(протокольноеопределение\))?(?:город|г\.)[а-я-]+(?:дело[№а-яa-z0-9/-]*)?$"
+)
+
+
+MINUTES_DATE = re.compile(
+    r"(?:^|арбитражныйсуд[а-я-]+(?:области|края|округа))протокольноеопределение$|"
+    r"протоколсудебногозаседания\(выписка\)$|"
+    r"выпискаизпротокола(?:\(протокольноеопределение\))?судебногозаседания"
+    r"(?:поделу№[аaд][\d/-]+)?(?:город|г\.)[а-я-]+(?:дело№[аaд][\d/-]+)?$"
+)
+PARTY_ACTION = re.compile(
+    r"^(?: года| г\.)? (?:устно |письменно )?(?:заявлен\w*|представлен\w*|поступил\w*|"
+    r"обсуждал\w*|допрошен\w*|подан\w*)\b"
 )
 
 
@@ -101,7 +119,8 @@ def source_date(pages, order):
     for m in DAY.finditer(text):
         left = text[max(0, m.start() - 135):m.start()]
         # Допустимы дата самого протокола и указание в той же фразе, что и перерыв.
-        record = m.start() < 550 and (RECORD_TITLE.search(left.replace(" ", "")) or (
+        title = left.replace(" ", "")
+        record = m.start() < 550 and (RECORD_TITLE.search(title) or MINUTES_DATE.search(title) or (
             protocol and left.endswith("судебное заседание состоялось ")
             and not DISPUTE.search(text[:m.start()])
         ))
@@ -113,7 +132,8 @@ def source_date(pages, order):
             if subjects or re.search(r"\b(?:просит|просил[иа]?|не был|не) [^.]{0,45}$", left):
                 return None
             group = resumed
-        elif record or (SOURCE_DAY.search(left) and (local or not subjects)):
+        elif record or (SOURCE_DAY.search(left) and (local or not subjects)
+                        and not PARTY_ACTION.match(text[m.end():])):
             group = candidates
         elif (order.kind == "break" and local
               and re.search(r"\b(?:объявление о перерыве|уведомление об объявлении перерыва) $", left)
@@ -173,7 +193,7 @@ def reschedule(text, previous):
         return text.partition("редакции")[2], None, None
     if FIX.search(text) or revision_of_hearing(text):
         return substitute(text)
-    notice = POST_NOTICE.search(text) or POST_PROTOCOL.search(text)
+    notice = POST_NOTICE.search(text) or POST_PROTOCOL.search(text) or PROTOCOL_NOTICE.search(text)
     if notice:
         return text[notice.end():], previous, None
     issued = ISSUED.search(text)
@@ -246,6 +266,20 @@ def repeat_end(text, days, times):
     word = AFTER.search(text)
     return (word is not None and max(days[0][0].end(), times[0][0].end()) <= word.start()
             and word.end() <= min(days[1][0].start(), times[1][0].start()))
+
+
+def paired_move(text, day, times):
+    """Только два явно названных заседания на один день, с общим местом."""
+    if len(times) != 2 or different_subjects(text):
+        return False
+    (first, earlier), (second, later) = times
+    return bool(earlier < later and day.end() <= first.start()
+                and re.fullmatch(r"(?:\d{1,2}[.)] *)?перенести предварительное (?:судебное )?"
+                                 r"и (?:основное )?судебное заседани[ея] на ", text[:day.start()])
+                and re.fullmatch(r" (?:года |г\. )?в ", text[day.end():first.start()])
+                and re.fullmatch(r"(?: мин(?:ут[ыа]?)?\.?)? и в ", text[first.end():second.start()])
+                and not re.search(r"\b(?:или|либо|вместо|соответственно по|время|пояс[ау]?)\b",
+                                  text[second.end():]))
 
 
 def connected(text, kind, day, clock):

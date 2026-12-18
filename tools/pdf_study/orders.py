@@ -6,7 +6,8 @@ import re
 from language import (
     AFTER, CASE_NUMBER, CONDITION, DISPUTE, FIX, FOOTNOTE, HOUR, IGNORE, INSTEAD,
     ISSUED, ISSUED_SET, MERGED, MINUTES, NEXT_HEARING, PAST, PLACEMENT, POST_NOTICE,
-    PROTOCOL, RECESS, RECORD, REGISTER, RESUMED, REVISION, action, normalize, revision_of_hearing,
+    PROTOCOL, PROTOCOL_NOTICE, RECESS, RECORD, REGISTER, RESUMED, REVISION, action, normalize,
+    revision_of_hearing,
 )
 
 
@@ -21,12 +22,13 @@ HEADING = re.compile(
 # Сохраняем разделители между связанными фразами, чтобы цитата была дословной.
 BOUNDARY = re.compile(
     r'(?<=[»”"])\s+(?=(?:Настоящее )?Определение может быть обжаловано\b)|'
-    r"(?<=[;!?])\s+|(?<=\.)\s+"
+    r"(?<=[;!?])\s+|(?<=\.)\s+(?=\([Вв] соответствии с (?:п\.|пунктом))|(?<=\.)\s+"
     r"(?=[А-ЯЁ][а-яё]{2,}\b|В\s|На\s|По\s|(?:ООО|АО|ПАО|ИП)\b|\d{1,2}[.)](?:\s+|[А-ЯЁ]))|"
     r"\n[ \t]*(?=\d{1,2}[.)](?:\s+|[А-ЯЁ]))"
 )
 ADDRESS = re.compile(r"(?:\b(?:г(?:\.\s*[а-я])?|ул|д|пр|просп|пер|пл|наб|ш|стр|им|кв|оф|пом|корп|зд)\.|№)\s*$", re.I)
 ROOM_LABEL = re.compile(r"\b(?:зал[еа]?|кабинет[еа]?|каб\.)\s*$", re.I)
+STREET = re.compile(r"\b(?:ул\.|наб\.|пр-кт|пр\.)\s+(?:[А-ЯЁ][а-яё-]+\s+)?[А-ЯЁр]\.$")
 INITIALS = re.compile(r"\b[А-ЯЁ]\.\s*[А-ЯЁ]\.$")
 SURNAME = re.compile(r"[А-ЯЁ][а-яё-]{2,}\s+(?:на|в|до|с)\b")
 ALSO = re.compile(
@@ -111,7 +113,8 @@ def spans(page):
         if (ROOM_LABEL.search(left)
                 and re.fullmatch(r"\d{1,2}\.\s*", page[boundary.end():])):
             continue
-        if (ADDRESS.search(left) or (INITIALS.search(left) and SURNAME.match(page, boundary.end()))
+        if (ADDRESS.search(left) or STREET.search(page[max(start, boundary.start() - 48):boundary.start()])
+                or (INITIALS.search(left) and SURNAME.match(page, boundary.end()))
                 or re.fullmatch(r"\s*\d{1,2}\.", page[start:boundary.start()])):
             continue
         yield from separate_conditions(page, start, boundary.start())
@@ -347,7 +350,7 @@ def orders(pages, dictionary):
             )
             ordered = bool(marks or protocol or standalone or ISSUED.search(clause)
                            or (short and (RECORD.search(clause) or POST_NOTICE.search(clause)
-                                          or ISSUED_SET.search(clause))))
+                                          or PROTOCOL_NOTICE.search(clause) or ISSUED_SET.search(clause))))
             extra = None
             if i == len(pieces) and number < len(pages):
                 extra = continuation(kind, text, pages[number], known)

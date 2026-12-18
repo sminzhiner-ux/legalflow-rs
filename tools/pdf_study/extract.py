@@ -4,9 +4,11 @@ from dataclasses import dataclass
 from datetime import date, time
 import re
 
-from language import ISSUED_SET, additional_forms, normalize
+from language import ISSUED_SET, SERVICE, additional_forms, different_subjects, normalize
 from orders import instructions
-from timing import after_break, clocks, connected, dates, repeat_end, reschedule, rooms, source_date
+from timing import (
+    after_break, clocks, connected, dates, paired_move, repeat_end, reschedule, rooms, source_date,
+)
 
 
 @dataclass(frozen=True)
@@ -60,13 +62,13 @@ def timezone(text):
     return None, None
 
 
-def event(order, previous):
+def events(order, previous):
     kind, number, quote = order.kind, order.page, order.quote
     text = normalize(" ".join((order.prefix or "", quote, order.continuation or "")))
 
     def check(reason):
-        return Finding(kind, number, quote, reason=reason, continuation=order.continuation,
-                       prefix=order.prefix, note=order.note)
+        return [Finding(kind, number, quote, reason=reason, continuation=order.continuation,
+                        prefix=order.prefix, note=order.note)]
 
     if order.disputed_note:
         return check("Неясно, относится ли сноска к этому заседанию")
@@ -102,7 +104,7 @@ def event(order, previous):
         days, times = days[:1], times[:1]
     if len(days) != 1:
         return check("Несколько возможных дат")
-    if len(times) > 1:
+    if len(times) > 1 and not (kind == "move" and paired_move(text, days[0][0], times)):
         return check("Несколько указаний времени")
     if not times and kind != "cancel":
         return check("Не установлено время до минуты")
@@ -114,9 +116,10 @@ def event(order, previous):
     zone, reason = timezone(text)
     if reason:
         return check(reason)
-    return Finding(kind, number, quote, days[0][1], times[0][1] if times else None,
-                   previous, zone, next(iter(places), None), continuation=order.continuation,
-                   prefix=order.prefix)
+    return [Finding(kind, number, quote, days[0][1], moment,
+                    previous, zone, next(iter(places), None), continuation=order.continuation,
+                    prefix=order.prefix)
+            for _, moment in times or [(None, None)]]
 
 
 def recognize(pages: tuple[str, ...], *, dictionary: bool) -> list[Finding]:
@@ -124,4 +127,15 @@ def recognize(pages: tuple[str, ...], *, dictionary: bool) -> list[Finding]:
     previous = None
     if len(orders) == 1 and orders[0].kind in ("break", "move"):
         previous = source_date(pages, orders[0])
-    return [event(order, previous) for order in orders]
+    found = [event for order in orders for event in events(order, previous)]
+    # Поручение о вручении того же извещения не удваивает назначение.
+    if len(found) > 1 and any(SERVICE.match(normalize(f.quote)) for f in found):
+        if not different_subjects(normalize(" ".join(pages))):
+            def appointment(f):
+                return f.kind, f.day, f.at, f.zone, f.room
+
+            scheduled = {appointment(f) for f in found
+                         if not f.reason and not SERVICE.match(normalize(f.quote))}
+            return [f for f in found if not SERVICE.match(normalize(f.quote))
+                    or appointment(f) not in scheduled]
+    return found

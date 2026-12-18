@@ -25,7 +25,7 @@ IGNORE = re.compile(
     r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству(?:ет|ют|ем|ю|ешь|ете|я)|ходатайствовал[аи]?|"
     r"отказ\w*|отклон\w*|вправе|предлаг\w*|не\s+удовлетвор\w*)\b|"
     r"без\s+(?:удовлетворения|рассмотрения)|"
-    r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен|провести|продолж)"
+    r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен|провести|продолж|известить)"
 )
 
 
@@ -86,6 +86,15 @@ POST_PROTOCOL = re.compile(
     r"(?:(?!изготовление|исполнение|вынесение|оглашение|объявление)[^;]){1,720}? )?"
     r"отложено протокольным определением на\b"
 )
+PROTOCOL_NOTICE = re.compile(
+    r"\b(?:предварительное )?судебное заседание (?:по делу (?:№ *)?[аaд]\d*-[\d/-]+ )?"
+    r"протокольным определением отложено на\b"
+)
+SERVICE = re.compile(
+    r"^(?:\d{1,2}[.)] *)?(?:[а-я-]+(?: [а-я-]+){0,4} суду (?:г\. )?[^,;:]{1,75} )?"
+    r"известить лиц, участвующих в деле,? о назначении (?:предварительного )?судебного "
+    r"заседания (?:по делу (?:№ *)?[аaд]\d*-[\d/-]+ )?на (?=[«“\"\d])"
+)
 FOOTNOTE = re.compile(
     r"(?<!\*)(\*+)\s*условием (?:для )?завершения предварительного "
     r"(?:судебного )?заседания и открытия (?:судебного )?заседания\b"
@@ -113,8 +122,11 @@ PAST = re.compile(
     r"\b(?:ранее|прежде|был[оаи]?|уже)\b[^;]*?\b(?:объявлен\w*|отложен\w*|перенесен\w*)\b|"
     r"\b(?:объявлялся перерыв|перерыв был объявлен|после перерыва (?:суд|заседание продолжено))\b"
 )
+PERMISSION = re.compile(
+    r"\bсуд вправе завершить предварительное (?:судебное )?заседание и открыть судебное заседание\b"
+)
 CONDITION = re.compile(
-    r"\b(?:если|в (?:таком )?случае|при (?:условии|наличии|отсутствии|не ?явке|непоступлении|готовности|соблюдении условий))\b"
+    PERMISSION.pattern + r"|\b(?:если|в (?:таком )?случае|при (?:условии|наличии|отсутствии|не ?явке|непоступлении|готовности|соблюдении условий))\b"
 )
 FIX = re.compile(r"\bисправить\b.{0,55}?\b(?:опечатк\w*|описку|ошибк\w*)\b")
 WHEN = re.compile(
@@ -195,7 +207,8 @@ HEARING_ABOUT = re.compile(
 )
 NEXT_HEARING = re.compile(
     r"\b(?:состоится|открыто|провести|назначить|назначается|начато рассмотрение|"
-    r"будет рассмотрен[оа]?|(?:может быть |будет )?проведено|"
+    r"будет рассмотрен[оа]?|может быть рассмотрено в судебном заседании|"
+    r"(?:может быть |будет )?проведено|"
     r"рассмотрен[оа]? по существу|открыть судебное заседание)(?:\b|(?=\d))"
 )
 RECORD = re.compile(r"\bотложено на\b.{0,190}\bпротокольно\b")
@@ -219,6 +232,8 @@ def action(text, dictionary, protocol, context="", replacement=False, *, notice=
     words = re.findall("[а-я]+", text)
     # В названии предмета ходатайства отказ исходит от истца, не от суда.
     decision = text.replace("по ходатайству об отказе от иска", "по ходатайству")
+    if PERMISSION.search(decision) and HOUR.search(decision):
+        decision = PERMISSION.sub("суд", decision)
     if IGNORE.search(decision) or OTHER_OBJECT.search(text) or PAST.search(text):
         return None
     cancelled = CANCELLED_ACT.search(text)
@@ -227,7 +242,9 @@ def action(text, dictionary, protocol, context="", replacement=False, *, notice=
     if "упрощенного производства" in text and not re.search(r"\b(?:заседани|слушани)", text):
         return None
     if CONDITION.search(text) and re.search(r"\b(?:заседани|разбирательств)", text):
-        if NEXT_HEARING.search(text) and (HOUR.search(text) or re.search(r"\d{4}", text)):
+        # У ссылки на закон тоже бывает дата. Она не назначает слушание.
+        dated = re.sub(r"\b(?:закона|кодекса|постановления) от \d{1,2}[./-]\d{1,2}[./-]\d{4}", "", text)
+        if NEXT_HEARING.search(text) and (HOUR.search(dated) or re.search(r"\d{4}", dated)):
             return "set"
     if "может" in words:
         return None
@@ -237,8 +254,10 @@ def action(text, dictionary, protocol, context="", replacement=False, *, notice=
     if notice and not re.search(r"\b(?:ранее|прежде|было)\b", text):
         if ISSUED_SET.search(text):
             return "set"
-        if POST_NOTICE.search(text):
+        if POST_NOTICE.search(text) or PROTOCOL_NOTICE.search(text):
             return "move"
+    if context and SERVICE.match(text):
+        return "set"
     if protocol and POST_PROTOCOL.search(text):
         return "move"
     if correction(text, context, replacement):
