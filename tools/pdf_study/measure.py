@@ -39,14 +39,15 @@ def related(row, finding, pages):
         return False
     page = compact(pages[finding.page - 1])
     quote = compact(finding.quote)
-    keys = ["anchor"]
-    if finding.reason and row.get("signal"):
-        keys.append("signal")
-    for key in keys:
-        anchor = compact(row[key])
-        if anchor and page.count(anchor) == 1 and anchor in quote:
-            return True
-    return False
+    anchor = compact(row["anchor"])
+    if not anchor or page.count(anchor) != 1:
+        return False
+    if anchor in quote:
+        return True
+    # Короткая первая фраза только внутри размеченного объявления с продолжением.
+    signal = compact(row.get("signal", ""))
+    return bool(finding.reason and row["action"] == "break" and signal and
+                signal in anchor and page.count(signal) == 1 and signal in quote)
 
 
 def extra_fields(row, found):

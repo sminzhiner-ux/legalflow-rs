@@ -15,8 +15,14 @@ HEADING = re.compile(
 )
 # Сохраняем разделители между связанными фразами, чтобы цитата была дословной.
 BOUNDARY = re.compile(
-    r"(?<=[;!?])\s+|(?<!\b[гдГД]\.)(?<!\bул\.)(?<=\.)\s+"
-    r"(?=[А-ЯЁ][а-яё]{2,}\b|В\s|На\s|По\s|\d{1,2}[.)]\s+)|\n[ \t]*(?=\d{1,2}[.)]\s+)"
+    r"(?<=[;!?])\s+|(?<=\.)\s+"
+    r"(?=[А-ЯЁ][а-яё]{2,}\b|В\s|На\s|По\s|(?:ООО|АО|ПАО|ИП)\b|\d{1,2}[.)]\s+)|"
+    r"\n[ \t]*(?=\d{1,2}[.)]\s+)"
+)
+ADDRESS = re.compile(r"(?:\b(?:г|ул|д|пр|пер|пл|наб|ш|стр|им)\.|№)\s*$", re.I)
+ALSO = re.compile(
+    r",\s+(?:а\s+|и\s+)?(?=если\b|в\s+(?:таком\s+)?случае\b|при\s+(?:наличии|отсутствии|условии)\b)",
+    re.I,
 )
 ACTION = {
     "назначить": "set", "отложить": "move", "перенести": "move",
@@ -26,10 +32,11 @@ ACTION = {
 OBJECTS = {"заседание", "слушание", "разбирательство", "рассмотрение"}
 IGNORE = re.compile(
     r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству\w*|"
-    r"отказ\w*|отклон\w*|вправе|предлаг\w*)\b|"
+    r"отказ\w*|отклон\w*|вправе|предлаг\w*|не\s+удовлетвор\w*)\b|"
     r"без\s+(?:удовлетворения|рассмотрения)|"
     r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен|провести|продолж)"
 )
+
 
 @cache
 def vocabulary(dictionary):
@@ -79,7 +86,7 @@ AFTER = re.compile(
     r"после перерыва (?:продолжить|возобновить))\b"
 )
 PAST = re.compile(
-    r"\b(?:ранее|прежде|был[оаи]?|уже) (?:\w+ ){0,4}(?:объявлен\w*|отложен\w*|перенесен\w*)\b|"
+    r"\b(?:ранее|прежде|был[оаи]?|уже)\b[^;]*?\b(?:объявлен\w*|отложен\w*|перенесен\w*)\b|"
     r"\b(?:объявлялся перерыв|перерыв был объявлен|после перерыва (?:суд|заседание продолжено))\b"
 )
 CONDITION = re.compile(
@@ -92,8 +99,9 @@ CORRECTION = re.compile(
 OTHER_OBJECT = re.compile(
     r"\b(?:отменить|назначить|отложить|провести) (?:(?:ранее|вынесенное|судебн\w*) )*"
     r"(?:определение|постановление|решение|экспертизу|исполнение|приказ|проверку)\b|"
-    r"\b(?:определение|постановление|решение|приказ)\b.{0,140}\bотменен[оа]?\b|"
-    r"\b(?:упрощенн\w* производств\w* без вызова|без проведения (?:судебного )?заседания)\b"
+    r"\b(?:определение|постановление|решение|приказ)\b.{0,140}\b(?:отменен[оа]?|отменить)\b|"
+    r"\b(?:упрощенн\w* производств\w* без вызова|без (?:проведения )?(?:судебного )?заседания)\b|"
+    r"\bпровести (?:сверку|экспертизу|осмотр|переговоры)\b"
 )
 PLACEMENT = re.compile(
     r"^(?:после (?:перерыва|отложения) )?(?:судебное )?"
@@ -110,6 +118,8 @@ def action(text, dictionary, protocol):
     actions, nouns = vocabulary(dictionary)
     words = re.findall("[а-я]+", text)
     if IGNORE.search(text) or OTHER_OBJECT.search(text) or PAST.search(text):
+        return None
+    if "упрощенного производства" in text and not re.search(r"\b(?:заседани|слушани)", text):
         return None
     if CONDITION.search(text) and re.search(r"\b(?:заседани|разбирательств)", text):
         if re.search(r"\b(?:состоится|открыто|провести|назначить)\b", text) and re.search(
@@ -153,9 +163,15 @@ def action(text, dictionary, protocol):
     return "conflict"
 
 
+SUBJECT = re.compile(r"\b(делу|заявлению|жалобе|спору) (?:№|номер) *([\w./-]*\w)")
+
+
 def linked(kind, clause, following):
     """Следующий самостоятельный пункт и следующая страница всегда отдельны."""
     if re.match(r"^\d+[.)]", following) or IGNORE.search(following):
+        return False
+    subjects = dict(SUBJECT.findall(clause))
+    if any(key in subjects and subjects[key] != value for key, value in SUBJECT.findall(following)):
         return False
     if kind == "break" and AFTER.search(following):
         return bool(re.match(r"^(?:судебное )?(?:заседание|разбирательство)|^после перерыва",
@@ -163,15 +179,30 @@ def linked(kind, clause, following):
     if kind == "move" and CORRECTION.search(clause):
         return following.startswith(("вместо ", "дату ", "следует читать"))
     return bool(PLACEMENT.match(following) and re.search(r"\b(?:зал|каб)", following)
-                and not re.search(r"\d{4}\b|\d:\d", following))
+                and not re.search(r"\b(?:19|20)\d{2}\b|\d:\d", following))
+
+
+def separate_conditions(page, start, end):
+    # «Назначить ... в 16:00, а при отсутствии возражений ... в 16:10».
+    for match in ALSO.finditer(page, start, end):
+        left = normalize(page[start:match.start()])
+        if (re.search(r"\b(?:назначить|провести)\b", left)
+                and re.search(r"\d{4}\b", left)
+                and re.search(r"\d{4}\b", page[match.end():end])):
+            yield start, match.start()
+            start = match.end()
+    yield start, end
 
 
 def spans(page):
     start = 0
     for boundary in BOUNDARY.finditer(page):
-        yield start, boundary.start()
+        left = page[max(start, boundary.start() - 12):boundary.start()]
+        if ADDRESS.search(left):
+            continue
+        yield from separate_conditions(page, start, boundary.start())
         start = boundary.end()
-    yield start, len(page)
+    yield from separate_conditions(page, start, len(page))
 
 
 @dataclass(frozen=True)

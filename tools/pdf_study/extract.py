@@ -29,7 +29,8 @@ HOUR = re.compile(
     r"(?<!\d)(\d{1,2})\s*(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])\s*(\d{2})(?!\d)"
 )
 ROOM = re.compile(
-    r"\b(?:зал[ае]?\.?(?:\s+(?:судебн\w+ )?заседани[яй])?|каб(?:инет[ае]?)?\.?)"
+    r"\b(?:зал[ае]?\.?(?:\s+(?:(?:судебн\w+ )?заседани[яй]|с/з|\(каб\.\)))?|"
+    r"каб(?:инет[ае]?)?\.?)"
     r"\s*№?\s*(\d+(?:[./-]\d+)*[а-яa-z]?)\b(?![./-]\d)"
 )
 MOSCOW = re.compile(r"\b(?:мск|по москве|московск\w* врем\w*|время московское)\b")
@@ -49,6 +50,8 @@ def timezone(text):
     zones = {place for place, pattern in PLACES.items() if re.search(pattern, text)}
     for m in MOSCOW.finditer(text):
         tail = text[m.end():].lstrip().replace("−", "-").replace("–", "-")
+        tail = re.sub(r"^плюс\b", "+", tail)
+        tail = re.sub(r"^минус\b", "-", tail)
         if not tail.startswith(("+", "-")):
             zones.add("Москва")
             continue
@@ -143,11 +146,15 @@ def after_break(text):
     marker = re.search(r"\bперерыв(?:е)?\b", text)
     if marker:
         text = text[marker.end():]
+    if re.search(r"\bне (?:будет|возобновится|продолжится)\b", text):
+        return None
     end = re.search(r"\bдо\s+", text)
     continued = AFTER.search(text)
     if continued and (not end or continued.start() < end.start()):
         return text[continued.end():]
-    if end:
+    if end and not re.search(
+        r"\b(?:представить|предоставить|направить|подать|срок|поступления)\b", text[:end.start()]
+    ):
         return text[end.end():]
     return None
 
@@ -175,13 +182,13 @@ def event(order, previous):
             if reason:
                 return check(reason)
         days = dates(text)
+        times = clocks(text, days)
         if len(days) > 1 and kind in ("set", "move"):
             # Дата обжалуемого решения не является датой предыдущего заседания.
             days = [(m, d) for m, d in days if not re.search(
                 r"\b(?:решение|решения|определение|постановление) [^,;]{0,90}\bот $",
                 text[:m.start()]
             )]
-        times = clocks(text, dates(text))
     except ValueError:
         return check("Невозможная дата или время")
     if not days:
