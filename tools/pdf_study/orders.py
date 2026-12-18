@@ -332,12 +332,12 @@ def orders(pages, dictionary):
             yield Order(kind, number, quote, ordered, bool(conditional), extra)
 
 
-def hearing_note(pages, order):
+def hearing_note(pages, order, stars):
     """Сноска может следовать за отдельным пунктом либо на следующей странице."""
     page = pages[order.page - 1]
     _, _, tail = page.partition(order.quote)
     for number, part in enumerate((tail, *pages[order.page:order.page + 1]), order.page):
-        marker = re.search(r"\*\s*Условием\b", part, re.I)
+        marker = re.search(r"(?<!\*)" + re.escape(stars) + r"\s*Условием\b", part, re.I)
         if not marker:
             continue
         if number > order.page:
@@ -357,8 +357,9 @@ def hearing_note(pages, order):
 def instructions(pages, dictionary):
     for order in orders(pages, dictionary):
         if order.kind in ("set", "move") and "*" in order.quote:
-            if FOOTNOTE.search(normalize(order.quote)):
+            mark = re.search(r"\*+", order.quote)[0]
+            if any(m[1] == mark for m in FOOTNOTE.finditer(normalize(order.quote))):
                 order = replace(order, conditional=True)
-            elif note := hearing_note(pages, order):
+            elif note := hearing_note(pages, order, mark):
                 order = replace(order, conditional=True, note=note)
         yield order
