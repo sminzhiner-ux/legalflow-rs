@@ -34,6 +34,13 @@ def target(row):
     return Target(row["action"], row["page"], date.fromisoformat(row["day"]), t)
 
 
+def same_event(row, finding):
+    """Только действие, страница и момент. Связь с цитатой проверяется отдельно."""
+    return bool(not finding.reason and row["action"] != "conditional"
+                and row["day"] and (row["at"] or row["action"] == "cancel")
+                and target(row) == Target(finding.kind, finding.page, finding.day, finding.at))
+
+
 def related(row, finding, pages):
     """Для сигнала допустима и заранее указанная фраза об объявлении перерыва."""
     if finding.page != row["page"]:
@@ -116,9 +123,7 @@ def assess(labels, findings, pages):
                     if f.reason != CONDITION or f.kind != row["kind"]:
                         continue
                 elif phase == "correct":
-                    if not row["day"] or (not row["at"] and row["action"] != "cancel"):
-                        continue
-                    if f.reason or target(row) != Target(f.kind, f.page, f.day, f.at):
+                    if not same_event(row, f):
                         continue
                     claims[j].update(extra_fields(row, f))
                 elif not f.reason or f.reason == CONDITION or f.kind != row["action"]:

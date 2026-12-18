@@ -356,13 +356,22 @@ def orders(pages, dictionary):
 
 
 def qualify_footnote(pages, order):
-    """Маркер бывает и рядом с часами на второй странице распоряжения."""
-    page, quote = order.page, order.quote
-    if "*" not in quote and order.continuation:
-        page, quote = page + 1, order.continuation
-    ref = re.search(r"\*+", quote)
-    if not ref:
-        return order
+    """Проверяем все пометки, включая стоящие рядом с часами на второй странице."""
+    parts = (order.quote, order.continuation or "")
+    saw_reference = False
+    for page, quote in enumerate(parts, order.page):
+        for ref in re.finditer(r"\*+", quote):
+            # Текст самих сносок не добавляет ссылок к распоряжению.
+            if re.match(r"\s*Условием\b", quote[ref.end():], re.I) and saw_reference:
+                break
+            saw_reference = True
+            checked = follow_mark(pages, order, page, quote, ref)
+            if checked is not None:
+                return checked
+    return order
+
+
+def follow_mark(pages, order, page, quote, ref):
     before, _, after = pages[page - 1].partition(quote)
     source = normalize(" ".join((*pages[:page - 1], before, quote[:ref.start()])))
     current = set(CASE_NUMBER.findall(source))
@@ -381,7 +390,7 @@ def qualify_footnote(pages, order):
                 return replace(order, disputed_note=True)
             embedded = number == page and marker.start() + end <= len(suffix)
             return replace(order, conditional=True, note=None if embedded else (number, text))
-    return order
+    return None
 
 
 def instructions(pages, dictionary):

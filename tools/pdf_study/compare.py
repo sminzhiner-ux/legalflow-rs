@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 from corpus import Copy, groups, require
 from extract import recognize
-from measure import assess, summarize
+from measure import assess, same_event, summarize
 from reader import read_pdf
 from reference import read_again, verify
 
@@ -32,6 +32,13 @@ def reference_status(pages, other, labels):
     marks = [{"Страница": r["page"], "Местная дата и время": r["day"] + "T" + r["at"]}
              for r in direct if r["at"]]
     return verify(pages, other, marks).exclusion or "complete"
+
+
+def unlinked(labels, findings, record):
+    """Только для разбора ошибок после зачёта. Никакого изменения ответов и баллов."""
+    extras = [f for f, c in zip(findings, record["claims"], strict=True) if c["state"] == "extra"]
+    return [i for i, (row, outcome) in enumerate(zip(labels, record["outcome"], strict=True))
+            if outcome == "missed" and any(same_event(row, f) for f in extras)]
 
 
 def compare(archive, baseline):
@@ -55,6 +62,9 @@ def compare(archive, baseline):
         labels = doc["labels"]
         for tag, found in (("before", before), ("after", after)):
             records[tag].append(assess(labels, found, pages))
+        record = records["after"][-1]
+        if indices := unlinked(labels, after, record):
+            record["unlinked"] = indices
         # Вспомогательный фильтр № 23 не определяет состав выборки.
         filter_counts[reference_status(pages, read_again(raw), labels)] += 1
 
