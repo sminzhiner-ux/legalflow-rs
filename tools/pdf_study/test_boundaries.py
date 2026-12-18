@@ -92,7 +92,7 @@ class Boundaries(unittest.TestCase):
             self.assertIsNone(e.continuation)
             self.assertIsNone(e.zone)
             self.assertIsNone(e.room)
-            self.assertTrue(e.reason)
+            self.assertEqual(e.reason, "Оборвано указание часового пояса")
 
     def test_source_is_not_the_date_of_a_different_order(self):
         for events in self.results(ORDER + BREAK + " в связи с определением\n"

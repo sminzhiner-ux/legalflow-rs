@@ -33,6 +33,8 @@ PLACES = {
 
 def timezone(text):
     """Сохраняем явное указание суда. По адресу или смещению время не пересчитываем."""
+    if text.endswith("(время"):
+        return None, "Оборвано указание часового пояса"
     if re.search(r"\([^()]*\bмск\s*$", text):
         return None, "Неясно смещение относительно Москвы"
     zones = {place for place, pattern in PLACES.items() if re.search(pattern, text)}
