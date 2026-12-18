@@ -119,6 +119,9 @@ def source_date(pages, order):
               and re.match(r"(?: года)? в судебном заседании\b", text[m.end():])):
             group = candidates
         elif not local and not subjects and APPOINTED.search(left):
+            if re.search(r"\b(?:ошибочн\w*|по мнению|полага\w*|счита\w*|со слов|не подтвержд\w*)"
+                         r"[^.;]{0,80}$", left):
+                return None
             group = scheduled
         else:
             continue
@@ -200,6 +203,8 @@ def after_break(text, previous):
     if re.search(r"\bне (?:будет|возобновится|продолжится|продолжить)\b", text):
         return None, None
     if register:
+        if re.search(r"\b(?:отмен\w*|аннулир\w*|снято с рассмотрения|не состоится)\b", text):
+            return None, None
         return text, previous
     end = re.search(r"\bдо\s+", text)
     continued = AFTER.search(text)

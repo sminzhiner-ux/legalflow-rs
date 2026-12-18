@@ -12,7 +12,8 @@ CASE_NUMBER = re.compile(r"\b[аaд]\d*-\d+/\d{4}\b")
 DISPUTE = re.compile(
     r"\b(?:заявлени\w*|жалоб\w*|спор\w*|иск[ау]?) "
     r"(?:(?:№|номер) *[\w./-]*\w|истца|ответчика|кредитора|должника|третьего лица|"
-    r"(?:ооо|ао|ип|пао) [«\"]?[\w-]+)|\bпо (?:иному|другому) \w+"
+    r"(?:ооо|ао|ип|пао) [«\"]?[\w-]+)|\bпо (?:иному|другому) \w+|"
+    r"\b(?:в рамках )?(?:(?:иного|другого) )?обособленн\w+ спор\w+"
 )
 ACTION = {
     "назначить": "set", "отложить": "move", "перенести": "move",
@@ -204,7 +205,9 @@ def normalize(quote):
 def action(text, dictionary, protocol, context="", replacement=False, *, notice=False):
     actions, nouns = vocabulary(dictionary)
     words = re.findall("[а-я]+", text)
-    if IGNORE.search(text) or OTHER_OBJECT.search(text) or PAST.search(text):
+    # В названии предмета ходатайства отказ исходит от истца, не от суда.
+    decision = text.replace("по ходатайству об отказе от иска", "по ходатайству")
+    if IGNORE.search(decision) or OTHER_OBJECT.search(text) or PAST.search(text):
         return None
     cancelled = CANCELLED_ACT.search(text)
     if cancelled and not HEARING_ABOUT.search(text[:cancelled.start()]):
