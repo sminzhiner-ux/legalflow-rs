@@ -1,0 +1,176 @@
+"""Даты, часы и направления замены. Время остаётся таким, как указал суд."""
+
+from datetime import date, time
+import re
+
+from language import AFTER, FIX, HOUR, ISSUED, normalize
+
+
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+DAY = re.compile(
+    r"(?<!\d)[«\"]?(\d{1,2})[»\"]?(?:\s*[./-]\s*(\d{1,2})\s*[./-]|\s*("
+    + "|".join(MONTHS) + r")\s*)\s*((?:19|20)\d\d)(?!\d)"
+)
+ROOM = re.compile(
+    r"\b(?:зал[ае]?\.?(?:\s+(?:(?:судебн\w+ )?заседани[яй]|с/з|\(каб\.\)))?|"
+    r"(?:каб(?:инет[ае]?)?|кб)\.?)"
+    r"\s*№?\s*(\d+(?:[./-]\d+)*[а-яa-z]?)\b(?![./-]\d)"
+)
+
+
+def dates(text):
+    result = []
+    for m in DAY.finditer(text):
+        d, mth, word, year = m.groups()
+        month = int(mth) if mth else MONTHS.index(word) + 1
+        result.append((m, date(int(year), month, int(d))))
+    return result
+
+
+def clocks(text, days):
+    result = []
+    for m in HOUR.finditer(text):
+        if any(day.start() < m.end() and day.end() > m.start() for day, _ in days):
+            continue
+        if any(room.start() < m.start() < room.end() for room in ROOM.finditer(text)):
+            continue
+        left = text[:m.start()]
+        if re.search(r"(?:№|\bзал[ае]?|\bкаб\.?|\bдел[уао])\s*$", left):
+            continue
+        if re.search("[.-]", m[0]) and "ч" not in m[0]:
+            if not re.search(r"\b(?:в|на|до)\s*$", left) and not re.match(
+                r"\s*(?:ч|мин)", text[m.end():]
+            ):
+                continue
+        result.append((m, time(int(m[1]), int(m[2]))))
+    return result
+
+
+def rooms(text):
+    """«Зал № 16 (кабинет 210)» обозначает место одного слушания."""
+    matches = list(ROOM.finditer(text))
+    result = set()
+    for i, m in enumerate(matches):
+        if (i and m[0].startswith("каб") and matches[i - 1][0].startswith("зал")
+                and text[matches[i - 1].end():m.start()].strip() == "("
+                and text[m.end():].lstrip().startswith(")")):
+            continue
+        result.add(m[1])
+    return result
+
+
+SOURCE_DAY = re.compile(
+    r"\b(?:в (?:судебном )?заседании(?: суда)?(?: от)?|судебное заседание состоялось|"
+    r"(?:из протокола|к протоколу)(?: судебного заседания)?(?: от)?)\s*$"
+)
+RECORD_TITLE = re.compile(
+    r"\bп\s*р\s*о\s*т\s*о\s*к\s*о\s*л судебного заседания\b"
+    r"(?: \(протокольное определение\))? (?:город|г\.) [а-я-]+(?: дело[ №а-яa-z0-9/-]*)?$"
+)
+DISPUTES = re.compile(
+    r"\b(?:заявлени\w*|жалоб\w*|спор\w*|иск[ау]?) (?:№|номер|[а-я]+ №|ооо |ао |ип )|"
+    r"\b(?:объединить дела|обособленн\w+ спор\w*|по (?:иному|другому) заявлению)\b"
+)
+
+
+def source_date(pages, order):
+    """Одна дата из другого вопроса по тому же номеру не определяет прежнее заседание."""
+    text = normalize(" ".join(pages[:order.page]))
+    if DISPUTES.search(text) or len(set(re.findall(r"\b[аaд]\d*-\d+/\d{4}", text))) > 1:
+        return None
+    candidates = set()
+    for m in DAY.finditer(text):
+        left = text[max(0, m.start() - 135):m.start()]
+        if SOURCE_DAY.search(left) or (m.start() < 550 and RECORD_TITLE.search(left)):
+            try:
+                candidates.add(dates(m[0])[0][1])
+            except ValueError:
+                return None
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def substitute(text):
+    # В формуле замены обе даты могут содержать собственный предлог «на».
+    _, sep, body = text.partition("вместо")
+    if not sep:
+        return text, None, "Неясно, какая дата заменяет прежнюю"
+    separator = re.search(r"\b(?:читать|считать)\b|[»\"]\s*(?:заменить )?на\s+[«\"]", body)
+    if not separator:
+        return text, None, "Неясно, какая дата заменяет прежнюю"
+    old = dates(body[:separator.start()])
+    if len(old) != 1:
+        return text, None, "Не установлена полная дата"
+    return body[separator.end():], old[0][1], None
+
+
+def reschedule(text, previous):
+    if FIX.search(text):
+        return substitute(text)
+    issued = ISSUED.search(text)
+    if issued:
+        text = text[issued.end():]
+    past = re.search(r"\bотложено на\b", text)
+    if past:
+        text = text[past.end():]
+    days = dates(text)
+    if not days:
+        return text, previous, None
+    first, day = days[0]
+    before = text[:first.start()]
+    if re.search(r"(?:\bс|назначенн\w*\s+на)\s*$", before):
+        if len(days) == 1:
+            return text, None, "Не установлена новая дата"
+        if len(days) == 2:
+            between = text[first.end():days[1][0].start()]
+            separators = list(re.finditer(r"\bна\s+", between))
+            if len(separators) == 2 and HOUR.match(between, separators[0].end()):
+                separators.pop(0)
+            if len(separators) == 1 and not re.search(r"\b(?:или|либо)\b", between):
+                return text[first.end()+separators[0].end():], day, None
+        return text, None, "Неясно, какая дата заменяет прежнюю"
+    return text, previous, None
+
+
+def after_break(text, previous):
+    # Ищем окончание перерыва, а не время начала заседания или дату протокола.
+    marker = re.search(r"\bперерыв(?:е)?\b", text)
+    if marker:
+        text = text[marker.end():]
+    if re.search(r"\bне (?:будет|возобновится|продолжится|продолжить)\b", text):
+        return None, None
+    end = re.search(r"\bдо\s+", text)
+    continued = AFTER.search(text)
+    if continued and (not end or continued.start() < end.start()):
+        return text[continued.end():], previous
+    if end and not re.search(
+        r"\b(?:представить|предоставить|направить|подать|срок|поступления)\b", text[:end.start()]
+    ):
+        start = re.search(r"\bс\s+(.+)$", text[:end.start()])
+        if start:
+            old = dates(start[1])
+            if len(old) == 1:
+                previous = old[0][1]
+        return text[end.end():], previous
+    return None, None
+
+
+def repeat_end(text, days, times):
+    """Два полных одинаковых указания до и после слов о продолжении."""
+    if len(days) != 2 or len(times) != 2:
+        return False
+    if days[0][1] != days[1][1] or times[0][1] != times[1][1]:
+        return False
+    word = AFTER.search(text)
+    return (word is not None and max(days[0][0].end(), times[0][0].end()) <= word.start()
+            and word.end() <= min(days[1][0].start(), times[1][0].start()))
+
+
+def connected(text, kind, day, clock):
+    a, b = sorted((day, clock), key=lambda m: m.start())
+    link = text[a.end():b.start()]
+    if len(link) > 60 or re.search(r"\b(?:представить|направить|срок|или|подать|отзыв|отправить)\b", link):
+        return False
+    if kind == "break" or not re.search(r"\bдо\b", link):
+        return True
+    return (kind == "move" and re.search(r"\bдо\s*$", text[:a.start()])
+            and re.fullmatch(r"\s*(?:года|г\.?)?\s*до\s*", link))

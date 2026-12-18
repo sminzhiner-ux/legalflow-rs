@@ -1,8 +1,12 @@
 """Границы распоряжения и связь соседних фраз. Здесь нет расчёта действующей даты."""
 
 from dataclasses import dataclass
-from functools import cache
 import re
+
+from language import (
+    AFTER, CONDITION, FIX, HOUR, IGNORE, ISSUED, MERGED, NEXT_HEARING,
+    PAST, PLACEMENT, PROTOCOL, RECESS, RECORD, action, normalize,
+)
 
 
 def spaced(word):
@@ -16,169 +20,44 @@ HEADING = re.compile(
 # Сохраняем разделители между связанными фразами, чтобы цитата была дословной.
 BOUNDARY = re.compile(
     r"(?<=[;!?])\s+|(?<=\.)\s+"
-    r"(?=[А-ЯЁ][а-яё]{2,}\b|В\s|На\s|По\s|(?:ООО|АО|ПАО|ИП)\b|\d{1,2}[.)]\s+)|"
-    r"\n[ \t]*(?=\d{1,2}[.)]\s+)"
+    r"(?=[А-ЯЁ][а-яё]{2,}\b|В\s|На\s|По\s|(?:ООО|АО|ПАО|ИП)\b|\d{1,2}[.)](?:\s+|[А-ЯЁ]))|"
+    r"\n[ \t]*(?=\d{1,2}[.)](?:\s+|[А-ЯЁ]))"
 )
 ADDRESS = re.compile(r"(?:\b(?:г|ул|д|пр|пер|пл|наб|ш|стр|им)\.|№)\s*$", re.I)
+INITIALS = re.compile(r"\b[А-ЯЁ]\.\s*[А-ЯЁ]\.$")
 ALSO = re.compile(
-    r",\s+(?:а\s+|и\s+)?(?=если\b|в\s+(?:таком\s+)?случае\b|при\s+(?:наличии|отсутствии|условии)\b)",
+    r",\s+(?:а\s+|и\s+)?(?=если\b|в\s+(?:таком\s+)?случае\b|при\s+(?:наличии|отсутствии|условии|готовности)\b)",
     re.I,
 )
-HOUR = re.compile(
-    r"(?<![\d./])(\d{1,2})\s*(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])\s*(\d{2})(?!\d|[./-]\d)"
-)
-ACTION = {
-    "назначить": "set", "отложить": "move", "перенести": "move",
-    "изменить": "move", "отменить": "cancel", "объявить": "break", "объявлен": "break",
-    "объявляется": "break", "провести": "set",
-}
-OBJECTS = {"заседание", "слушание", "разбирательство", "рассмотрение"}
-IGNORE = re.compile(
-    r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству\w*|"
-    r"отказ\w*|отклон\w*|вправе|предлаг\w*|не\s+удовлетвор\w*)\b|"
-    r"без\s+(?:удовлетворения|рассмотрения)|"
-    r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен|провести|продолж)"
-)
-
-
-@cache
-def vocabulary(dictionary):
-    """Добавляем только словарные формы заданных лемм, без разбора имён и догадок."""
-    actions = ACTION.copy()
-    nouns = OBJECTS | {"заседания", "заседании"}
-    if dictionary:
-        from pymorphy3 import MorphAnalyzer
-        from pymorphy3.units import DictionaryAnalyzer
-
-        morph = MorphAnalyzer(units=[DictionaryAnalyzer()], probability_estimator_cls=None)
-        for lemma in OBJECTS | ACTION.keys():
-            for parse in morph.parse(lemma):
-                if parse.normal_form != lemma:
-                    continue
-                for form in parse.lexeme:
-                    if form.tag.POS == "NOUN" and lemma in OBJECTS:
-                        nouns.add(form.word)
-                    elif form.tag.POS == "PRTS" and lemma in ACTION:
-                        actions[form.word.replace("ё", "е")] = ACTION[lemma]
-    return actions, nouns
-
-
-def additional_forms(quote):
-    """По каким группам слов отличается покрытие цитаты, без выдачи самих слов."""
-    words = set(re.findall("[а-я]+", quote.lower().replace("ё", "е")))
-    verbs, nouns = vocabulary(False)
-    expanded_verbs, expanded_nouns = vocabulary(True)
-    verb = bool(words & (expanded_verbs.keys() - verbs.keys()))
-    noun = bool(words & (expanded_nouns - nouns))
-    if verb:
-        return "both" if noun else "participle"
-    return "noun" if noun else "neither"
-
-
-PROTOCOL = re.compile(
-    r"\b(?:протокольное определение|определение \(протокольное\)|выписка из протокола|"
-    r"(?:объявление|извещение|информация|сообщение) о перерыве|перерыв в заседании)\b"
-)
-ISSUED = re.compile(
-    r"\b(?:судом (?:вынесено|объявлено)|суд (?:вынес|объявил)) "
-    r"(?:протокольное )?определение (?:об (отложении)|о (перерыве))\b"
-)
-RECESS = re.compile(r"\b(?:объявлен|объявляется|объявить) перерыв\b|\bперерыв объявлен\b")
-AFTER = re.compile(
-    r"\b(?:будет (?:продолжено|возобновлено)|продолжится|возобновится|"
-    r"после перерыва (?:продолжить|возобновить))\b"
-)
-PAST = re.compile(
-    r"\b(?:ранее|прежде|был[оаи]?|уже)\b[^;]*?\b(?:объявлен\w*|отложен\w*|перенесен\w*)\b|"
-    r"\b(?:объявлялся перерыв|перерыв был объявлен|после перерыва (?:суд|заседание продолжено))\b"
-)
-CONDITION = re.compile(
-    r"\b(?:если|в (?:таком )?случае|при (?:условии|наличии|отсутствии|неявке|непоступлении))\b"
-)
-CORRECTION = re.compile(
-    r"\bисправить\b.{0,65}\b(?:опечатк\w*|ошибк\w*)\b.{0,100}"
-    r"\b(?:дат\w*|врем\w*)\b.{0,48}\b(?:заседани\w*|разбирательств\w*)\b"
-)
-OTHER_OBJECT = re.compile(
-    r"\b(?:отменить|назначить|отложить|провести) (?:(?:ранее|вынесенное|судебн\w*) )*"
-    r"(?:определение|постановление|решение|экспертизу|исполнение|приказ|проверку)\b|"
-    r"\b(?:упрощенн\w* производств\w* без вызова|без (?:проведения )?(?:судебного )?заседания)\b|"
-    r"\bпровести (?:сверку|экспертизу|осмотр|переговоры)\b"
-)
-CANCELLED_ACT = re.compile(
-    r"\b(?:определение|постановление|решение|приказ)\b.{0,140}\b(?:отменен[оа]?|отменить)\b"
-)
-HEARING_ABOUT = re.compile(
-    r"\b(?:заседание|разбирательство|слушание)\b.{0,80}\bпо (?:\w+ )?жалобе на (?:судебный )?$"
-)
-NEXT_HEARING = re.compile(r"\b(?:состоится|открыто|провести|назначить)\b")
-PLACEMENT = re.compile(
-    r"^(?:после (?:перерыва|отложения) )?(?:судебное )?"
-    r"(?:заседание|разбирательство|дело) (?:состоится|будет (?:продолжено|рассматриваться)) "
-    r"(?:в |по адресу)"
-)
-
-
-def normalize(quote):
-    return " ".join(quote.lower().replace("ё", "е").split())
-
-
-def action(text, dictionary, protocol):
-    actions, nouns = vocabulary(dictionary)
-    words = re.findall("[а-я]+", text)
-    if IGNORE.search(text) or OTHER_OBJECT.search(text) or PAST.search(text):
-        return None
-    cancelled = CANCELLED_ACT.search(text)
-    if cancelled and not HEARING_ABOUT.search(text[:cancelled.start()]):
-        return None
-    if "упрощенного производства" in text and not re.search(r"\b(?:заседани|слушани)", text):
-        return None
-    if CONDITION.search(text) and re.search(r"\b(?:заседани|разбирательств)", text):
-        if NEXT_HEARING.search(text) and (HOUR.search(text) or re.search(r"\d{4}", text)):
-            return "set"
-    if "может" in words:
-        return None
-    issued = ISSUED.search(text)
-    if issued:
-        return "move" if issued[1] else "break"
-    if CORRECTION.search(text):
-        return "move"
-    if protocol and re.search(r"\bотложено на\b", text):
-        return "move"
-    if AFTER.search(text) and "после перерыва" in text:
-        return "break"
-    kinds = []
-    for word in words:
-        if word not in actions:
-            continue
-        if word not in ACTION and {"было", "были", "ранее", "прежде"}.intersection(words):
-            continue
-        if word == "изменить" and not re.search(r"\b(?:дату|время)\b", text):
-            continue
-        kind = actions[word]
-        if kind == "break":
-            if "перерыв" not in words:
-                continue
-        elif not nouns.intersection(words) and not (
-            word == "назначить" and re.search(r'\bназначить дело (?:на )?[«"]?\d', text)
-        ):
-            continue
-        kinds.append(kind)
-    if not kinds:
-        return None
-    if len(kinds) == 1:
-        return kinds[0]
-    if kinds == ["move", "set"] and " и назначить" in text:
-        return "move"
-    return "conflict"
-
 
 SUBJECT = re.compile(r"\b(делу|заявлению|жалобе|спору) (?:№|номер) *([\w./-]*\w)")
+DEFER = re.compile(
+    r"(?:(\d{1,2})[.)]\s*)?отложить (?:судебное )?"
+    r"(?:разбирательство|заседание|слушание|рассмотрение дела)[.;]?"
+)
+NEW_DATE = re.compile(
+    r"(?:(\d{1,2})[.)]\s*)?назначить (?:судебное )?"
+    r"(?:заседание|разбирательство|слушание) (?:на |в )?[«\"]?\d"
+)
+
+
+def redated(clause, following):
+    """Связь только для двух соседних фраз без самостоятельных предметов спора."""
+    left = DEFER.fullmatch(clause)
+    right = NEW_DATE.match(following)
+    if not left or not right or re.search(r"\b(?:по (?:другому|иному)|по заявлению|по спору)\b", following):
+        return False
+    if left[1] or right[1]:
+        return bool(left[1] and right[1] and int(right[1]) == int(left[1]) + 1)
+    return True
 
 
 def linked(kind, clause, following):
-    """Следующий самостоятельный пункт и следующая страница всегда отдельны."""
-    if re.match(r"^\d+[.)]", following) or IGNORE.search(following):
+    if IGNORE.search(following) or CONDITION.search(following):
+        return False
+    if kind == "move" and redated(clause, following):
+        return True
+    if re.match(r"^\d+[.)]", following):
         return False
     subjects = dict(SUBJECT.findall(clause))
     if any(key in subjects and subjects[key] != value for key, value in SUBJECT.findall(following)):
@@ -186,7 +65,7 @@ def linked(kind, clause, following):
     if kind == "break" and AFTER.search(following):
         return bool(re.match(r"^(?:судебное )?(?:заседание|разбирательство)|^после перерыва",
                              following))
-    if kind == "move" and CORRECTION.search(clause):
+    if kind == "move" and FIX.search(clause):
         return following.startswith(("вместо ", "дату ", "следует читать"))
     return bool(PLACEMENT.match(following) and re.search(r"\b(?:зал|каб)", following)
                 and not re.search(r"\b(?:19|20)\d{2}\b|\d:\d", following))
@@ -210,7 +89,7 @@ def spans(page):
     start = 0
     for boundary in BOUNDARY.finditer(page):
         left = page[max(start, boundary.start() - 12):boundary.start()]
-        if ADDRESS.search(left):
+        if ADDRESS.search(left) or INITIALS.search(left):
             continue
         yield from separate_conditions(page, start, boundary.start())
         start = boundary.end()
@@ -224,6 +103,56 @@ class Order:
     quote: str
     ordered: bool
     conditional: bool
+    continuation: str | None = None
+
+
+# На новой странице допускается только явное продолжение оборванной фразы.
+HEADER = re.compile(
+    r"^\s*(?:(?:\d{1,3}|[АAД]\d{0,3}-\d+/\d{4}|[\d_/-]{7,})[ \t]*\n\s*){0,3}", re.I
+)
+START_OF_POINT = re.compile(r"^\d{1,2}[.)](?:\s|[а-я])")
+NEW_ORDER = re.compile(
+    r"\b(?:назначить|отложить|отменить|перенести|представить|направить|"
+    r"объявить|явиться|срок|по заявлению|по делу|по иному)\b"
+)
+
+
+def continuation(kind, clause, page):
+    if kind not in ("set", "move", "break") or not re.search(r"\d{4}", clause):
+        return None
+    tail = page[HEADER.match(page).end():]
+    start, end = next(spans(tail))
+    quote = tail[start:end].strip()
+    text = normalize(quote)
+    if not text or START_OF_POINT.match(text) or NEW_ORDER.search(text) or CONDITION.search(text):
+        return None
+    if re.search(r"\b(?:в|на|до)$", clause) and HOUR.match(text):
+        return quote
+    if clause.endswith("(время") and re.match(r"(?:в г\. |местное|московское|мск)", text):
+        return quote
+    if re.match(r"^в (?:помещении|здании) (?:\w+ )?суда\b", text) and not clause.endswith("."):
+        return quote
+    if (re.search(r"\b(?:суда|адресу:|помещении|здании)$", clause)
+            and re.match(r"^(?:г\. |ул\. |[а-я-]+ (?:области|края)|республики |зал|каб)", text)):
+        return quote
+    return None
+
+
+def merged_hearing(pages, first, pos, disposition):
+    """Только прямое сообщение суда о будущем слушании именно объединённого дела."""
+    if not re.search(r"\bобъединить (?:дела|в одно производство)\b", disposition):
+        return
+    if re.search(r"\b(?:отказать|назначить|перенести|отложить|отменить)\b", disposition):
+        return
+    for number in range(1, first + 1):
+        page = pages[number - 1]
+        if number == first:
+            page = page[:pos]
+        for a, b in spans(page):
+            quote = page[a:b].strip()
+            text = normalize(quote)
+            if MERGED.match(text) and not IGNORE.search(text):
+                yield Order("set", number, quote, True, bool(CONDITION.search(text)))
 
 
 def instructions(pages, dictionary):
@@ -233,6 +162,11 @@ def instructions(pages, dictionary):
     protocol = not marks and bool(PROTOCOL.search(front[:800]))
     short = (not marks and len(pages) == 1 and len(front) < 3500
              and not re.search(r"\b(?:установил[аи]?|рассмотрев|заслушав)\b", front))
+    context = ""
+    if marks:
+        context = normalize(" ".join((*pages[:first - 1], pages[first - 1][:pos])))
+        disposition = normalize(" ".join((pages[first - 1][pos:], *pages[first:])))
+        yield from merged_hearing(pages, first, pos, disposition)
     for number in range(first, len(pages) + 1):
         page = pages[number - 1][pos if number == first else 0:]
         pieces = list(spans(page))
@@ -241,7 +175,7 @@ def instructions(pages, dictionary):
             start, end = pieces[i]
             i += 1
             clause = normalize(page[start:end])
-            kind = action(clause, dictionary, protocol)
+            kind = action(clause, dictionary, protocol, context)
             if not kind:
                 continue
             if i < len(pieces):
@@ -257,5 +191,9 @@ def instructions(pages, dictionary):
             standalone = short and kind == "break" and RECESS.search(clause) and (
                 "заседании" in front or "после перерыва" in text
             )
-            ordered = bool(marks or protocol or standalone or ISSUED.search(clause))
-            yield Order(kind, number, quote, ordered, bool(CONDITION.search(text)))
+            ordered = bool(marks or protocol or standalone or ISSUED.search(clause)
+                           or (short and RECORD.search(clause)))
+            extra = None
+            if i == len(pieces) and number < len(pages):
+                extra = continuation(kind, text, pages[number])
+            yield Order(kind, number, quote, ordered, bool(CONDITION.search(text)), extra)

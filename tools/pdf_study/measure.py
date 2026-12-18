@@ -64,15 +64,21 @@ def extra_fields(row, found):
     return result
 
 
+def position(pages, number, quote):
+    require(1 <= number <= len(pages))
+    page = pages[number - 1]
+    require(quote.strip() and quote in page)
+    start = page.index(quote)
+    # Позиции нужны составителю для открытия цитаты на исходной странице.
+    return dict(page=number, start=len(compact(page[:start])), size=len(compact(quote)))
+
+
 def claim(f, pages):
     require(f.kind in (*KINDS, "conflict"))
-    require(1 <= f.page <= len(pages))
-    page = pages[f.page - 1]
-    require(f.quote.strip() and f.quote in page)
-    start = page.index(f.quote)
-    # Позиции нужны составителю для открытия цитаты на исходной странице.
-    detail = dict(kind=f.kind, page=f.page, start=len(compact(page[:start])),
-                  size=len(compact(f.quote)))
+    detail = dict(kind=f.kind, **position(pages, f.page, f.quote))
+    continuation = getattr(f, "continuation", None)
+    if continuation is not None:
+        detail["continuation"] = position(pages, f.page + 1, continuation)
     if f.reason:
         require(f.day is None and f.at is None and f.previous is None)
         detail.update(state="unrelated", reason=REASONS.index(f.reason))
@@ -100,6 +106,8 @@ def assess(labels, findings, pages):
                     if f.reason != CONDITION or f.kind != row["kind"]:
                         continue
                 elif phase == "correct":
+                    if not row["day"] or (not row["at"] and row["action"] != "cancel"):
+                        continue
                     if f.reason or target(row) != Target(f.kind, f.page, f.day, f.at):
                         continue
                     claims[j].update(extra_fields(row, f))
