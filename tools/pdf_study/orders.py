@@ -189,6 +189,9 @@ def continuation(kind, clause, page, known):
         return quote
     if zone:
         return quote
+    if (clause.endswith("которое")
+            and re.match(r"^состоится в (?:помещении|здании) (?:\w+ )?суда\b", text)):
+        return quote
     if re.match(r"^в (?:помещении|здании) (?:\w+ )?суда\b", text) and not clause.endswith("."):
         return quote
     if (re.search(r"\b(?:суда|адресу:|помещении|здании)$", clause)

@@ -225,3 +225,51 @@ class PublishedForms(unittest.TestCase):
                       "г. Н. Солнечный, дом 6, каб.402"):
             self.one("set", ORDER + SET + " в здании суда по адресу: " + venue + ".", room="402")
         self.one("set", ORDER + SET + " по адресу: г. Солнечный, ул. Майская, д. 402.", room=None)
+
+    def test_condition_on_the_dated_point_cannot_disappear_between_pages(self):
+        second = ("2. " + SET + ".*\n* Условием для завершения предварительного заседания "
+                  "и открытия судебного заседания в вышеуказанное время является согласие сторон.")
+        for parts in ((ORDER + DEFER, second), (ORDER + DEFER + "\n" + second,)):
+            for events, _ in self.results(*parts):
+                event, = events
+                self.assertEqual(event.kind, "move")
+                self.assertIn("услови", event.reason)
+                self.assertIn("Условием", event.quote)
+
+    def test_correction_cannot_change_the_case_or_subject(self):
+        for former, latter in (("делу № Д-011/2030", "делу № Д-012/2030"),
+                               ("заявлению № 1", "заявлению № 2")):
+            text = (ORDER + "Исправить опечатку в дате судебного заседания, "
+                    "вместо «Назначить заседание по " + former + " на 28.01.2030 в 14:15» "
+                    "читать «Назначить заседание по " + latter + " на 30.01.2030 в 16:00».")
+            for events, _ in self.results(text):
+                event, = events
+                self.assertTrue(event.reason)
+                self.assertIsNone(event.previous)
+
+    def test_recess_register_with_denied_continuation(self):
+        for text in ("Заседание не будет продолжено", "Заседание не возобновится"):
+            for events, _ in self.results(REGISTRY + "Д-011/2030 ООО «Ромашка». " + text
+                                          + " 30.01.2030 в 16:00."):
+                self.assertFalse(any(e.day for e in events))
+
+    def test_declined_correction_across_pages(self):
+        for intro in ("Отклонить ходатайство ответчика", "Истец просит"):
+            left = ORDER + intro + " исправить опечатку следующим образом: вместо слов:"
+            right = "«" + OLD_TEXT + "» читать «" + SET + "»."
+            for events, _ in self.results(left, right):
+                self.assertEqual(events, [])
+
+    def test_separate_footnote_qualifies_only_the_marked_appointment(self):
+        body = ORDER + FIRST + "\n2. " + SET + " в зале 5.*"
+        note = ("* Условием для завершения предварительного заседания и открытия судебного "
+                "заседания в вышеуказанное время является согласие сторон.")
+        for parts in ((body + "\n3. Направить копии сторонам.\n" + note,), (body, note)):
+            for events, pages in self.results(*parts):
+                first, second = events
+                self.assertEqual((first.day, first.at), (NEW, time(15, 30)))
+                self.assertIn("услови", second.reason)
+                self.assertIn("16:00", second.quote)
+                answer = assess([], events, pages)["claims"][1]
+                self.assertEqual(answer["note"]["page"], len(parts))
+                self.assertNotIn("Условием", str(answer))
