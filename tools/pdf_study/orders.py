@@ -4,8 +4,9 @@ from dataclasses import dataclass
 import re
 
 from language import (
-    AFTER, CASE_NUMBER, CONDITION, DISPUTE, FIX, HOUR, IGNORE, ISSUED, MERGED, NEXT_HEARING,
-    PAST, PLACEMENT, PROTOCOL, RECESS, RECORD, action, normalize,
+    AFTER, CASE_NUMBER, CONDITION, DISPUTE, FIX, FOOTNOTE, HOUR, IGNORE, INSTEAD,
+    ISSUED, ISSUED_SET, MERGED, MINUTES, NEXT_HEARING, PAST, PLACEMENT, POST_NOTICE,
+    PROTOCOL, RECESS, RECORD, REGISTER, RESUMED, action, normalize, revision_of_hearing,
 )
 
 
@@ -23,7 +24,7 @@ BOUNDARY = re.compile(
     r"(?=[А-ЯЁ][а-яё]{2,}\b|В\s|На\s|По\s|(?:ООО|АО|ПАО|ИП)\b|\d{1,2}[.)](?:\s+|[А-ЯЁ]))|"
     r"\n[ \t]*(?=\d{1,2}[.)](?:\s+|[А-ЯЁ]))"
 )
-ADDRESS = re.compile(r"(?:\b(?:г|ул|д|пр|пер|пл|наб|ш|стр|им|кв|оф|пом|корп|зд)\.|№)\s*$", re.I)
+ADDRESS = re.compile(r"(?:\b(?:г(?:\.\s*[а-я])?|ул|д|пр|просп|пер|пл|наб|ш|стр|им|кв|оф|пом|корп|зд)\.|№)\s*$", re.I)
 INITIALS = re.compile(r"\b[А-ЯЁ]\.\s*[А-ЯЁ]\.$")
 SURNAME = re.compile(r"[А-ЯЁ][а-яё-]{2,}\s+(?:на|в|до|с)\b")
 ALSO = re.compile(
@@ -32,9 +33,9 @@ ALSO = re.compile(
 )
 
 REPLACEMENT = re.compile(r"^(?:вместо\b|дату |следует читать)")
+PROCEEDING = r"(?:судебное )?(?:разбирательство|заседание|слушание|рассмотрение дела)(?: по делу)?"
 DEFER = re.compile(
-    r"(?:(\d{1,2})[.)]\s*)?отложить (?:судебное )?"
-    r"(?:разбирательство|заседание|слушание|рассмотрение дела)[.;]?"
+    r"(?:(\d{1,2})[.)]\s*)?(?:отложить " + PROCEEDING + "|" + PROCEEDING + r" отложить)[.;]?"
 )
 NEW_DATE = re.compile(
     r"(?:(\d{1,2})[.)]\s*)?назначить (?:судебное )?"
@@ -46,7 +47,8 @@ def redated(clause, following):
     """Связь только для двух соседних фраз без самостоятельных предметов спора."""
     left = DEFER.fullmatch(clause)
     right = NEW_DATE.match(following)
-    if not left or not right or re.search(r"\bпо (?:заявлению|спору|иску|жалобе|делу)\b", following):
+    if (not left or not right or DISPUTE.search(following)
+            or re.search(r"\bпо (?:заявлению|спору|иску|жалобе|делу)\b", following)):
         return False
     if left[1] or right[1]:
         return bool(left[1] and right[1] and int(right[1]) == int(left[1]) + 1)
@@ -66,6 +68,8 @@ def linked(kind, clause, following):
                 and re.match(r"^(?:судебное )?заседание по рассмотрению заявления (?:ао|ооо|пао|ип) ",
                              following)):
             return False
+    if kind == "move" and ISSUED.search(clause) and RESUMED.match(following):
+        return True
     if kind == "move" and redated(clause, following):
         return True
     if re.match(r"^\d+[.)]", following):
@@ -117,6 +121,7 @@ class Order:
     ordered: bool
     conditional: bool
     continuation: str | None = None
+    prefix: str | None = None
 
 
 # На новой странице допускается только явное продолжение оборванной фразы.
@@ -205,12 +210,51 @@ def merged_hearing(pages, first, pos, disposition):
                 yield Order("set", number, quote, True, bool(CONDITION.search(text)))
 
 
+def register_row(page, text):
+    """Только однострочный реестр с одним делом и заголовком нужной графы."""
+    marker = "дата продолжения судебного заседания после перерыва"
+    if not REGISTER.search(text) or marker not in text:
+        return False
+    row = text.partition(marker)[2]
+    return (len(CASE_NUMBER.findall(row)) == 1 and not IGNORE.search(row)
+            and not NEW_ORDER.search(row) and len(page) < 3500)
+
+
+def dated_point(clause, page, known):
+    """Дата в самостоятельном пункте на следующей странице после отложения."""
+    if not (DEFER.fullmatch(clause) or INSTEAD.search(clause)):
+        return None
+    header = HEADER.match(page)
+    tail = page[header.end():]
+    start, end = next(spans(tail))
+    target = set(CASE_NUMBER.findall(normalize(page[:header.end() + end])))
+    if target and (len(target) != 1 or target != known):
+        return None
+    quote = tail[start:end].strip()
+    right = normalize(quote)
+    if (not quote or IGNORE.search(right) or DISPUTE.search(right)
+            or CONDITION.search(right)):
+        return None
+    if redated(clause, right) or (
+        INSTEAD.search(clause) and revision_of_hearing(clause + " " + right)
+    ):
+        return quote, header.end() + end
+    return None
+
+
 def instructions(pages, dictionary):
     marks = [(i, m.end()) for i, page in enumerate(pages, 1) for m in HEADING.finditer(page)]
     first, pos = marks[-1] if marks else (1, 0)
     front = normalize(pages[0]) if pages else ""
-    known = set(CASE_NUMBER.findall(front))
-    protocol = not marks and bool(PROTOCOL.search(front[:800]))
+    if not marks and len(pages) == 1 and register_row(pages[0], front):
+        yield Order("break", 1, pages[0].strip(), True, bool(CONDITION.search(front)))
+        return
+    known = set()
+    for earlier in pages[:first - 1]:
+        known.update(CASE_NUMBER.findall(normalize(earlier)))
+    protocol = not marks and bool(PROTOCOL.search(front[:800]) or any(
+        MINUTES.match(normalize(line).replace(" ", "")) for line in pages[0][:1000].splitlines()
+    ))
     short = (not marks and len(pages) == 1 and len(front) < 3500
              and not re.search(r"\b(?:установил[аи]?|рассмотрев|заслушав)\b", front))
     context = ""
@@ -218,8 +262,11 @@ def instructions(pages, dictionary):
         context = normalize(" ".join((*pages[:first - 1], pages[first - 1][:pos])))
         disposition = normalize(" ".join((pages[first - 1][pos:], *pages[first:])))
         yield from merged_hearing(pages, first, pos, disposition)
+    skip = pos
     for number in range(first, len(pages) + 1):
-        page = pages[number - 1][pos if number == first else 0:]
+        known.update(CASE_NUMBER.findall(normalize(pages[number - 1])))
+        page = pages[number - 1][skip:]
+        skip = 0
         pieces = list(spans(page))
         i = 0
         while i < len(pieces):
@@ -230,7 +277,15 @@ def instructions(pages, dictionary):
             if i < len(pieces):
                 a, b = pieces[i]
                 following = normalize(page[a:b])
-            kind = action(clause, dictionary, protocol, context, REPLACEMENT.match(following))
+            if marks and not following and number < len(pages):
+                dated = dated_point(clause, pages[number], known)
+                if dated:
+                    quote, skip = dated
+                    yield Order("move", number + 1, quote, True, False,
+                                prefix=page[start:end].strip())
+                    continue
+            kind = action(clause, dictionary, protocol, context, REPLACEMENT.match(following),
+                          notice=short)
             if not kind:
                 continue
             if following:
@@ -245,10 +300,11 @@ def instructions(pages, dictionary):
                 "заседании" in front or "после перерыва" in text
             )
             ordered = bool(marks or protocol or standalone or ISSUED.search(clause)
-                           or (short and RECORD.search(clause)))
+                           or (short and (RECORD.search(clause) or POST_NOTICE.search(clause)
+                                          or ISSUED_SET.search(clause))))
             extra = None
             if i == len(pieces) and number < len(pages):
-                current = set(CASE_NUMBER.findall(normalize(pages[number - 1])))
-                extra = continuation(kind, text, pages[number], known | current)
-            conditional = CONDITION.search(text) or (extra and CONDITION.match(normalize(extra)))
+                extra = continuation(kind, text, pages[number], known)
+            conditional = (CONDITION.search(text) or FOOTNOTE.search(text)
+                           or (extra and CONDITION.match(normalize(extra))))
             yield Order(kind, number, quote, ordered, bool(conditional), extra)

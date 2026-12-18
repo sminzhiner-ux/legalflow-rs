@@ -5,7 +5,8 @@ import re
 
 
 HOUR = re.compile(
-    r"(?<![\d./])(\d{1,2})\s*(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])\s*(\d{2})(?!\d|[./-]\d)"
+    r'(?<![\d./])[«"]?(\d{1,2})[»"]?\s*(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])\s*'
+    r'[«"]?(\d{2})[»"]?(?!\d|[./-]\d)'
 )
 CASE_NUMBER = re.compile(r"\b[аaд]\d*-\d+/\d{4}\b")
 DISPUTE = re.compile(
@@ -20,7 +21,7 @@ ACTION = {
 }
 OBJECTS = {"заседание", "слушание", "разбирательство", "рассмотрение"}
 IGNORE = re.compile(
-    r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству\w*|"
+    r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству(?:ет|ют|ем|ю|ешь|ете|я)|ходатайствовал[аи]?|"
     r"отказ\w*|отклон\w*|вправе|предлаг\w*|не\s+удовлетвор\w*)\b|"
     r"без\s+(?:удовлетворения|рассмотрения)|"
     r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен|провести|продолж)"
@@ -61,13 +62,35 @@ def additional_forms(quote):
     return "noun" if noun else "neither"
 
 
+MINUTES = re.compile(
+    r"\bпротокол(?:предварительного)?судебногозаседания\b|\bпротокольноеопределение\b"
+)
+REGISTER = re.compile(r"\bреестр перерывов,? объявленных\b")
+RESUMED = re.compile(
+    r"^(?:судебное )?(?:заседание|разбирательство) (?:по делу )?возобновится "
+    r"в (?:судебном )?заседании\b"
+)
+ISSUED_SET = re.compile(
+    r"\b(?:судом вынесено|суд (?:вынес|выносит)) протокольное определение "
+    r"о назначении дела к судебному разбирательству на\b"
+)
+POST_NOTICE = re.compile(
+    r"\b(?:судебное )?заседание,? состоявшееся [^;]{0,240}?\bотложено судом\b"
+    r"(?: с учетом [^;]{1,120}?,)? на\b"
+)
+POST_PROTOCOL = re.compile(r"\bотложено протокольным определением на\b")
+FOOTNOTE = re.compile(
+    r"\*\s*(?:\*\s*)?условием (?:для )?завершения предварительного "
+    r"(?:судебного )?заседания и открытия (?:судебного )?заседания\b"
+)
+
 PROTOCOL = re.compile(
     r"\b(?:протокольное определение|определение \(протокольное\)|выписка из протокола|"
     r"(?:объявление|извещение|информация|уведомление|сообщение) "
     r"(?:о перерыве|об объявлении перерыва)|перерыв в заседании)\b"
 )
 ISSUED = re.compile(
-    r"\b(?:судом (?:вынесено|объявлено)|суд (?:вынес|объявил)) "
+    r"\b(?:судом (?:вынесено|объявлено)|суд (?:вынес|объявил|выносит)) "
     r"(?:протокольное )?определение (?:об (отложении)|о (перерыве))\b"
 )
 RECESS = re.compile(r"\b(?:объявлен|объявляется|объявляет|объявить) перерыв\b|\bперерыв объявлен\b")
@@ -86,13 +109,42 @@ CONDITION = re.compile(
 FIX = re.compile(r"\bисправить\b.{0,55}?\b(?:опечатк\w*|описку|ошибк\w*)\b")
 WHEN = re.compile(
     r"\b(?:дат[аеуы]|врем(?:ени|я))(?: и (?:дат[аеуы]|врем(?:ени|я)))? "
-    r"(?:проведения |начала |отложения )?(?:предварительного )?(?:судебного )?"
+    r"(?:проведения |начала |отложения |назначения )?(?:предварительного )?(?:судебного )?"
     r"(?:заседания|разбирательства|слушания)\b"
 )
 TYPO = re.compile(r"\b(?:опечатк\w*|описк\w*|ошибк\w*) в (?:указании )?")
 
 
+EDITION = re.compile(
+    r"\b(?:внести исправлени[ея]|определени[ея] о назначении (?:предварительного )?"
+    r"(?:судебного )?заседания следует читать)\b"
+)
+INSTEAD = re.compile(r"\bвместо(?: слов)?\s*:?\s*$")
+REVISION = re.compile(r"\b(?:следует )?читать(?: в следующей редакции)?\s*:? ")
+DISPUTED_DATE = re.compile(r"\bдату определения\b.{0,160}?\bследует читать\b")
+QUOTED_HEARING = re.compile(
+    r"\b(?:назначить (?:судебное |предварительное )?(?:заседание|дело|разбирательство)|"
+    r"(?:заседание|разбирательство) (?:[^;]{1,150} )?назначить)\b"
+)
+
+
+def revision_of_hearing(text):
+    """Обе редакции должны содержать распоряжение о заседании."""
+    left, sep, right = text.partition("вместо")
+    if not sep or not (FIX.search(left) or "резолютивной части определения" in left
+                       or not left.strip()):
+        return False
+    parts = REVISION.split(right, maxsplit=1)
+    return len(parts) == 2 and all(QUOTED_HEARING.search(p) for p in parts)
+
+
 def correction(text, context, replacement):
+    if revision_of_hearing(text):
+        return True
+    if DISPUTED_DATE.search(text) and WHEN.search(context) and "опечатк" in context:
+        return True
+    if EDITION.search(text) and "редакции" in text:
+        return bool(WHEN.search(text) or QUOTED_HEARING.search(text))
     fix = FIX.search(text)
     if not fix:
         return False
@@ -122,7 +174,7 @@ HEARING_ABOUT = re.compile(
 NEXT_HEARING = re.compile(
     r"\b(?:состоится|открыто|провести|назначить|назначается|начато рассмотрение|"
     r"будет рассмотрен[оа]?|(?:может быть |будет )?проведено|"
-    r"рассмотрен[оа]? по существу|открыть судебное заседание)\b"
+    r"рассмотрен[оа]? по существу|открыть судебное заседание)(?:\b|(?=\d))"
 )
 RECORD = re.compile(r"\bотложено на\b.{0,190}\bпротокольно\b")
 POSTPONED = re.compile(
@@ -140,7 +192,7 @@ def normalize(quote):
     return " ".join(quote.lower().replace("ё", "е").split())
 
 
-def action(text, dictionary, protocol, context="", replacement=False):
+def action(text, dictionary, protocol, context="", replacement=False, *, notice=False):
     actions, nouns = vocabulary(dictionary)
     words = re.findall("[а-я]+", text)
     if IGNORE.search(text) or OTHER_OBJECT.search(text) or PAST.search(text):
@@ -158,6 +210,13 @@ def action(text, dictionary, protocol, context="", replacement=False):
     issued = ISSUED.search(text)
     if issued:
         return "move" if issued[1] else "break"
+    if notice and not re.search(r"\b(?:ранее|прежде|было)\b", text):
+        if ISSUED_SET.search(text):
+            return "set"
+        if POST_NOTICE.search(text):
+            return "move"
+    if protocol and POST_PROTOCOL.search(text):
+        return "move"
     if correction(text, context, replacement):
         return "move"
     if (protocol or RECORD.search(text)) and POSTPONED.search(text):

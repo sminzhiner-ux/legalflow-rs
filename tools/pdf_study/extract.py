@@ -21,6 +21,7 @@ class Finding:
     room: str | None = None
     reason: str | None = None
     continuation: str | None = None
+    prefix: str | None = None
 
 
 MOSCOW = re.compile(r"\b(?:мск|по москве|московск\w* врем\w*|время московское)\b")
@@ -60,10 +61,11 @@ def timezone(text):
 
 def event(order, previous):
     kind, number, quote = order.kind, order.page, order.quote
-    text = normalize(quote + " " + (order.continuation or ""))
+    text = normalize(" ".join((order.prefix or "", quote, order.continuation or "")))
 
     def check(reason):
-        return Finding(kind, number, quote, reason=reason, continuation=order.continuation)
+        return Finding(kind, number, quote, reason=reason, continuation=order.continuation,
+                       prefix=order.prefix)
 
     if order.conditional:
         return check("Распоряжение зависит от условия")
@@ -108,7 +110,8 @@ def event(order, previous):
     if reason:
         return check(reason)
     return Finding(kind, number, quote, days[0][1], times[0][1] if times else None,
-                   previous, zone, next(iter(places), None), continuation=order.continuation)
+                   previous, zone, next(iter(places), None), continuation=order.continuation,
+                   prefix=order.prefix)
 
 
 def recognize(pages: tuple[str, ...], *, dictionary: bool) -> list[Finding]:

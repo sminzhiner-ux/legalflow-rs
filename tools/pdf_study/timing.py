@@ -3,7 +3,10 @@
 from datetime import date, time
 import re
 
-from language import AFTER, CASE_NUMBER, DISPUTE, FIX, HOUR, ISSUED, normalize
+from language import (
+    AFTER, CASE_NUMBER, DISPUTE, DISPUTED_DATE, EDITION, FIX, HOUR, ISSUED,
+    POST_NOTICE, POST_PROTOCOL, REGISTER, normalize, revision_of_hearing,
+)
 
 
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -13,7 +16,7 @@ DAY = re.compile(
 )
 ROOM = re.compile(
     r"\b(?:зал[ае]?\.?(?:\s+(?:(?:судебн\w+ )?заседани[яй]|с/з|\(каб\.\)))?|"
-    r"(?:каб(?:инет[ае]?)?|кб)\.?)"
+    r"(?:каб(?:инет[ае]?)?|кб|помещение(?=\s*№))\.?)"
     r"\s*№?\s*(\d+(?:[./-]\d+)*[а-яa-z]?)\b(?![./-]\d)"
 )
 
@@ -61,11 +64,23 @@ def rooms(text):
 
 SOURCE_DAY = re.compile(
     r"\b(?:в (?:судебном )?заседании(?: суда)?(?: от)?|судебное заседание состоялось|"
-    r"(?:из протокола|к протоколу)(?: судебного заседания)?(?: от)?)\s*$"
+    r"(?:из протокола|к протоколу|согласно протоколу)(?: судебного заседания)?(?: от)?|"
+    r"заседани[еи],? состоявше(?:еся|мся)|по результатам судебного заседания|"
+    r"реестр перерывов,? объявленных)\s*$"
 )
 RECORD_TITLE = re.compile(
-    r"\bп\s*р\s*о\s*т\s*о\s*к\s*о\s*л судебного заседания\b"
-    r"(?: \(протокольное определение\))? (?:город|г\.) [а-я-]+(?: дело[ №а-яa-z0-9/-]*)?$"
+    r"протокол(?:предварительного)?судебногозаседания"
+    r"(?:\(протокольноеопределение\))?(?:город|г\.)[а-я-]+(?:дело[№а-яa-z0-9/-]*)?$"
+)
+
+
+RESUMPTION = re.compile(
+    r"\b(?:объявлен|объявлялся|объявил) перерыв(?: в судебном заседании)? до "
+    r"(?:\d{1,2}\s*(?:час(?:ов|а)?\.?|ч\.?|:)\s*\d{2}(?:\s*мин(?:ут[ыа]?)?\.?)? )?$"
+    r"|\bпосле окончания перерыва судебное заседание продолжено $"
+)
+APPOINTED = re.compile(
+    r"\bсудебное (?:заседание|разбирательство) (?:назначено|отложено) на $"
 )
 
 
@@ -81,21 +96,38 @@ def source_date(pages, order):
     if len(subjects) > 1:
         return None
     protocol = "протокольное определение" in text[:550]
-    candidates = set()
+    candidates, resumed, scheduled = set(), set(), set()
+    issued = ISSUED.search(quote)
     for m in DAY.finditer(text):
         left = text[max(0, m.start() - 135):m.start()]
         # Допустимы дата самого протокола и указание в той же фразе, что и перерыв.
-        record = m.start() < 550 and (RECORD_TITLE.search(left.rstrip()) or (
+        record = m.start() < 550 and (RECORD_TITLE.search(left.replace(" ", "")) or (
             protocol and left.endswith("судебное заседание состоялось ")
             and not DISPUTE.search(text[:m.start()])
         ))
         local = m.start() >= len(text) - len(quote)
-        if record or (SOURCE_DAY.search(left) and (local or not subjects)):
-            try:
-                candidates.add(dates(m[0])[0][1])
-            except ValueError:
+        if local and issued and m.start() >= len(text) - len(quote) + issued.end():
+            continue
+        if not local and order.kind == "move" and RESUMPTION.search(left):
+            # Заседание продолжилось позднее, чем открылось. Не заимствуем другую дату.
+            if subjects or re.search(r"\b(?:просит|просил[иа]?|не был|не) [^.]{0,45}$", left):
                 return None
-    return next(iter(candidates)) if len(candidates) == 1 else None
+            group = resumed
+        elif record or (SOURCE_DAY.search(left) and (local or not subjects)):
+            group = candidates
+        elif (order.kind == "break" and local
+              and re.match(r"(?: года)? в судебном заседании\b", text[m.end():])):
+            group = candidates
+        elif not local and not subjects and APPOINTED.search(left):
+            group = scheduled
+        else:
+            continue
+        try:
+            group.add(dates(m[0])[0][1])
+        except ValueError:
+            return None
+    values = resumed or candidates or scheduled
+    return next(iter(values)) if len(values) == 1 else None
 
 
 def substitute(text):
@@ -113,8 +145,15 @@ def substitute(text):
 
 
 def reschedule(text, previous):
-    if FIX.search(text):
+    if DISPUTED_DATE.search(text):
+        return text, None, "Неясно, какая дата заменяет прежнюю"
+    if EDITION.search(text) and "редакции" in text and "вместо" not in text:
+        return text.partition("редакции")[2], None, None
+    if FIX.search(text) or revision_of_hearing(text):
         return substitute(text)
+    notice = POST_NOTICE.search(text) or POST_PROTOCOL.search(text)
+    if notice:
+        return text[notice.end():], previous, None
     issued = ISSUED.search(text)
     if issued:
         text = text[issued.end():]
@@ -147,6 +186,8 @@ def reschedule(text, previous):
 
 def after_break(text, previous):
     # Ищем окончание перерыва, а не время начала заседания или дату протокола.
+    if REGISTER.search(text) and "после перерыва" in text:
+        return text.partition("после перерыва")[2], previous
     marker = re.search(r"\bперерыв(?:е)?\b", text)
     if marker:
         text = text[marker.end():]

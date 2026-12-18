@@ -77,6 +77,9 @@ def position(pages, number, quote):
 def claim(f, pages):
     require(f.kind in (*KINDS, "conflict"))
     detail = dict(kind=f.kind, **position(pages, f.page, f.quote))
+    prefix = getattr(f, "prefix", None)
+    if prefix is not None:
+        detail["prefix"] = position(pages, f.page - 1, prefix)
     continuation = getattr(f, "continuation", None)
     if continuation is not None:
         detail["continuation"] = position(pages, f.page + 1, continuation)
