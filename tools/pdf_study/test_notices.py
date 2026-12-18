@@ -1,0 +1,218 @@
+"""Вымышленные акты для проверки после контроля на 183 документах."""
+
+from datetime import date, time
+from textwrap import fill
+import unittest
+
+from extract import recognize
+from measure import assess
+from reader import read_pdf
+from test_example import pdf
+
+
+ORDER = "ОПРЕДЕЛИЛ:\n"
+OLD = date(2030, 1, 28)
+NEW = date(2030, 1, 30)
+AT = time(16)
+SET = "Назначить судебное заседание на 30.01.2030 в 16:00"
+FIRST = "Назначить предварительное заседание на 30.01.2030 в 15:30."
+OLD_TEXT = "Назначить судебное заседание на 28.01.2030 в 14:15"
+DEFER = "1. Судебное разбирательство отложить."
+PROTOCOL = "П Р О Т О К О Л предварительного С У Д Е Б Н О Г О З А С Е Д А Н И Я\n"
+NOTICE = "Судебное заседание, состоявшееся 28.01.2030 по делу № Д-011/2030, "
+REGISTRY = ("Реестр перерывов, объявленных 28.01.2030\n"
+            "Номер дела. Участники. Дата продолжения судебного заседания после перерыва\n")
+CORRECTION = "Исправить опечатку в определении от 24.01.2030."
+CASE = "Д-011/2030"
+ERR = "Допущена опечатка в указании даты и времени назначения судебного заседания.\n"
+
+
+class PublishedForms(unittest.TestCase):
+    def results(self, *parts):
+        pages = read_pdf(pdf(*("\n".join(fill(row, 65, break_long_words=False)
+                                         for row in part.splitlines()) for part in parts)))
+        self.assertEqual(len(pages), len(parts))
+        for dictionary in (False, True):
+            found = recognize(pages, dictionary=dictionary)
+            for event in found:
+                self.assertIn(event.quote, pages[event.page - 1])
+                if event.continuation:
+                    self.assertIn(event.continuation, pages[event.page])
+                if getattr(event, "prefix", None):
+                    self.assertGreater(event.page, 1)
+                    self.assertIn(event.prefix, pages[event.page - 2])
+                if event.reason:
+                    self.assertEqual((event.day, event.at, event.previous), (None, None, None))
+            yield found, pages
+
+    def one(self, kind, *parts, **fields):
+        for found, _ in self.results(*parts):
+            self.assertEqual(len(found), 1, found)
+            event, = found
+            self.assertEqual((event.kind, event.day, event.at, event.reason),
+                             (kind, NEW, AT, None), event)
+            for k, v in fields.items():
+                self.assertEqual(getattr(event, k), v, k)
+
+    def test_quoted_clock(self):
+        for hour in ("«16» час. «00» мин.", '"16" ч. "00" мин.'):
+            self.one("set", ORDER + "Назначить на «30» января 2030 г. на " + hour
+                     + " предварительное судебное заседание, зал 3.02.", room="3.02")
+        for text in ("16 часов", "«16» час. «1» мин.", "«16» час. «99» мин."):
+            for found, _ in self.results(ORDER + "Назначить заседание на 30.01.2030 в " + text):
+                self.assertTrue(found[0].reason)
+
+    def test_application_is_the_subject_not_a_party_request(self):
+        self.one("set", ORDER + "Назначить судебное заседание по ходатайству о замене "
+                 "ответчика на 30.01.2030 в 16:00.")
+        for line in ("Истец ходатайствует о том, чтобы назначить заседание",
+                     "Стороны ходатайствуют отложить разбирательство",
+                     "Отказать в удовлетворении просьбы назначить заседание"):
+            for events, _ in self.results(ORDER + line + " на 30.01.2030 в 16:00."):
+                self.assertEqual(events, [])
+
+    def test_time_glued_to_verb_and_footnote(self):
+        for text in ("В случае готовности дела судебное заседание будет открыто30.01.2030 в 16:00.",
+                     SET + " в зале 5.*\n* Условием для завершения предварительного заседания "
+                     "и открытия судебного заседания в вышеуказанное время является согласие сторон."):
+            for events, _ in self.results(ORDER + FIRST + "\n2. " + text):
+                fixed, maybe = events
+                self.assertEqual((fixed.kind, fixed.at), ("set", time(15, 30)))
+                self.assertIn("услови", maybe.reason)
+                self.assertIn("16:00", maybe.quote)
+                if "*" in text:
+                    self.assertIn("Условием", maybe.quote)
+        self.one("set", ORDER + SET + ".*\n* Условием для получения копии является заявление.")
+
+    def test_adjacent_points_in_either_order(self):
+        for head in ("Разбирательство отложить.", "Отложить судебное разбирательство по делу.",
+                     "Судебное заседание отложить."):
+            self.one("move", ORDER + "1. " + head + "\n2." + SET + ".")
+
+    def test_postponement_with_date_on_next_page(self):
+        for events, pages in self.results(CASE + "\n" + ORDER + "1. Отложить судебное "
+                                         "разбирательство по делу.", "2 " + CASE + "\n2." + SET + "."):
+            event, = events
+            self.assertEqual((event.kind, event.page, event.day, event.at), ("move", 2, NEW, AT))
+            self.assertIn("Отложить", event.prefix)
+            self.assertIn("16:00", event.quote)
+            label = dict(action="move", page=2, day=NEW.isoformat(), at="16:00", anchor=SET,
+                         room="", zone="", previous="")
+            rec = assess([label], events, pages)
+            self.assertEqual(rec["outcome"], ["correct"])
+            self.assertEqual(rec["claims"][0]["prefix"]["page"], 1)
+            self.assertNotIn("Отложить", str(rec))
+            with self.assertRaises(ValueError):
+                assess([label], events, ("Другой текст", pages[1]))
+
+    def test_no_link_between_different_requests_or_numbering(self):
+        for other in ("Д-012/2030\n2. " + SET, "3. " + SET, "2. " + SET + " по иску истца",
+                      "2. " + SET + " по другому спору"):
+            for events, _ in self.results(CASE + "\n" + ORDER + DEFER, other):
+                first, second = events
+                self.assertTrue(first.reason)
+                self.assertEqual((second.kind, second.page, second.day), ("set", 2, NEW))
+
+    def test_docket_is_only_on_an_intermediate_page(self):
+        for value in ("Д-012/2030", "Д-011/2030"):
+            for events, _ in self.results("Судебный акт", "Дело № " + CASE,
+                                          ORDER + SET + " (время", value + "\nв г. Иркутске) зал 8."):
+                event, = events
+                if value != CASE:
+                    self.assertTrue(event.reason)
+                    self.assertIsNone(event.continuation)
+                    self.assertIsNone(event.zone)
+                    self.assertIsNone(event.room)
+                else:
+                    self.assertEqual((event.zone, event.room), ("Иркутск", "8"))
+
+    def test_notice_of_a_protocol_decision(self):
+        self.one("set", "Извещение о назначении дела к судебному разбирательству\n"
+                 "В заседании 28.01.2030 судом вынесено протокольное определение о назначении "
+                 "дела к судебному разбирательству на 30.01.2030 в 16:00, кабинет 502.", room="502")
+        for t in ("По делу ранее судом вынесено протокольное определение о назначении дела "
+                  "к судебному разбирательству на 30.01.2030 в 16:00.",
+                  "Истец просит вынести протокольное определение о назначении дела "
+                  "к судебному разбирательству на 30.01.2030 в 16:00."):
+            for events, _ in self.results(t):
+                self.assertEqual(events, [])
+
+    def test_protocol_heading_is_spaced(self):
+        self.one("set", PROTOCOL + "г. Солнечный Дело № Д-011/2030 28.01.2030\n"
+                 "Заседание открыто в 13:40. Назначить судебное разбирательство "
+                 "на 30.01.2030 в 16-00 час. Заседание окончено в 13:45.")
+        self.one("move", PROTOCOL + "г. Солнечный Дело № Д-011/2030 28.01.2030\n"
+                 "Суд выносит протокольное определение об отложении судебного заседания "
+                 "на 30.01.2030 на 16 часов 00 минут.", previous=OLD)
+
+    def test_short_court_postponement_notice(self):
+        for wording in ("отложено судом на", "отложено судом с учётом графика заседаний, на"):
+            self.one("move", "28.01.2030\n" + NOTICE + wording + " 30.01.2030 в 16:00. "
+                     "После отложения судебное заседание состоится в здании суда, зал 5.",
+                     previous=OLD, room="5")
+        self.one("move", "Протокольное определение\nЗаседание от 28.01.2030 "
+                 "отложено протокольным определением на 16 час. 00 мин. 30 января 2030 года.")
+        for events, _ in self.results("Суд установил, что ранее " + NOTICE.lower() +
+                                      "было отложено судом на 30.01.2030 в 16:00."):
+            self.assertFalse(any(e.day for e in events))
+
+    def test_resumption_after_postponement_not_a_recess(self):
+        self.one("move", "В судебном заседании от 28.01.2030 суд вынес протокольное "
+                 "определение об отложении судебного разбирательства. "
+                 "Судебное разбирательство по делу возобновится в судебном заседании "
+                 "30 января 2030 года в 16час. 00мин. в зале 3.02.", previous=OLD, room="3.02")
+
+    def test_single_row_recess_register(self):
+        row = "№ Д-011/2030 ООО «Ромашка» О взыскании долга 30 января 2030 года в 16 часов 00 минут"
+        self.one("break", REGISTRY + row, previous=OLD)
+        for text in (row, REGISTRY + row + "\nД-012/2030 ООО «Лилия» 31.01.2030 в 11:00",
+                     REGISTRY + row + " или 31 января 2030 года в 13:00"):
+            for events, _ in self.results(text):
+                self.assertFalse(any(e.day for e in events))
+
+    def test_two_quoted_editions_are_one_correction(self):
+        for text in (ERR + ORDER + CORRECTION + "\nВместо: «" + OLD_TEXT + "» читать «" + SET + "».",
+                     ORDER + CORRECTION[:-1] + " вместо «" + OLD_TEXT + " в г. Солнечном, "
+                     "зал 4» читать «" + SET + " в г. Солнечном, зал 5»."):
+            self.one("move", text, previous=OLD)
+
+    def test_revision_replaces_a_hearing_not_the_date_of_the_order(self):
+        self.one("move", ORDER + "Внести исправления в определение от 23.01.2030, указав "
+                 "дату и время судебного заседания в редакции: «Судебное разбирательство "
+                 "назначено 30 января 2030 года на 16 часов 00 минут, зал 4».", room="4")
+        self.one("move", ORDER + CORRECTION + " Определение о назначении судебного заседания "
+                 "следует читать в следующей редакции: «Завершить предварительное заседание, "
+                 + SET + ", зал 4».", room="4")
+
+    def test_old_and_new_editions_after_page_break(self):
+        self.one("move", ORDER + "В резолютивной части определения от 25.01.2030 вместо слов:",
+                 CASE + "\n" + OLD_TEXT + " в зале 2. Следует читать: " + SET + " в зале 4.",
+                 page=2, room="4", previous=OLD)
+
+    def test_contradictory_description_requires_manual_review(self):
+        for events, _ in self.results(ERR + ORDER + "В определении суда от 24.01.2030 "
+                                     "дату определения о принятии иска следует читать верно: "
+                                     "«на 30.01.2030»."):
+            event, = events
+            self.assertEqual(event.kind, "move")
+            self.assertTrue(event.reason)
+            self.assertIn("30.01.2030", event.quote)
+        for field in ("дату договора", "номер дела", "дату выдачи судебного приказа"):
+            for events, _ in self.results(ERR + ORDER + "Исправить опечатку в определении, "
+                                         + field + " следует читать в редакции «30.01.2030»."):
+                self.assertEqual(events, [])
+
+    def test_actual_resumption_after_a_past_recess(self):
+        for prefix in ("объявлен перерыв до 28.01.2030 до 12:30.",
+                       "объявлялся перерыв до 12 часов 30 минут 28.01.2030."):
+            self.one("move", "В судебном заседании 25.01.2030 " + prefix + "\n"
+                     + ORDER + "Отложить судебное заседание на 30.01.2030 в 16:00.", previous=OLD)
+        self.one("move", "В заседании по заявлению № 1 объявлен перерыв до 28.01.2030.\n"
+                 + ORDER + "Отложить заседание по заявлению № 2 на 30.01.2030 в 16:00.",
+                 previous=None)
+
+    def test_explicit_room_and_distinct_address(self):
+        for venue in ("помещение № 402", "просп. Садовый, этаж 2, Зал 402",
+                      "г. Н. Солнечный, дом 6, каб.402"):
+            self.one("set", ORDER + SET + " в здании суда по адресу: " + venue + ".", room="402")
+        self.one("set", ORDER + SET + " по адресу: г. Солнечный, ул. Майская, д. 402.", room=None)
