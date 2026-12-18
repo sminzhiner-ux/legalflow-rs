@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, time
 import re
 
-from language import additional_forms, normalize
+from language import ISSUED_SET, additional_forms, normalize
 from orders import instructions
 from timing import after_break, clocks, connected, dates, repeat_end, reschedule, rooms, source_date
 
@@ -74,6 +74,8 @@ def event(order, previous):
     if kind == "conflict":
         return check("Несколько распоряжений в одном предложении")
     try:
+        if kind == "set" and (notice := ISSUED_SET.search(text)):
+            text = text[notice.end():]
         if kind == "break":
             text, previous = after_break(text, previous)
             if not text:

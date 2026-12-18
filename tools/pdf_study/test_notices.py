@@ -52,7 +52,7 @@ class PublishedForms(unittest.TestCase):
             self.assertEqual((event.kind, event.day, event.at, event.reason),
                              (kind, NEW, AT, None), event)
             for k, v in fields.items():
-                self.assertEqual(getattr(event, k), v, k)
+                self.assertEqual(getattr(event, k), v, (k, event))
 
     def test_quoted_clock(self):
         for hour in ("«16» час. «00» мин.", '"16" ч. "00" мин.'):

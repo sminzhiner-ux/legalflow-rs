@@ -134,7 +134,9 @@ def substitute(text):
     # В формуле замены обе даты могут содержать собственный предлог «на».
     _, sep, body = text.partition("вместо")
     if not sep:
-        return text, None, "Неясно, какая дата заменяет прежнюю"
+        if not revision_of_hearing(text):
+            return text, None, "Неясно, какая дата заменяет прежнюю"
+        body = text
     separator = re.search(r"\b(?:читать|считать)\b|[»\"]\s*(?:заменить )?на\s+[«\"]", body)
     if not separator:
         return text, None, "Неясно, какая дата заменяет прежнюю"

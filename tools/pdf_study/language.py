@@ -63,7 +63,7 @@ def additional_forms(quote):
 
 
 MINUTES = re.compile(
-    r"\bпротокол(?:предварительного)?судебногозаседания\b|\bпротокольноеопределение\b"
+    r"^протокол(?:предварительного)?судебногозаседания|^протокольноеопределение"
 )
 REGISTER = re.compile(r"\bреестр перерывов,? объявленных\b")
 RESUMED = re.compile(
@@ -131,8 +131,13 @@ QUOTED_HEARING = re.compile(
 def revision_of_hearing(text):
     """Обе редакции должны содержать распоряжение о заседании."""
     left, sep, right = text.partition("вместо")
-    if not sep or not (FIX.search(left) or "резолютивной части определения" in left
-                       or not left.strip()):
+    if not sep:
+        if "следует читать" not in text:
+            return False
+        right = text
+    elif not (FIX.search(left) or "резолютивной части определения" in left or not left.strip()):
+        return False
+    if len(set(CASE_NUMBER.findall(text))) > 1 or len(set(DISPUTE.findall(text))) > 1:
         return False
     parts = REVISION.split(right, maxsplit=1)
     return len(parts) == 2 and all(QUOTED_HEARING.search(p) for p in parts)

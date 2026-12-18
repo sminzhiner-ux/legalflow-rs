@@ -6,7 +6,7 @@ import re
 from language import (
     AFTER, CASE_NUMBER, CONDITION, DISPUTE, FIX, FOOTNOTE, HOUR, IGNORE, INSTEAD,
     ISSUED, ISSUED_SET, MERGED, MINUTES, NEXT_HEARING, PAST, PLACEMENT, POST_NOTICE,
-    PROTOCOL, RECESS, RECORD, REGISTER, RESUMED, action, normalize, revision_of_hearing,
+    PROTOCOL, RECESS, RECORD, REGISTER, RESUMED, REVISION, action, normalize, revision_of_hearing,
 )
 
 
@@ -242,6 +242,13 @@ def dated_point(clause, page, known):
     return None
 
 
+def minutes_heading(first):
+    # Заголовок протокола часто набран вразрядку и занимает несколько строк.
+    lines = first[:1000].splitlines()
+    return any(MINUTES.match(normalize("".join(lines[i:i + 3])).replace(" ", ""))
+               for i in range(len(lines)))
+
+
 def instructions(pages, dictionary):
     marks = [(i, m.end()) for i, page in enumerate(pages, 1) for m in HEADING.finditer(page)]
     first, pos = marks[-1] if marks else (1, 0)
@@ -252,9 +259,8 @@ def instructions(pages, dictionary):
     known = set()
     for earlier in pages[:first - 1]:
         known.update(CASE_NUMBER.findall(normalize(earlier)))
-    protocol = not marks and bool(PROTOCOL.search(front[:800]) or any(
-        MINUTES.match(normalize(line).replace(" ", "")) for line in pages[0][:1000].splitlines()
-    ))
+    protocol = not marks and bool(pages and (PROTOCOL.search(front[:800])
+                                           or minutes_heading(pages[0])))
     short = (not marks and len(pages) == 1 and len(front) < 3500
              and not re.search(r"\b(?:установил[аи]?|рассмотрев|заслушав)\b", front))
     context = ""
@@ -277,6 +283,12 @@ def instructions(pages, dictionary):
             if i < len(pieces):
                 a, b = pieces[i]
                 following = normalize(page[a:b])
+            if (marks and REVISION.match(following)
+                    and revision_of_hearing(clause + " " + following)):
+                clause = normalize(page[start:b])
+                end = b
+                i += 1
+                following = ""
             if marks and not following and number < len(pages):
                 dated = dated_point(clause, pages[number], known)
                 if dated:
