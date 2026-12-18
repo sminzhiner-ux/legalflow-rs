@@ -323,3 +323,94 @@ class PublishedForms(unittest.TestCase):
                 "** Условием для завершения предварительного заседания и открытия судебного "
                 "заседания в вышеуказанное время является согласие сторон.")
         self.one("set", body, note)
+
+    def test_footnote_at_the_end_of_a_split_time(self):
+        begin = ORDER + "Назначить судебное заседание на 30.01.2030 в"
+        note = ("* Условием для завершения предварительного заседания и открытия судебного "
+                "заседания в вышеуказанное время является согласие сторон.")
+        end = "16:00 в зале 5.*"
+        for parts in ((begin, end + "\n" + note), (begin, end, note)):
+            for events, pages in self.results(*parts):
+                event, = events
+                self.assertIn("услови", event.reason)
+                self.assertIn("16:00", event.continuation)
+                result = assess([], events, pages)["claims"][0]
+                self.assertEqual(result["continuation"]["page"], 2)
+                if len(parts) == 3:
+                    self.assertEqual(result["note"]["page"], 3)
+
+    def test_footnote_docket_can_be_known_from_an_earlier_page(self):
+        note = ("* Условием для завершения предварительного заседания и открытия судебного "
+                "заседания является согласие сторон.")
+        body = ORDER + SET + " в зале 5.*"
+        for events, pages in self.results(CASE, body, CASE + "\n" + note):
+            event, = events
+            self.assertIn("услови", event.reason)
+            self.assertEqual(assess([], events, pages)["claims"][0]["note"]["page"], 3)
+        for foreign in ("Д-012/2030\n" + note, note[:-1] + " по делу № Д-012/2030."):
+            for events, pages in self.results(CASE, body, foreign):
+                event, = events
+                self.assertTrue(event.reason)
+                self.assertNotIn("зависит от условия", event.reason)
+                self.assertIsNone(event.note)
+                self.assertNotIn("012", str(assess([], events, pages)))
+
+    def test_rejected_revision_does_not_restart_after_a_heading(self):
+        for left in ("Отклонить ходатайство ответчика", "Истец просит"):
+            heading = ORDER + left + " исправить опечатку следующим образом: вместо слов:"
+            for head, dispute in ((CASE + "\n", ""), ("", " по заявлению № 1")):
+                edits = "«" + OLD_TEXT + dispute + "» следует читать «" + SET + dispute + "»."
+                for events, _ in self.results(heading, head + edits):
+                    self.assertEqual(events, [])
+
+    def test_postponed_drafting_is_not_a_hearing(self):
+        for line in ("Изготовление полного текста решения отложено протокольным определением",
+                     "Суд выносит протокольное определение об отложении изготовления решения"):
+            for events, _ in self.results("Протокольное определение\n" + line +
+                                          " на 30.01.2030 в 16:00."):
+                self.assertEqual(events, [])
+
+    def test_appeal_right_after_quoted_replacement(self):
+        self.one("move", ORDER + CORRECTION + " Определения о назначении судебного заседания "
+                 "следует читать в следующей редакции: «Завершить предварительное заседание, "
+                 + SET + ", зал 4 в помещении суда г. Солнечного»\n"
+                 "Определение может быть обжаловано в течение месяца.", room="4")
+
+    def test_in_session_ruling_after_reference_to_authority(self):
+        self.one("move", PROTOCOL + "г. Солнечный Дело № Д-011/2030 28 января 2030 года\n"
+                 "С учётом графика суд, совещаясь на месте, на основании пункта 2 постановления "
+                 "от 12 января 2025 года № 8 «О порядке рассмотрения дел» выносит протокольное "
+                 "определение об отложении судебного заседания на 30 января 2030 года "
+                 "на 16 часов 00 минут.", previous=OLD)
+
+    def test_wrapped_register_columns(self):
+        header = ("Реестр перерывов объявленных 28.01.2030\n"
+                  "Номер Заявитель Должник Предмет спора Дата\n"
+                  "судебного Лицо (кратко) продолжения\n"
+                  "дела участвующее судебного\nв деле заседания\nпосле перерыва\n")
+        row = ("№ Д- ООО «Ромашка» ООО «Лилия» О взыскании 30 января 2030 года в\n"
+               "011/2030 долга 16 часов 00 минут")
+        self.one("break", header + row, previous=OLD)
+        for other in ("\nД-012/2030 Сведения уточняются", "\n№ Д- ООО «Ромашка»\n012/2030"):
+            for events, _ in self.results(header + row + other):
+                self.assertFalse(any(e.day for e in events))
+
+    def test_a_header_date_does_not_prove_the_day_of_a_recess(self):
+        message = "в судебном заседании по делу суд определил объявить перерыв до 30.01.2030 в 16:00."
+        self.one("break", "Определение (протокольное)\nДело № Д-011/2030 28 января 2030 года\n"
+                 "В" + message[1:], previous=None)
+        self.one("break", "Объявление о перерыве\n28.01.2030 " + message, previous=OLD)
+
+    def test_later_postponement_overrides_the_initial_schedule(self):
+        message = "Судебное заседание назначено на 15.01.2030. "
+        new = ORDER + "Отложить судебное заседание на 30.01.2030 в 16:00."
+        self.one("move", message + "Определением суда от 15.01.2030 судебное разбирательство "
+                 "отложено до 28.01.2030.\n" + new, previous=OLD)
+        self.one("move", message + "Судебное разбирательство отложено до 28.01.2030.\n" +
+                 new, previous=None)
+
+    def test_recess_alone_does_not_identify_the_previous_hearing(self):
+        for past in ("объявлялся перерыв до 28.01.2030 до 14:15",
+                     "был объявлен перерыв до 13 часов 30 минут 28.01.2030"):
+            self.one("move", "В судебном заседании " + past + ".\n"
+                     + ORDER + "Отложить судебное заседание на 30.01.2030 в 16:00.", previous=None)
