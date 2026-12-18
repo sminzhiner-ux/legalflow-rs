@@ -84,6 +84,30 @@ class Measure(unittest.TestCase):
         self.assertEqual(record["outcome"], ["missed"])
         self.assertEqual(record["claims"][0]["state"], "unrelated")
 
+    def test_incomplete_reference_does_not_abort_or_reward_a_guessed_time(self):
+        no_minutes = dict(LABEL, at="")
+        no_year = dict(LABEL, day="")
+        for row in (no_minutes, no_year):
+            result = assess([row], [YES], PAGES)
+            self.assertEqual(result["outcome"], ["missed"])
+            self.assertEqual(result["claims"][0]["state"], "extra")
+            self.assertEqual(assess([row], [DOUBT], PAGES)["outcome"], ["referred"])
+
+    def test_second_fragment_is_verified_and_kept_private(self):
+        beginning = "Назначить заседание на 30 января 2030 года в"
+        ending = "16:00 в зале № 301."
+        label = dict(LABEL, anchor=beginning)
+        pages = (beginning, "2\n" + ending)
+        fact = Finding("set", 1, beginning, DAY, AT, continuation=ending)
+        record = assess([label], [fact], pages)
+        self.assertEqual(record["outcome"], ["correct"])
+        self.assertEqual(record["claims"][0]["continuation"]["page"], 2)
+        for value in ("16:00", "зале", "января"):
+            self.assertNotIn(value, json.dumps(record, ensure_ascii=False))
+        for bad in ((beginning,), (beginning, "Отзыв поступил.")):
+            with self.assertRaises(ValueError):
+                assess([label], [fact], bad)
+
     def test_read_failure_load_and_fields(self):
         wrong = Finding("set", 1, ONE, DAY, AT, zone="Москва", previous=DAY)
         rows = [document(LABEL), document(LABEL), document(case=2), document(LABEL)]
