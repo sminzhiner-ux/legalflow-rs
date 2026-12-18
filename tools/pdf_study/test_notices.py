@@ -238,7 +238,8 @@ class PublishedForms(unittest.TestCase):
 
     def test_correction_cannot_change_the_case_or_subject(self):
         for former, latter in (("делу № Д-011/2030", "делу № Д-012/2030"),
-                               ("заявлению № 1", "заявлению № 2")):
+                               ("заявлению № 1", "заявлению № 2"),
+                               ("обособленному спору № 1", "обособленному спору № 2")):
             text = (ORDER + "Исправить опечатку в дате судебного заседания, "
                     "вместо «Назначить заседание по " + former + " на 28.01.2030 в 14:15» "
                     "читать «Назначить заседание по " + latter + " на 30.01.2030 в 16:00».")
@@ -302,3 +303,23 @@ class PublishedForms(unittest.TestCase):
                           "Не подтверждается, что"):
             self.one("move", assertion + " судебное заседание назначено на 28.01.2030.\n"
                      + ORDER + "Отложить судебное заседание на 30.01.2030 в 16:00.", previous=None)
+
+    def test_multiple_footnotes(self):
+        first = ORDER + FIRST + "\n2. " + SET + " в зале 5.**"
+        note = ("* Условием для получения копии является заявление.\n"
+                "** Условием для завершения предварительного заседания и открытия судебного "
+                "заседания в вышеуказанное время является согласие сторон.")
+        for events, pages in self.results(first, note):
+            fixed, maybe = events
+            self.assertEqual((fixed.day, fixed.at), (NEW, time(15, 30)))
+            self.assertIn("услови", maybe.reason)
+            self.assertIn("завершения", maybe.note[1])
+            self.assertNotIn("получения", maybe.note[1])
+            self.assertEqual(assess([], events, pages)["claims"][1]["note"]["page"], 2)
+
+    def test_irrelevant_footnote_uses_a_different_marker(self):
+        body = ORDER + SET + " в зале 5.*"
+        note = ("* Условием для получения копии является заявление.\n"
+                "** Условием для завершения предварительного заседания и открытия судебного "
+                "заседания в вышеуказанное время является согласие сторон.")
+        self.one("set", body, note)
