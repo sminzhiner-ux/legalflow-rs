@@ -23,8 +23,9 @@ BOUNDARY = re.compile(
     r"(?=[А-ЯЁ][а-яё]{2,}\b|В\s|На\s|По\s|(?:ООО|АО|ПАО|ИП)\b|\d{1,2}[.)](?:\s+|[А-ЯЁ]))|"
     r"\n[ \t]*(?=\d{1,2}[.)](?:\s+|[А-ЯЁ]))"
 )
-ADDRESS = re.compile(r"(?:\b(?:г|ул|д|пр|пер|пл|наб|ш|стр|им)\.|№)\s*$", re.I)
+ADDRESS = re.compile(r"(?:\b(?:г|ул|д|пр|пер|пл|наб|ш|стр|им|кв|оф|пом|корп|зд)\.|№)\s*$", re.I)
 INITIALS = re.compile(r"\b[А-ЯЁ]\.\s*[А-ЯЁ]\.$")
+SURNAME = re.compile(r"[А-ЯЁ][а-яё-]{2,}\s+(?:на|в|до|с)\b")
 ALSO = re.compile(
     r",\s+(?:а\s+|и\s+)?(?=если\b|в\s+(?:таком\s+)?случае\b|при\s+(?:наличии|отсутствии|условии|готовности)\b)",
     re.I,
@@ -45,7 +46,7 @@ def redated(clause, following):
     """Связь только для двух соседних фраз без самостоятельных предметов спора."""
     left = DEFER.fullmatch(clause)
     right = NEW_DATE.match(following)
-    if not left or not right or re.search(r"\b(?:по (?:другому|иному)|по заявлению|по спору)\b", following):
+    if not left or not right or re.search(r"\bпо (?:заявлению|спору|иску|жалобе|делу)\b", following):
         return False
     if left[1] or right[1]:
         return bool(left[1] and right[1] and int(right[1]) == int(left[1]) + 1)
@@ -55,12 +56,19 @@ def redated(clause, following):
 def linked(kind, clause, following):
     if IGNORE.search(following) or CONDITION.search(following):
         return False
+    if set(CASE_NUMBER.findall(following)) - set(CASE_NUMBER.findall(clause)):
+        return False
+    current, other = set(DISPUTE.findall(clause)), set(DISPUTE.findall(following))
+    if other - current:
+        # Суд мог раскрыть предмет единственного дела только при его продолжении.
+        if not (kind == "break" and not current and len(other) == 1
+                and "после перерыва" in following
+                and re.match(r"^(?:судебное )?заседание по рассмотрению заявления (?:ао|ооо|пао|ип) ",
+                             following)):
+            return False
     if kind == "move" and redated(clause, following):
         return True
     if re.match(r"^\d+[.)]", following):
-        return False
-    if (set(DISPUTE.findall(following)) - set(DISPUTE.findall(clause))
-            or set(CASE_NUMBER.findall(following)) - set(CASE_NUMBER.findall(clause))):
         return False
     if kind == "break" and AFTER.search(following):
         return bool(re.match(r"^(?:судебное )?(?:заседание|разбирательство)|^после перерыва",
@@ -71,15 +79,19 @@ def linked(kind, clause, following):
                 and not re.search(r"\b(?:19|20)\d{2}\b|\d:\d", following))
 
 
+def second_hearing(left, right):
+    return bool(re.search(r"\b(?:назначить|провести)\b", left)
+                and re.search(r"\d{4}\b", left) and HOUR.search(left)
+                and re.search(r"\b(?:заседани|разбирательств)", right)
+                and NEXT_HEARING.search(right) and HOUR.search(right))
+
+
 def separate_conditions(page, start, end):
     # «Назначить ... в 16:00, а при отсутствии возражений ... в 16:10».
     for match in ALSO.finditer(page, start, end):
         left = normalize(page[start:match.start()])
         right = normalize(page[match.end():end])
-        if (re.search(r"\b(?:назначить|провести)\b", left)
-                and re.search(r"\d{4}\b", left) and HOUR.search(left)
-                and re.search(r"\b(?:заседание|разбирательство)\b", right)
-                and NEXT_HEARING.search(right) and HOUR.search(right)):
+        if second_hearing(left, right):
             yield start, match.start()
             start = match.end()
     yield start, end
@@ -89,7 +101,7 @@ def spans(page):
     start = 0
     for boundary in BOUNDARY.finditer(page):
         left = page[max(start, boundary.start() - 12):boundary.start()]
-        if (ADDRESS.search(left) or INITIALS.search(left)
+        if (ADDRESS.search(left) or (INITIALS.search(left) and SURNAME.match(page, boundary.end()))
                 or re.fullmatch(r"\s*\d{1,2}\.", page[start:boundary.start()])):
             continue
         yield from separate_conditions(page, start, boundary.start())
@@ -109,7 +121,11 @@ class Order:
 
 # На новой странице допускается только явное продолжение оборванной фразы.
 HEADER = re.compile(
-    r"^\s*(?:(?:\d{1,3}|[АAД]\d{0,3}-\d+/\d{4}|[\d_/-]{7,})[ \t]*\n\s*){0,3}", re.I
+    r"^\s*(?:(?:\d{1,3}[ \t]+)?(?:\d{1,3}|[АAД]\d{0,3}-\d+/\d{4}|[\d_/-]{7,})"
+    r"(?:[ \t]+\d{1,3})?[ \t]*\n\s*){0,3}", re.I
+)
+OBLIGATION = re.compile(
+    r"\s+(?:Истцу|Ответчику|Заявителю|Сторонам|Участникам|Лицам|Третьему лицу)\s*[:,–-]?"
 )
 START_OF_POINT = re.compile(r"^\d{1,2}[.)](?:\s|[а-я])")
 NEW_ORDER = re.compile(
@@ -127,9 +143,16 @@ def continuation(kind, clause, page, known):
         return None
     tail = page[header.end():]
     start, end = next(spans(tail))
+    duty = OBLIGATION.search(tail, start, end)
+    if duty:
+        end = duty.start()
     quote = tail[start:end].strip()
     text = normalize(quote)
-    if not text or DISPUTE.search(text):
+    if not text:
+        return None
+    if clause.endswith(",") and CONDITION.match(text):
+        return None if second_hearing(clause, text) else quote
+    if DISPUTE.search(text) or (known and set(CASE_NUMBER.findall(text)) - known):
         return None
     # После оборванного «(МСК +» цифра и скобка завершают пояс, не пункт.
     if (re.search(r"\(мск\s*(?:[+\-−–]|плюс|минус)$", clause)
@@ -138,8 +161,6 @@ def continuation(kind, clause, page, known):
         return quote
     if START_OF_POINT.match(text):
         return None
-    if clause.endswith(",") and CONDITION.match(text):
-        return quote
     if NEW_ORDER.search(text) or CONDITION.search(text):
         return None
     if OFFSET.search(clause) and re.match(r"(?:[+\-−–]|плюс|минус|\d)", text):

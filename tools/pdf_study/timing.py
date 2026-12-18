@@ -71,14 +71,26 @@ RECORD_TITLE = re.compile(
 
 def source_date(pages, order):
     """Одна дата из другого вопроса по тому же номеру не определяет прежнее заседание."""
-    text = normalize(" ".join(pages[:order.page]))
-    if (DISPUTE.search(text) or len(set(CASE_NUMBER.findall(text))) > 1
+    quote = normalize(order.quote)
+    head = pages[order.page - 1].partition(order.quote)[0]
+    text = normalize(" ".join((*pages[:order.page - 1], head, quote)))
+    if (len(set(CASE_NUMBER.findall(text))) > 1
             or re.search(r"\b(?:объединить дела|обособленн\w+ спор\w*)\b", text)):
         return None
+    subjects = set(DISPUTE.findall(text))
+    if len(subjects) > 1:
+        return None
+    protocol = "протокольное определение" in text[:550]
     candidates = set()
     for m in DAY.finditer(text):
         left = text[max(0, m.start() - 135):m.start()]
-        if SOURCE_DAY.search(left) or (m.start() < 550 and RECORD_TITLE.search(left)):
+        # Допустимы дата самого протокола и указание в той же фразе, что и перерыв.
+        record = m.start() < 550 and (RECORD_TITLE.search(left) or (
+            protocol and left.endswith("судебное заседание состоялось ")
+            and not DISPUTE.search(text[:m.start()])
+        ))
+        local = m.start() >= len(text) - len(quote)
+        if record or (SOURCE_DAY.search(left) and (local or not subjects)):
             try:
                 candidates.add(dates(m[0])[0][1])
             except ValueError:
