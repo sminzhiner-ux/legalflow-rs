@@ -76,6 +76,17 @@ class Boundaries(unittest.TestCase):
                                    "на 30.01.2030 в 16:00, протокольно."):
             self.assertEqual(events, [])
 
+    def test_other_case_after_the_date_in_a_separate_point(self):
+        for subject in ("по делу № Д-012/2030", "по жалобе № 2", "по иску ответчика"):
+            for events in self.results("Дело № Д-011/2030\n" + ORDER +
+                                       "3. Отложить судебное разбирательство.\n"
+                                       "4. " + SET + " " + subject + "."):
+                first, other = events
+                self.assertEqual(first.kind, "move")
+                self.assertTrue(first.reason)
+                self.assertNotIn("16:00", first.quote)
+                self.assertEqual((other.kind, other.day, other.at), ("set", NEW, time(16)))
+
     def test_break_after_moscow_before_offset(self):
         for first, last in (("МСК", "+1"), ("МСК +", "1"), ("МСК", "плюс 1 час")):
             for events in self.results(ORDER + SET + " (" + first, last + ") в зале 3.02."):
@@ -87,14 +98,27 @@ class Boundaries(unittest.TestCase):
             self.assertTrue(e.reason)
 
     def test_condition_over_page_break(self):
-        for events in self.results(ORDER + SET + ",", "если стороны не представят мировое соглашение."):
-            e, = events
-            self.assertIn("услови", e.reason)
-            self.assertIn("если", e.continuation)
+        for tail in ("если стороны не представят мировое соглашение.",
+                     "если заявление истца не будет отозвано."):
+            for events in self.results(ORDER + SET + ",", tail):
+                e, = events
+                self.assertIn("услови", e.reason)
+                self.assertIn("если", e.continuation)
         for events in self.results(ORDER + SET + ".", "3. Если стороны не явятся, сообщить об этом."):
             e, = events
             self.assertEqual((e.day, e.at), (NEW, time(16)))
             self.assertIsNone(e.continuation)
+
+    def test_independent_conditional_hearing_on_second_page(self):
+        first = ORDER + "Назначить предварительное заседание на 30.01.2030 в 16:00,"
+        second = "при отсутствии возражений судебное заседание провести в тот же день в 16:10."
+        for events in self.results(first, second):
+            fixed, maybe = events
+            self.assertEqual((fixed.day, fixed.at, fixed.page), (NEW, time(16), 1))
+            self.assertIsNone(fixed.continuation)
+            self.assertEqual(maybe.page, 2)
+            self.assertIn("услови", maybe.reason)
+            self.assertIn("16:10", maybe.quote)
 
     def test_correction_context_until_first_substitution(self):
         for sep in ("Вместо ", "Вместо: "):
@@ -111,3 +135,65 @@ class Boundaries(unittest.TestCase):
                 "Вместо «28.01.2030 в 10:00» читать «30.01.2030 в 16:00».")
         for events in self.results(text):
             self.assertEqual(events, [])
+
+    def test_apartment_in_a_party_address_is_not_a_numbered_order(self):
+        body = ("Протокольное определение об отложении судебного разбирательства\n"
+                "Судебное заседание состоялось 28.01.2030.\n"
+                "Протокольным определением судебное разбирательство по иску\n"
+                "ООО «Ромашка» к ООО «Лилия» (адрес: г. Луговой, ул. Лесная, д. 1, кв. 19)\n"
+                "о взыскании задолженности отложено на 16 час. 00 мин. «30» января 2030 года.\n"
+                "Судебное заседание состоится в помещении суда, зал № 3.")
+        for events in self.results(body):
+            e, = events
+            self.assertEqual((e.kind, e.previous, e.day, e.at, e.room),
+                             ("move", OLD, NEW, time(16), "3"))
+
+    def test_subject_described_only_at_explicit_resumption(self):
+        body = ("В судебном заседании по делу № Д-011/2030 объявлен перерыв.\n"
+                "Судебное заседание по рассмотрению заявления АО «Ромашка»\n"
+                "о взыскании долга после перерыва будет продолжено\n"
+                "30 января 2030 года в 16 час. 00 мин. в зале № 3.02.")
+        for events in self.results(body):
+            e, = events
+            self.assertEqual((e.kind, e.day, e.at, e.room), ("break", NEW, time(16), "3.02"))
+
+    def test_initials_after_surname_can_end_a_conditional_order(self):
+        body = (ORDER + SET + ".\nВ случае готовности дела судебное заседание будет\n"
+                "открыто 30 января 2030 года в 16 час. 10 мин., судья Лесной А.Б.\n"
+                "Лицам, участвующим в деле, разъяснить, что они вправе заявить возражения.")
+        for events in self.results(body):
+            fixed, maybe = events
+            self.assertEqual((fixed.day, fixed.at), (NEW, time(16)))
+            self.assertIn("услови", maybe.reason)
+            self.assertNotIn("вправе", maybe.quote)
+
+    def test_page_number_and_docket_on_one_line(self):
+        body = "Дело № Д-011/2030\n" + ORDER + SET
+        for header in ("2  Д-011/2030", "Д-011/2030  2"):
+            for events in self.results(body + " (время", header + "\nв г. Иркутске) в зале № 8."):
+                e, = events
+                self.assertEqual((e.zone, e.room), ("Иркутск", "8"))
+                self.assertNotIn("Д-011", e.continuation)
+
+    def test_address_followed_by_separate_duty_on_next_page(self):
+        for events in self.results(ORDER + SET + " в помещении суда",
+                                   "Учебной области, кабинет № 4, телефон 00-00-00\n"
+                                   "Истцу: представить отзыв до 28 января 2030 года."):
+            e, = events
+            self.assertEqual((e.day, e.room), (NEW, "4"))
+            self.assertNotIn("представить", e.continuation)
+
+    def test_protocol_date_with_a_single_named_claimant(self):
+        header = ("ПРОТОКОЛ СУДЕБНОГО ЗАСЕДАНИЯ (протокольное определение)\n"
+                  "город Луговой 28 января 2030 года. Дело № Д-011/2030\n"
+                  "Рассмотрено дело по заявлению ООО «Ромашка».\n")
+        for events in self.results(header + ORDER + "Отложить заседание на 30.01.2030 в 16:00."):
+            e, = events
+            self.assertEqual((e.previous, e.day), (OLD, NEW))
+
+    def test_previous_day_inside_the_disposition(self):
+        body = ("Рассмотрено заявление ООО «Ромашка».\n" + ORDER +
+                "В судебном заседании от 28.01.2030 объявить перерыв до 30.01.2030 в 16:00.")
+        for events in self.results(body):
+            e, = events
+            self.assertEqual((e.previous, e.day), (OLD, NEW))
