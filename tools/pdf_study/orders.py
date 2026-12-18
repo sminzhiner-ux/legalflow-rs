@@ -25,6 +25,7 @@ BOUNDARY = re.compile(
     r"\n[ \t]*(?=\d{1,2}[.)](?:\s+|[А-ЯЁ]))"
 )
 ADDRESS = re.compile(r"(?:\b(?:г(?:\.\s*[а-я])?|ул|д|пр|просп|пер|пл|наб|ш|стр|им|кв|оф|пом|корп|зд)\.|№)\s*$", re.I)
+ROOM_LABEL = re.compile(r"\b(?:зал[еа]?|кабинет[еа]?|каб\.)\s*$", re.I)
 INITIALS = re.compile(r"\b[А-ЯЁ]\.\s*[А-ЯЁ]\.$")
 SURNAME = re.compile(r"[А-ЯЁ][а-яё-]{2,}\s+(?:на|в|до|с)\b")
 ALSO = re.compile(
@@ -105,6 +106,10 @@ def spans(page):
     start = 0
     for boundary in BOUNDARY.finditer(page):
         left = page[max(start, boundary.start() - 12):boundary.start()]
+        # Последний номер зала иногда оказывается на отдельной строке «5.».
+        if (ROOM_LABEL.search(left)
+                and re.fullmatch(r"\d{1,2}\.\s*", page[boundary.end():])):
+            continue
         if (ADDRESS.search(left) or (INITIALS.search(left) and SURNAME.match(page, boundary.end()))
                 or re.fullmatch(r"\s*\d{1,2}\.", page[start:boundary.start()])):
             continue

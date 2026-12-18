@@ -211,6 +211,15 @@ class PublishedForms(unittest.TestCase):
                  + ORDER + "Отложить заседание по заявлению № 2 на 30.01.2030 в 16:00.",
                  previous=None)
 
+    def test_venue_over_a_page_boundary(self):
+        self.one("set", CASE + "\n" + ORDER + SET + ", которое",
+                 "2\nсостоится в помещении арбитражного суда, кабинет 503.", room="503")
+        for events, _ in self.results(ORDER + SET + ", которое",
+                                      "2. Представить отзыв в кабинет 505."):
+            event, = events
+            self.assertIsNone(event.room)
+            self.assertIsNone(event.continuation)
+
     def test_explicit_room_and_distinct_address(self):
         for venue in ("помещение № 402", "просп. Садовый, этаж 2, Зал 402",
                       "г. Н. Солнечный, дом 6, каб.402"):
