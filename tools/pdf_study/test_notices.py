@@ -434,3 +434,15 @@ class PublishedForms(unittest.TestCase):
                 self.assertIn("завершения", event.note[1])
                 self.assertNotIn("получения", event.note[1])
                 self.assertEqual(assess([], events, pages)["claims"][0]["note"]["page"], len(parts))
+
+    def test_postponed_hearing_with_primary_and_counterclaims(self):
+        self.one("move", "Протокольное определение об отложении разбирательства\n"
+                 "г. Солнечный 28 января 2030 года " + CASE + "\n"
+                 "Судебное разбирательство по рассмотрению искового заявления ООО «Ромашка», "
+                 "по встречному исковому заявлению ООО «Лилия» отложено протокольным "
+                 "определением на 16 час. 00 мин. на 30 января 2030 года.")
+        for thing in ("изготовление полного текста решения", "исполнение решения"):
+            for events, _ in self.results("Протокольное определение\n"
+                    "В судебном заседании по иску ООО «Ромашка» " + thing +
+                    " отложено протокольным определением на 30.01.2030 в 16:00."):
+                self.assertFalse(any(f.day for f in events))

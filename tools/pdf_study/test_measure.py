@@ -148,3 +148,14 @@ class Measure(unittest.TestCase):
         result = json.dumps([record, summarize([document(LABEL)], [record])], ensure_ascii=False)
         for value in (ONE, "января", "2030", "16:00", "МСК", "3.02"):
             self.assertNotIn(value, result)
+
+    def test_fragmented_column_does_not_change_the_score(self):
+        row = "Назначить заседание на 30 января 2030 года в\nД-011/2030 долг 16:00."
+        for hour, expected in ((16, [0]), (17, [])):
+            event = Finding("set", 1, row, DAY, time(hour))
+            record = assess([LABEL], [event], (row,))
+            self.assertEqual(record["outcome"], ["missed"])
+            self.assertEqual(record["claims"][0]["state"], "extra")
+            self.assertEqual(compare.unlinked([LABEL], [event], record), expected)
+            self.assertNotIn("2030", str(record))
+            self.assertNotIn("долг", str(record))
