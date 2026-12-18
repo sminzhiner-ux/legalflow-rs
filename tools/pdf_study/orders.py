@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import re
 
 from language import (
-    AFTER, CONDITION, FIX, HOUR, IGNORE, ISSUED, MERGED, NEXT_HEARING,
+    AFTER, CASE_NUMBER, CONDITION, DISPUTE, FIX, HOUR, IGNORE, ISSUED, MERGED, NEXT_HEARING,
     PAST, PLACEMENT, PROTOCOL, RECESS, RECORD, action, normalize,
 )
 
@@ -30,7 +30,7 @@ ALSO = re.compile(
     re.I,
 )
 
-SUBJECT = re.compile(r"\b(делу|заявлению|жалобе|спору) (?:№|номер) *([\w./-]*\w)")
+REPLACEMENT = re.compile(r"^(?:вместо\b|дату |следует читать)")
 DEFER = re.compile(
     r"(?:(\d{1,2})[.)]\s*)?отложить (?:судебное )?"
     r"(?:разбирательство|заседание|слушание|рассмотрение дела)[.;]?"
@@ -59,14 +59,14 @@ def linked(kind, clause, following):
         return True
     if re.match(r"^\d+[.)]", following):
         return False
-    subjects = dict(SUBJECT.findall(clause))
-    if any(key in subjects and subjects[key] != value for key, value in SUBJECT.findall(following)):
+    if (set(DISPUTE.findall(following)) - set(DISPUTE.findall(clause))
+            or set(CASE_NUMBER.findall(following)) - set(CASE_NUMBER.findall(clause))):
         return False
     if kind == "break" and AFTER.search(following):
         return bool(re.match(r"^(?:судебное )?(?:заседание|разбирательство)|^после перерыва",
                              following))
     if kind == "move" and FIX.search(clause):
-        return following.startswith(("вместо ", "дату ", "следует читать"))
+        return bool(REPLACEMENT.match(following))
     return bool(PLACEMENT.match(following) and re.search(r"\b(?:зал|каб)", following)
                 and not re.search(r"\b(?:19|20)\d{2}\b|\d:\d", following))
 
@@ -114,19 +114,36 @@ HEADER = re.compile(
 START_OF_POINT = re.compile(r"^\d{1,2}[.)](?:\s|[а-я])")
 NEW_ORDER = re.compile(
     r"\b(?:назначить|отложить|отменить|перенести|представить|направить|"
-    r"объявить|явиться|срок|по заявлению|по делу|по иному)\b"
+    r"объявить|явиться|срок|по заявлению|по делу|по иному|по жалобе|по спору)\b"
 )
+OFFSET = re.compile(r"\bмск\s*(?:[+\-−–]|плюс|минус)?$")
 
 
-def continuation(kind, clause, page):
+def continuation(kind, clause, page, known):
     if kind not in ("set", "move", "break") or not re.search(r"\d{4}", clause):
         return None
-    tail = page[HEADER.match(page).end():]
+    header = HEADER.match(page)
+    if known and set(CASE_NUMBER.findall(normalize(header[0]))) - known:
+        return None
+    tail = page[header.end():]
     start, end = next(spans(tail))
     quote = tail[start:end].strip()
     text = normalize(quote)
-    if not text or START_OF_POINT.match(text) or NEW_ORDER.search(text) or CONDITION.search(text):
+    if not text or DISPUTE.search(text):
         return None
+    # После оборванного «(МСК +» цифра и скобка завершают пояс, не пункт.
+    if (re.search(r"\(мск\s*(?:[+\-−–]|плюс|минус)$", clause)
+            and re.match(r"\d{1,2}\)(?:[.,]| в (?:зале|каб|помещении)|$)", text)
+            and not NEW_ORDER.search(text)):
+        return quote
+    if START_OF_POINT.match(text):
+        return None
+    if clause.endswith(",") and CONDITION.match(text):
+        return quote
+    if NEW_ORDER.search(text) or CONDITION.search(text):
+        return None
+    if OFFSET.search(clause) and re.match(r"(?:[+\-−–]|плюс|минус|\d)", text):
+        return quote
     if re.search(r"\b(?:в|на|до)$", clause) and HOUR.match(text):
         return quote
     if clause.endswith("(время") and re.match(r"(?:в г\. |местное|московское|мск)", text):
@@ -161,6 +178,7 @@ def instructions(pages, dictionary):
     marks = [(i, m.end()) for i, page in enumerate(pages, 1) for m in HEADING.finditer(page)]
     first, pos = marks[-1] if marks else (1, 0)
     front = normalize(pages[0]) if pages else ""
+    known = set(CASE_NUMBER.findall(front))
     protocol = not marks and bool(PROTOCOL.search(front[:800]))
     short = (not marks and len(pages) == 1 and len(front) < 3500
              and not re.search(r"\b(?:установил[аи]?|рассмотрев|заслушав)\b", front))
@@ -177,12 +195,14 @@ def instructions(pages, dictionary):
             start, end = pieces[i]
             i += 1
             clause = normalize(page[start:end])
-            kind = action(clause, dictionary, protocol, context)
-            if not kind:
-                continue
+            following = ""
             if i < len(pieces):
                 a, b = pieces[i]
                 following = normalize(page[a:b])
+            kind = action(clause, dictionary, protocol, context, REPLACEMENT.match(following))
+            if not kind:
+                continue
+            if following:
                 if kind == "break" and not marks and PAST.search(following):
                     continue
                 if linked(kind, clause, following):
@@ -197,5 +217,6 @@ def instructions(pages, dictionary):
                            or (short and RECORD.search(clause)))
             extra = None
             if i == len(pieces) and number < len(pages):
-                extra = continuation(kind, text, pages[number])
-            yield Order(kind, number, quote, ordered, bool(CONDITION.search(text)), extra)
+                extra = continuation(kind, text, pages[number], known)
+            conditional = CONDITION.search(text) or (extra and CONDITION.match(normalize(extra)))
+            yield Order(kind, number, quote, ordered, bool(conditional), extra)

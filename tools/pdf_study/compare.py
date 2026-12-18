@@ -24,6 +24,16 @@ def answer(pages, rule):
     return events
 
 
+def reference_status(pages, other, labels):
+    """Фильтр № 23 принимает только полные отметки. Основной расчёт уже учёл все."""
+    direct = [row for row in labels if row["action"] != "conditional"]
+    if pages and any(not r["day"] or (not r["at"] and r["action"] != "cancel") for r in direct):
+        return "incomplete"
+    marks = [{"Страница": r["page"], "Местная дата и время": r["day"] + "T" + r["at"]}
+             for r in direct if r["at"]]
+    return verify(pages, other, marks).exclusion or "complete"
+
+
 def compare(archive, baseline):
     data = json.loads(archive.read("labels.json"))
     require(150 <= len(data) <= 200 and len(archive.infolist()) == len(data) + 1)
@@ -46,10 +56,7 @@ def compare(archive, baseline):
         for tag, found in (("before", before), ("after", after)):
             records[tag].append(assess(labels, found, pages))
         # Вспомогательный фильтр № 23 не определяет состав выборки.
-        marks = [{"Страница": row["page"], "Местная дата и время": row["day"] + "T" + row["at"]}
-                 for row in labels if row["action"] != "conditional" and row["at"]]
-        audit = verify(pages, read_again(raw), marks)
-        filter_counts[audit.exclusion or "complete"] += 1
+        filter_counts[reference_status(pages, read_again(raw), labels)] += 1
 
     require(len(groups(copies)) == len(data))
     totals = {tag: summarize(data, rows) for tag, rows in records.items()}

@@ -7,6 +7,12 @@ import re
 HOUR = re.compile(
     r"(?<![\d./])(\d{1,2})\s*(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])\s*(\d{2})(?!\d|[./-]\d)"
 )
+CASE_NUMBER = re.compile(r"\b[аaд]\d*-\d+/\d{4}\b")
+DISPUTE = re.compile(
+    r"\b(?:заявлени\w*|жалоб\w*|спор\w*|иск[ау]?) "
+    r"(?:(?:№|номер) *[\w./-]*\w|истца|ответчика|кредитора|должника|третьего лица|"
+    r"(?:ооо|ао|ип|пао) [«\"]?[\w-]+)|\bпо (?:иному|другому) \w+"
+)
 ACTION = {
     "назначить": "set", "отложить": "move", "перенести": "move",
     "изменить": "move", "отменить": "cancel", "объявить": "break", "объявлен": "break",
@@ -86,7 +92,7 @@ WHEN = re.compile(
 TYPO = re.compile(r"\b(?:опечатк\w*|описк\w*|ошибк\w*) в (?:указании )?")
 
 
-def correction(text, context):
+def correction(text, context, replacement):
     fix = FIX.search(text)
     if not fix:
         return False
@@ -94,7 +100,9 @@ def correction(text, context):
     subject = text[fix.end():].partition("вместо")[0]
     if WHEN.search(subject):
         return True
-    if "вместо" not in text or re.search(r"\b(?:наименован|реквизит|сумм|дат|врем|адрес)", subject):
+    if "вместо" not in text and not replacement:
+        return False
+    if re.search(r"\b(?:наименован|реквизит|сумм|дат|врем|адрес)", subject):
         return False
     return any(WHEN.match(context, m.end()) for m in TYPO.finditer(context))
 
@@ -117,6 +125,9 @@ NEXT_HEARING = re.compile(
     r"рассмотрен[оа]? по существу|открыть судебное заседание)\b"
 )
 RECORD = re.compile(r"\bотложено на\b.{0,190}\bпротокольно\b")
+POSTPONED = re.compile(
+    r"\b(?:заседание|разбирательство|слушание|рассмотрение)\b.{0,820}?\bотложено на\b"
+)
 MERGED = re.compile(r"^рассмотрение объединенного дела состоится\b")
 PLACEMENT = re.compile(
     r"^(?:после (?:перерыва|отложения) )?(?:судебное )?"
@@ -129,7 +140,7 @@ def normalize(quote):
     return " ".join(quote.lower().replace("ё", "е").split())
 
 
-def action(text, dictionary, protocol, context=""):
+def action(text, dictionary, protocol, context="", replacement=False):
     actions, nouns = vocabulary(dictionary)
     words = re.findall("[а-я]+", text)
     if IGNORE.search(text) or OTHER_OBJECT.search(text) or PAST.search(text):
@@ -147,9 +158,9 @@ def action(text, dictionary, protocol, context=""):
     issued = ISSUED.search(text)
     if issued:
         return "move" if issued[1] else "break"
-    if correction(text, context):
+    if correction(text, context, replacement):
         return "move"
-    if (protocol and re.search(r"\bотложено на\b", text)) or RECORD.search(text):
+    if (protocol or RECORD.search(text)) and POSTPONED.search(text):
         return "move"
     if MERGED.match(text):
         return "set"

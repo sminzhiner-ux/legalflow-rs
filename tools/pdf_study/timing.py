@@ -3,7 +3,7 @@
 from datetime import date, time
 import re
 
-from language import AFTER, FIX, HOUR, ISSUED, normalize
+from language import AFTER, CASE_NUMBER, DISPUTE, FIX, HOUR, ISSUED, normalize
 
 
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -67,16 +67,13 @@ RECORD_TITLE = re.compile(
     r"\bп\s*р\s*о\s*т\s*о\s*к\s*о\s*л судебного заседания\b"
     r"(?: \(протокольное определение\))? (?:город|г\.) [а-я-]+(?: дело[ №а-яa-z0-9/-]*)?$"
 )
-DISPUTES = re.compile(
-    r"\b(?:заявлени\w*|жалоб\w*|спор\w*|иск[ау]?) (?:№|номер|[а-я]+ №|ооо |ао |ип )|"
-    r"\b(?:объединить дела|обособленн\w+ спор\w*|по (?:иному|другому) заявлению)\b"
-)
 
 
 def source_date(pages, order):
     """Одна дата из другого вопроса по тому же номеру не определяет прежнее заседание."""
     text = normalize(" ".join(pages[:order.page]))
-    if DISPUTES.search(text) or len(set(re.findall(r"\b[аaд]\d*-\d+/\d{4}", text))) > 1:
+    if (DISPUTE.search(text) or len(set(CASE_NUMBER.findall(text))) > 1
+            or re.search(r"\b(?:объединить дела|обособленн\w+ спор\w*)\b", text)):
         return None
     candidates = set()
     for m in DAY.finditer(text):
@@ -117,6 +114,11 @@ def reschedule(text, previous):
         return text, previous, None
     first, day = days[0]
     before = text[:first.start()]
+    # «Назначенное на 12:00 28 января» и «с 12 часов 00 минут 28 января».
+    for stamp in HOUR.finditer(before):
+        if re.fullmatch(r"\s*(?:мин(?:ут[ыа]?)?\.?)?\s*", before[stamp.end():]):
+            before = before[:stamp.start()]
+            break
     if re.search(r"(?:\bс|назначенн\w*\s+на)\s*$", before):
         if len(days) == 1:
             return text, None, "Не установлена новая дата"
@@ -146,7 +148,7 @@ def after_break(text, previous):
         r"\b(?:представить|предоставить|направить|подать|срок|поступления)\b", text[:end.start()]
     ):
         start = re.search(r"\bс\s+(.+)$", text[:end.start()])
-        if start:
+        if start and (DAY.match(start[1]) or HOUR.match(start[1])):
             old = dates(start[1])
             if len(old) == 1:
                 previous = old[0][1]

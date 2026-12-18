@@ -33,6 +33,8 @@ PLACES = {
 
 def timezone(text):
     """Сохраняем явное указание суда. По адресу или смещению время не пересчитываем."""
+    if re.search(r"\([^()]*\bмск\s*$", text):
+        return None, "Неясно смещение относительно Москвы"
     zones = {place for place, pattern in PLACES.items() if re.search(pattern, text)}
     for m in MOSCOW.finditer(text):
         tail = text[m.end():].lstrip().replace("−", "-").replace("–", "-")

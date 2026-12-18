@@ -20,15 +20,14 @@ class Boundaries(unittest.TestCase):
         texts = read_pdf(pdf(*pages))
         self.assertEqual(len(texts), len(pages))
         for dictionary in (False, True):
-            with self.subTest(dictionary=dictionary):
-                answers = recognize(texts, dictionary=dictionary)
-                for a in answers:
-                    self.assertIn(a.quote, texts[a.page - 1])
-                    if a.continuation:
-                        self.assertIn(a.continuation, texts[a.page])
-                    if a.reason:
-                        self.assertEqual((a.day, a.at, a.previous, a.zone, a.room), (None,) * 5)
-                yield answers
+            answers = recognize(texts, dictionary=dictionary)
+            for a in answers:
+                self.assertIn(a.quote, texts[a.page - 1])
+                if a.continuation:
+                    self.assertIn(a.continuation, texts[a.page])
+                if a.reason:
+                    self.assertEqual((a.day, a.at, a.previous, a.zone, a.room), (None,) * 5)
+            yield answers
 
     def test_original_time_before_date_is_not_a_new_hearing(self):
         for phrase in ("назначенное на 12:00 28.01.2030", "с 12 часов 00 минут 28.01.2030"):

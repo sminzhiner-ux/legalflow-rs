@@ -101,7 +101,7 @@ class Fragments(unittest.TestCase):
         self.one("set", "УСТАНОВИЛ:\n" + MERGE + ORDER +
                  "Объединить дела № Д-011/2030 и № Д-012/2030 в одно производство.",
                  room="318")
-        for history in (MERGE, "Истец полагает, что " + MERGE.lower()):
+        for history in (MERGE, "Истец полагает, что\n" + MERGE.lower()):
             for events in self.answers(history + ORDER + "В объединении дел отказать."):
                 self.assertEqual(events, [])
 
