@@ -22,6 +22,7 @@ class Finding:
     reason: str | None = None
     continuation: str | None = None
     prefix: str | None = None
+    note: tuple[int, str] | None = None
 
 
 MOSCOW = re.compile(r"\b(?:мск|по москве|московск\w* врем\w*|время московское)\b")
@@ -65,7 +66,7 @@ def event(order, previous):
 
     def check(reason):
         return Finding(kind, number, quote, reason=reason, continuation=order.continuation,
-                       prefix=order.prefix)
+                       prefix=order.prefix, note=order.note)
 
     if order.conditional:
         return check("Распоряжение зависит от условия")

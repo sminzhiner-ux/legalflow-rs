@@ -273,3 +273,32 @@ class PublishedForms(unittest.TestCase):
                 answer = assess([], events, pages)["claims"][1]
                 self.assertEqual(answer["note"]["page"], len(parts))
                 self.assertNotIn("Условием", str(answer))
+
+    def test_different_separate_proceeding_after_postponement(self):
+        for marker in ("в рамках другого обособленного спора", "по иному заявлению",
+                       "в рамках обособленного спора о возмещении убытков"):
+            second = "2. " + SET + " " + marker + "."
+            for parts in ((ORDER + DEFER, second), (ORDER + DEFER + "\n" + second,)):
+                for events, _ in self.results(*parts):
+                    first, other = events
+                    self.assertTrue(first.reason)
+                    self.assertEqual((other.kind, other.day, other.at), ("set", NEW, AT))
+
+    def test_withdrawal_motion_itself_is_to_be_heard(self):
+        self.one("set", ORDER + "Назначить судебное заседание по ходатайству об отказе от иска "
+                 "на 30.01.2030 в 16:00.")
+        for events, _ in self.results(ORDER + "В удовлетворении ходатайства об отказе от иска "
+                                     "и просьбы отложить заседание на 30.01.2030 в 16:00 отказать."):
+            self.assertEqual(events, [])
+
+    def test_register_with_a_cancellation(self):
+        for text in ("Продолжение заседания отменено.", "Судебное заседание отменено."):
+            for events, _ in self.results(REGISTRY + "№ Д-011/2030 ООО «Ромашка». "
+                                          "30 января 2030 года в 16 часов 00 минут. " + text):
+                self.assertFalse(any(e.day for e in events))
+
+    def test_disputed_previous_date(self):
+        for assertion in ("Истец ошибочно полагает, что", "По мнению ответчика,",
+                          "Не подтверждается, что"):
+            self.one("move", assertion + " судебное заседание назначено на 28.01.2030.\n"
+                     + ORDER + "Отложить судебное заседание на 30.01.2030 в 16:00.", previous=None)

@@ -1,6 +1,6 @@
 """Границы распоряжения и связь соседних фраз. Здесь нет расчёта действующей даты."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from language import (
@@ -127,6 +127,7 @@ class Order:
     conditional: bool
     continuation: str | None = None
     prefix: str | None = None
+    note: tuple[int, str] | None = None
 
 
 # На новой странице допускается только явное продолжение оборванной фразы.
@@ -257,7 +258,7 @@ def minutes_heading(first):
                for i in range(len(lines)))
 
 
-def instructions(pages, dictionary):
+def orders(pages, dictionary):
     marks = [(i, m.end()) for i, page in enumerate(pages, 1) for m in HEADING.finditer(page)]
     first, pos = marks[-1] if marks else (1, 0)
     front = normalize(pages[0]) if pages else ""
@@ -301,8 +302,10 @@ def instructions(pages, dictionary):
                 dated = dated_point(clause, pages[number], known)
                 if dated:
                     quote, skip = dated
-                    yield Order("move", number + 1, quote, True, False,
-                                prefix=page[start:end].strip())
+                    if not (IGNORE.search(clause) or PAST.search(clause)):
+                        conditional = bool(CONDITION.search(clause) or CONDITION.search(normalize(quote)))
+                        yield Order("move", number + 1, quote, True, conditional,
+                                    prefix=page[start:end].strip())
                     continue
             kind = action(clause, dictionary, protocol, context, REPLACEMENT.match(following),
                           notice=short)
@@ -325,6 +328,37 @@ def instructions(pages, dictionary):
             extra = None
             if i == len(pieces) and number < len(pages):
                 extra = continuation(kind, text, pages[number], known)
-            conditional = (CONDITION.search(text) or FOOTNOTE.search(text)
-                           or (extra and CONDITION.match(normalize(extra))))
+            conditional = CONDITION.search(text) or (extra and CONDITION.match(normalize(extra)))
             yield Order(kind, number, quote, ordered, bool(conditional), extra)
+
+
+def hearing_note(pages, order):
+    """Сноска может следовать за отдельным пунктом либо на следующей странице."""
+    page = pages[order.page - 1]
+    _, _, tail = page.partition(order.quote)
+    for number, part in enumerate((tail, *pages[order.page:order.page + 1]), order.page):
+        marker = re.search(r"\*\s*Условием\b", part, re.I)
+        if not marker:
+            continue
+        if number > order.page:
+            current = set(CASE_NUMBER.findall(normalize(page)))
+            others = set(CASE_NUMBER.findall(normalize(part[:marker.start()])))
+            if others and (len(others) != 1 or current != others):
+                return None
+        body = part[marker.start():]
+        start, end = next(spans(body))
+        text = body[start:end].strip()
+        if FOOTNOTE.match(normalize(text)):
+            return number, text
+        break
+    return None
+
+
+def instructions(pages, dictionary):
+    for order in orders(pages, dictionary):
+        if order.kind in ("set", "move") and "*" in order.quote:
+            if FOOTNOTE.search(normalize(order.quote)):
+                order = replace(order, conditional=True)
+            elif note := hearing_note(pages, order):
+                order = replace(order, conditional=True, note=note)
+        yield order

@@ -5,7 +5,7 @@ import re
 
 from language import (
     AFTER, CASE_NUMBER, DISPUTE, DISPUTED_DATE, EDITION, FIX, HOUR, ISSUED,
-    POST_NOTICE, POST_PROTOCOL, REGISTER, normalize, revision_of_hearing,
+    POST_NOTICE, POST_PROTOCOL, REGISTER, different_subjects, normalize, revision_of_hearing,
 )
 
 
@@ -147,7 +147,9 @@ def substitute(text):
 
 
 def reschedule(text, previous):
-    if DISPUTED_DATE.search(text):
+    if DISPUTED_DATE.search(text) or (
+        (FIX.search(text) or EDITION.search(text) or "вместо" in text) and different_subjects(text)
+    ):
         return text, None, "Неясно, какая дата заменяет прежнюю"
     if EDITION.search(text) and "редакции" in text and "вместо" not in text:
         return text.partition("редакции")[2], None, None
@@ -188,13 +190,17 @@ def reschedule(text, previous):
 
 def after_break(text, previous):
     # Ищем окончание перерыва, а не время начала заседания или дату протокола.
-    if REGISTER.search(text) and "после перерыва" in text:
-        return text.partition("после перерыва")[2], previous
-    marker = re.search(r"\bперерыв(?:е)?\b", text)
-    if marker:
-        text = text[marker.end():]
+    register = REGISTER.search(text) and "после перерыва" in text
+    if register:
+        text = text.partition("после перерыва")[2]
+    else:
+        marker = re.search(r"\bперерыв(?:е)?\b", text)
+        if marker:
+            text = text[marker.end():]
     if re.search(r"\bне (?:будет|возобновится|продолжится|продолжить)\b", text):
         return None, None
+    if register:
+        return text, previous
     end = re.search(r"\bдо\s+", text)
     continued = AFTER.search(text)
     if continued and (not end or continued.start() < end.start()):

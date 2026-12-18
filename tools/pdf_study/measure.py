@@ -77,6 +77,11 @@ def position(pages, number, quote):
 def claim(f, pages):
     require(f.kind in (*KINDS, "conflict"))
     detail = dict(kind=f.kind, **position(pages, f.page, f.quote))
+    note = getattr(f, "note", None)
+    if note is not None:
+        number, quote = note
+        require(f.reason == CONDITION and number in (f.page, f.page + 1))
+        detail["note"] = position(pages, number, quote)
     prefix = getattr(f, "prefix", None)
     if prefix is not None:
         detail["prefix"] = position(pages, f.page - 1, prefix)

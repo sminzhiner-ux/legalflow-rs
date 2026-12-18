@@ -128,6 +128,10 @@ QUOTED_HEARING = re.compile(
 )
 
 
+def different_subjects(text):
+    return len(set(CASE_NUMBER.findall(text))) > 1 or len(set(DISPUTE.findall(text))) > 1
+
+
 def revision_of_hearing(text):
     """Обе редакции должны содержать распоряжение о заседании."""
     left, sep, right = text.partition("вместо")
@@ -137,7 +141,7 @@ def revision_of_hearing(text):
         right = text
     elif not (FIX.search(left) or "резолютивной части определения" in left or not left.strip()):
         return False
-    if len(set(CASE_NUMBER.findall(text))) > 1 or len(set(DISPUTE.findall(text))) > 1:
+    if different_subjects(text):
         return False
     parts = REVISION.split(right, maxsplit=1)
     return len(parts) == 2 and all(QUOTED_HEARING.search(p) for p in parts)
