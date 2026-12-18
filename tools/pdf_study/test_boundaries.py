@@ -65,6 +65,26 @@ class Boundaries(unittest.TestCase):
                 self.assertTrue(e.reason)
                 self.assertIsNone(e.continuation)
 
+    def test_a_reference_in_the_preamble_cannot_authorize_another_case(self):
+        body = ("УСТАНОВИЛ:\nВ материалах дела № Д-011/2030 упомянуто дело № Д-012/2030.\n"
+                + ORDER + "Назначить заседание по делу № Д-011/2030 на 30.01.2030 в")
+        for other in ("Д-012/2030\n16:00 в зале 3.02.", "16:00 в зале 3.02 по делу № Д-012/2030."):
+            for events in self.results(body, other):
+                e, = events
+                self.assertTrue(e.reason)
+                self.assertIsNone(e.continuation)
+        for events in self.results(body, "Д-011/2030\n16:00 в зале 3.02."):
+            e, = events
+            self.assertEqual((e.day, e.at, e.room), (NEW, time(16), "3.02"))
+
+    def test_ambiguous_case_on_page_one_cannot_supply_a_following_header(self):
+        for intro in ("Сопоставлены дела Д-011/2030 и Д-012/2030.\n", ""):
+            body = intro + ORDER + "Назначить заседание на 30.01.2030 в"
+            for events in self.results(body, "Д-012/2030\n16:00 в зале 3.02."):
+                e, = events
+                self.assertTrue(e.reason)
+                self.assertIsNone(e.continuation)
+
     def test_source_is_not_the_date_of_a_different_order(self):
         for events in self.results(ORDER + BREAK + " в связи с определением\n"
                                    "от 20.01.2030 до 30.01.2030 в 16:00."):
