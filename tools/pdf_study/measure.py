@@ -1,0 +1,165 @@
+"""Сравнение № 25 на всех актах. В итогах нет строк из PDF, дат и номеров дел."""
+
+from collections import Counter, defaultdict
+from datetime import date, time
+import re
+import unicodedata
+
+from corpus import require
+from metrics import KINDS
+from reference import Target
+
+
+CONDITION = "Распоряжение зависит от условия"
+DETAILS = ("zone", "room", "previous")
+REASONS = (
+    CONDITION, "Не найдена резолютивная часть", "Несколько распоряжений в одном предложении",
+    "Не установлено окончание перерыва", "Невозможная дата или время",
+    "Не установлена полная дата", "Неясно, какая дата заменяет прежнюю",
+    "Не установлена новая дата", "Несколько возможных дат", "Несколько указаний времени",
+    "Не установлено время до минуты", "Неясна связь даты и времени", "Указано несколько залов",
+    "Несколько указаний часового пояса", "Неясно смещение относительно Москвы",
+)
+
+
+def compact(text):
+    # Разметка и распознаватель читают PDF разными средствами.
+    return re.sub(r"[^а-яa-z0-9]", "", unicodedata.normalize("NFKC", text.lower().replace("ё", "е")))
+
+
+def target(row):
+    t = time.fromisoformat(row["at"]) if row["at"] else None
+    require(row["action"] == "cancel" or t is not None)
+    return Target(row["action"], row["page"], date.fromisoformat(row["day"]), t)
+
+
+def related(row, finding, pages):
+    """Для сигнала допустима и заранее указанная фраза об объявлении перерыва."""
+    if finding.page != row["page"]:
+        return False
+    page = compact(pages[finding.page - 1])
+    quote = compact(finding.quote)
+    keys = ["anchor"]
+    if finding.reason and row.get("signal"):
+        keys.append("signal")
+    for key in keys:
+        anchor = compact(row[key])
+        if anchor and page.count(anchor) == 1 and anchor in quote:
+            return True
+    return False
+
+
+def extra_fields(row, found):
+    result = {}
+    for field in DETAILS:
+        expected = row[field] or None
+        value = getattr(found, field)
+        if field == "previous" and value:
+            value = value.isoformat()
+        if value:
+            result[field] = "right" if value == expected else "wrong"
+        else:
+            result[field] = "missing" if expected else "blank"
+    return result
+
+
+def claim(f, pages):
+    require(f.kind in (*KINDS, "conflict"))
+    require(1 <= f.page <= len(pages))
+    page = pages[f.page - 1]
+    require(f.quote.strip() and f.quote in page)
+    start = page.index(f.quote)
+    # Позиции нужны составителю для открытия цитаты на исходной странице.
+    detail = dict(kind=f.kind, page=f.page, start=len(compact(page[:start])),
+                  size=len(compact(f.quote)))
+    if f.reason:
+        require(f.day is None and f.at is None and f.previous is None)
+        detail.update(state="unrelated", reason=REASONS.index(f.reason))
+    else:
+        require(f.kind in KINDS and f.day and (f.kind == "cancel" or f.at))
+        detail.update(state="extra")
+    return detail
+
+
+def assess(labels, findings, pages):
+    """Каждый ответ расходуется один раз. Условия и прямые распоряжения разделены."""
+    require(all(r["action"] in (*KINDS, "conditional") for r in labels))
+    claims = [claim(f, pages) for f in findings]
+    marks = ["missed"] * len(labels)
+    used = set()
+    for phase in ("correct", "referred", "conditional"):
+        for i, row in enumerate(labels):
+            conditional = row["action"] == "conditional"
+            if conditional != (phase == "conditional") or marks[i] != "missed":
+                continue
+            for j, f in enumerate(findings):
+                if j in used or not related(row, f, pages):
+                    continue
+                if conditional:
+                    if f.reason != CONDITION or f.kind != row["kind"]:
+                        continue
+                elif phase == "correct":
+                    if f.reason or target(row) != Target(f.kind, f.page, f.day, f.at):
+                        continue
+                    claims[j].update(extra_fields(row, f))
+                elif not f.reason or f.reason == CONDITION or f.kind != row["action"]:
+                    continue
+                marks[i] = phase
+                claims[j].update(state=phase, label=i)
+                used.add(j)
+                break
+    return dict(readable=bool(pages), outcome=marks, claims=claims)
+
+
+def summarize(batch, records):
+    score = defaultdict(Counter)
+    cases = defaultdict(set)
+    reasons = Counter()
+    totals = Counter()
+    details = defaultdict(Counter)
+    for doc, result in zip(batch, records, strict=True):
+        labels = doc["labels"]
+        totals["acts"] += 1
+        totals["pages"] += doc["pages"]
+        totals["read_errors"] += not result["readable"]
+        for label, state in zip(labels, result["outcome"], strict=True):
+            kind = label["action"]
+            cases[kind].add(doc["case"])
+            score[kind]["expected"] += 1
+            score[kind][state] += 1
+            if kind != "conditional":
+                for name in DETAILS:
+                    if label[name]:
+                        details[name]["explicit"] += 1
+                        if state != "correct":
+                            details[name]["not_matched"] += 1
+        relevant = False
+        opened = not result["readable"]
+        risk = "missed" in result["outcome"]
+        for item in result["claims"]:
+            if "reason" in item:
+                opened = True
+                relevant |= item["state"] in ("conditional", "referred")
+                reasons[REASONS[item["reason"]]] += 1
+                totals["unrelated_checks"] += item["state"] == "unrelated"
+            elif item["state"] == "extra":
+                score[item["kind"]]["extra"] += 1
+                risk = True
+            else:
+                for name in DETAILS:
+                    details[name][item[name]] += 1
+                    risk |= item[name] in ("wrong", "missing")
+        totals["open"] += opened
+        totals["needless"] += opened and result["readable"] and not relevant
+        totals["open_or_error"] += opened or risk
+        totals["no_direct"] += not any(row["action"] in KINDS for row in labels)
+    for kind in (*KINDS, "conditional"):
+        row = score[kind]
+        row["cases"] = len(cases[kind])
+        require(row["expected"] == row["correct"] + row["referred"] +
+                row["missed"] + row["conditional"])
+    totals["cases"] = len({d["case"] for d in batch})
+    totals["positive_cases"] = len(set().union(*(cases[k] for k in KINDS)))
+    for field in ("expected", "correct", "referred", "missed", "extra"):
+        totals[field] = sum(score[k][field] for k in KINDS)
+    return dict(totals=totals, kinds=dict(score), fields=dict(details), reasons=reasons)
