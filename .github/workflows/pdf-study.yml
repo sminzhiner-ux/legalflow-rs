@@ -18,32 +18,20 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated image without court data
         run: docker build -t pdf-study tools/pdf_study
-      - name: Prepare a fictitious two-page example for review
-        run: |
-          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
-            --pids-limit 64 --memory 1g pdf-study demo.py --break > "$RUNNER_TEMP/recess.pdf"
-          docker run --rm -i --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
-            --pids-limit 64 --memory 1g --entrypoint pdftoppm pdf-study -png -r 105 -singlefile - \
-            < "$RUNNER_TEMP/recess.pdf" > "$RUNNER_TEMP/recess-1.png"
-          docker run --rm -i --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
-            --pids-limit 64 --memory 1g --entrypoint pdftoppm pdf-study -png -r 105 -f 2 -singlefile - \
-            < "$RUNNER_TEMP/recess.pdf" > "$RUNNER_TEMP/recess-2.png"
-      - name: Export only the fictitious example
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: example-25
-          path: |
-            ${{ runner.temp }}/recess.pdf
-            ${{ runner.temp }}/recess-1.png
-            ${{ runner.temp }}/recess-2.png
-          retention-days: 1
-          if-no-files-found: error
       - name: Check fictitious PDFs and evaluation
         run: |
           git rev-parse HEAD:tools/pdf_study
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g -v "$PWD/examples/pdf-study/romashka.pdf:/demo.pdf:ro" \
-            pdf-study -m unittest discover -v
+            -v "$PWD/examples/pdf-study/recess.pdf:/recess.pdf:ro" pdf-study -m unittest discover -v
+      - name: Read the original rules for experiment 23
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: e1072694019146787fd4bded963fdc993bd1b170
+          persist-credentials: false
+          path: original
+          sparse-checkout: tools/pdf_study
       - name: Read two pinned FrameBank dictionary tables
         if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -74,15 +62,17 @@ jobs:
             /manifest.csv
             /schedule.csv
             /pdf/
-      - name: Reproduce the published aggregate counts on both sets
+      - name: Reproduce experiment 23 with its frozen rules
         if: github.event_name == 'workflow_dispatch'
         run: |
+          test "$(git -C original rev-parse HEAD:tools/pdf_study)" = 6e79fbab3109a746b0e021db6b97f600bff0c7e2
+          docker build -t study-23 original/tools/pdf_study
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g --log-driver=none \
             -v "$PWD/published/pdf:/corpus/pdf:ro" \
             -v "$PWD/published/manifest.csv:/corpus/manifest.csv:ro" \
             -v "$PWD/published/schedule.csv:/corpus/schedule.csv:ro" \
-            pdf-study study.py --include-control > "$RUNNER_TEMP/summary.txt" 2>/dev/null
+            study-23 study.py --include-control > "$RUNNER_TEMP/summary.txt" 2>/dev/null
           if ! cmp -s examples/pdf-study/summary.txt "$RUNNER_TEMP/summary.txt"; then
             echo "Результат отличается от опубликованной сводки. Проверьте версии и состав выборки."
             exit 1

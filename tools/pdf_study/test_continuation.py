@@ -1,8 +1,10 @@
 """Распоряжения для № 25. Обе версии словаря видят только страницы вымышленного акта."""
 
 from datetime import date, time
+from pathlib import Path
 import unittest
 
+from demo import demo
 from extract import recognize
 from reader import read_pdf
 from test_example import pdf
@@ -21,13 +23,12 @@ class Continuation(unittest.TestCase):
         pages = read_pdf(pdf(*texts))
         self.assertEqual(len(pages), len(texts))
         for dictionary in (False, True):
-            with self.subTest(dictionary=dictionary):
-                events = recognize(pages, dictionary=dictionary)
-                for f in events:
-                    self.assertIn(f.quote, pages[f.page - 1])
-                    if f.reason:
-                        self.assertEqual((f.day, f.at, f.previous), (None, None, None))
-                yield events
+            events = recognize(pages, dictionary=dictionary)
+            for f in events:
+                self.assertIn(f.quote, pages[f.page - 1])
+                if f.reason:
+                    self.assertEqual((f.day, f.at, f.previous), (None, None, None))
+            yield events
 
     def fact(self, body, kind, *, heading=ORDER, at=CLOCK, **fields):
         for events in self.answers(heading + body):
@@ -51,6 +52,18 @@ class Continuation(unittest.TestCase):
             self.assertEqual((e.kind, e.page, e.day, e.at, e.reason), ("break", 2, DAY, CLOCK, None))
             self.assertEqual((e.zone, e.room), ("МСК+1", "3.02"))
             self.assertEqual(" ".join(e.quote.split()), FIRST + " " + SECOND)
+
+    def test_published_example(self):
+        pages = read_pdf(Path("/recess.pdf").read_bytes())
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(pages, read_pdf(demo(recess=True)))
+        self.assertIn("Д-011/2030", pages[0])
+        for dictionary in (False, True):
+            event, = recognize(pages, dictionary=dictionary)
+            self.assertEqual((event.kind, event.page, event.day, event.at, event.zone, event.room),
+                             ("break", 2, DAY, CLOCK, "МСК+1", "3.02"))
+            self.assertIn(event.quote, pages[1])
+            self.assertEqual(" ".join(event.quote.split()), FIRST + " " + SECOND)
 
     def test_no_guess_between_continuations(self):
         self.warning(FIRST + "\nЗаседание будет продолжено 30.01.2030 в 16:00 или 17:00.",

@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 from datetime import date, time
-from functools import cache
 import re
+
+from orders import AFTER, CORRECTION, ISSUED, additional_forms, instructions, normalize
 
 
 @dataclass(frozen=True)
@@ -19,33 +20,6 @@ class Finding:
     reason: str | None = None
 
 
-def spaced(word):
-    return r"\s*".join(word)
-
-
-HEADING = re.compile(
-    r"\b(?:" + "|".join(map(spaced, ("определил", "постановил", "решил")))
-    + r")(?:\s*[аио])?\b[ \t]*(?::|$)", re.I | re.M
-)
-NOTICE = re.compile(
-    r"^[ \t]*(?:объявление|извещение)\s+о\s+перерыве"
-    r"(?:\s+в\s+судебном\s+заседании)?[ \t]*[.:]?[ \t]*$", re.M | re.I
-)
-BOUNDARY = re.compile(
-    r"(?<=[;!?])\s+|(?<=\.)\s+(?=[А-ЯЁ][а-яё]{3,}\b|\d{1,2}[.)]\s+)|"
-    r"\n[ \t]*(?=\d{1,2}[.)]\s+)"
-)
-ACTION = {
-    "назначить": "set", "отложить": "move", "перенести": "move",
-    "изменить": "move", "отменить": "cancel", "объявить": "break", "объявлен": "break",
-}
-OBJECTS = {"заседание", "слушание", "разбирательство", "рассмотрение"}
-IGNORE = re.compile(
-    r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству\w*|"
-    r"отказ\w*|отклон\w*|вправе|может|предлаг\w*)\b|"
-    r"без\s+(?:удовлетворения|рассмотрения)|"
-    r"\bне\s+(?:назнач|перен|отлож|отмен|объяв|измен)"
-)
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 DAY = re.compile(
     r"(?<!\d)[«\"]?(\d{1,2})[»\"]?(?:\s*[./-]\s*(\d{1,2})\s*[./-]|\s*("
@@ -54,89 +28,41 @@ DAY = re.compile(
 HOUR = re.compile(
     r"(?<!\d)(\d{1,2})\s*(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])\s*(\d{2})(?!\d)"
 )
-ROOM = re.compile(r"\bзал(?:е|а)?(?:\s+судебных\s+заседаний)?\s*№?\s*(\d+[а-я]?)\b")
-MOSCOW = re.compile(r"\b(?:мск|по\s+москве|московск\w*\s+врем\w*|время\s+московское)\b")
+ROOM = re.compile(
+    r"\b(?:зал[ае]?\.?(?:\s+(?:судебн\w+ )?заседани[яй])?|каб(?:инет[ае]?)?\.?)"
+    r"\s*№?\s*(\d+(?:[./-]\d+)*[а-яa-z]?)\b(?![./-]\d)"
+)
+MOSCOW = re.compile(r"\b(?:мск|по москве|московск\w* врем\w*|время московское)\b")
+PLACES = {
+    "Самара": r"\b(?:самарск\w* врем\w*|время самарское|время в (?:г\. )?самаре)\b",
+    "Тюмень": r"\b(?:тюменск\w* врем\w*|время тюменское|время в (?:г\. )?тюмени)\b",
+    "Иркутск": r"\b(?:иркутск\w* врем\w*|время иркутское|время в (?:г\. )?иркутске)\b",
+}
+SOURCE_DAY = re.compile(
+    r"\b(?:в (?:судебном )?заседании(?: суда)?(?: от)?|судебное заседание состоялось|"
+    r"(?:из протокола|к протоколу) судебного заседания(?: от)?)\s*$"
+)
 
 
-@cache
-def vocabulary(dictionary):
-    """Добавляем только словарные формы заданных лемм, без разбора имён и догадок."""
-    actions = ACTION.copy()
-    nouns = OBJECTS | {"заседания", "заседании"}
-    if dictionary:
-        from pymorphy3 import MorphAnalyzer
-        from pymorphy3.units import DictionaryAnalyzer
-
-        morph = MorphAnalyzer(units=[DictionaryAnalyzer()], probability_estimator_cls=None)
-        for lemma in OBJECTS | ACTION.keys():
-            for parse in morph.parse(lemma):
-                if parse.normal_form != lemma:
-                    continue
-                for form in parse.lexeme:
-                    if form.tag.POS == "NOUN" and lemma in OBJECTS:
-                        nouns.add(form.word)
-                    elif form.tag.POS == "PRTS" and lemma in ACTION:
-                        actions[form.word.replace("ё", "е")] = ACTION[lemma]
-    return actions, nouns
-
-
-def paragraphs(pages):
-    marks = [(i, m.end()) for i, page in enumerate(pages, 1) for m in HEADING.finditer(page)]
-    notice = NOTICE.search(pages[0]) if pages and not marks else None
-    first, pos = marks[-1] if marks else (1, notice.end() if notice else 0)
-    for number in range(first, len(pages) + 1):
-        page = pages[number - 1][pos if number == first else 0:]
-        for clause in BOUNDARY.split(page):
-            if clause.strip():
-                yield number, clause.strip(), bool(marks), bool(notice)
-
-
-def additional_forms(quote):
-    """По каким группам слов отличается покрытие цитаты, без выдачи самих слов."""
-    words = set(re.findall("[а-я]+", quote.lower().replace("ё", "е")))
-    verbs, nouns = vocabulary(False)
-    expanded_verbs, expanded_nouns = vocabulary(True)
-    verb = bool(words & (expanded_verbs.keys() - verbs.keys()))
-    noun = bool(words & (expanded_nouns - nouns))
-    if verb:
-        return "both" if noun else "participle"
-    return "noun" if noun else "neither"
-
-
-def action(text, dictionary):
-    actions, nouns = vocabulary(dictionary)
-    words = re.findall("[а-я]+", text)
-    if IGNORE.search(text) or re.search(
-        r"\b(?:отменить|назначить|отложить)\s+(?:(?:ранее|вынесенное|судебное)\s+)*"
-        r"(?:определение|постановление|решение|экспертизу|исполнение)\b",
-        text,
-    ):
-        return None
-    if ("отменено" in words and
-            {"определение", "решение", "постановление"}.intersection(words)):
-        return None
-    kinds = []
-    for w in words:
-        if w not in actions:
+def timezone(text):
+    """Сохраняем явное указание суда. По адресу или смещению время не пересчитываем."""
+    zones = {place for place, pattern in PLACES.items() if re.search(pattern, text)}
+    for m in MOSCOW.finditer(text):
+        tail = text[m.end():].lstrip().replace("−", "-").replace("–", "-")
+        if not tail.startswith(("+", "-")):
+            zones.add("Москва")
             continue
-        if w not in ACTION and {"было", "были", "ранее", "прежде"}.intersection(words):
-            continue
-        if w == "изменить" and not re.search(r"\b(?:дату|время)\b", text):
-            continue
-        kind = actions[w]
-        if kind == "break":
-            if "перерыв" not in words:
-                continue
-        elif not nouns.intersection(words):
-            continue
-        kinds.append(kind)
-    if not kinds:
-        return None
-    if len(kinds) == 1:
-        return kinds[0]
-    if kinds == ["move", "set"] and " и назначить" in text:
-        return "move"
-    return "conflict"
+        offset = re.match(r"([+-])\s*(\d{1,2})(?![\d:.,]\d|\d)(?=\b|ч)", tail)
+        if not offset or int(offset[2]) > 9:
+            return None, "Неясно смещение относительно Москвы"
+        zones.add("МСК" + offset[1] + str(int(offset[2])))
+    if len(zones) > 1:
+        return None, "Несколько указаний часового пояса"
+    if zones:
+        return zones.pop(), None
+    if re.search(r"\b(?:местн\w* врем\w*|время местное)\b", text):
+        return "Местное без уточнения пояса", None
+    return None, None
 
 
 def dates(text):
@@ -153,6 +79,8 @@ def clocks(text, days):
     for m in HOUR.finditer(text):
         if any(day.start() < m.end() and day.end() > m.start() for day, _ in days):
             continue
+        if any(room.start() < m.start() < room.end() for room in ROOM.finditer(text)):
+            continue
         left = text[:m.start()]
         if re.search(r"(?:№|\bзал[ае]?|\bкаб\.?|\bдел[уао])\s*$", left):
             continue
@@ -165,40 +93,99 @@ def clocks(text, days):
     return result
 
 
-def event(kind, number, quote, text, ordered):
+def source_date(text):
+    """Только прямое указание на прежнее заседание, а не дата составления акта."""
+    candidates = []
+    for m in DAY.finditer(text):
+        if SOURCE_DAY.search(text[max(0, m.start() - 65):m.start()]):
+            try:
+                candidates.append(dates(m[0])[0][1])
+            except ValueError:
+                return None
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def reschedule(text, previous):
+    if CORRECTION.search(text):
+        pair = re.search(r"\bвместо\b(.+?)\b(?:читать|считать)\b", text)
+        if not pair:
+            return text, None, "Неясно, какая дата заменяет прежнюю"
+        old = dates(pair[1])
+        if len(old) != 1:
+            return text, None, "Не установлена полная дата"
+        return text[pair.end():], old[0][1], None
+
+    issued = ISSUED.search(text)
+    if issued:
+        text = text[issued.end():]
+    past = re.search(r"\bотложено на\b", text)
+    if past:
+        text = text[past.end():]
+    days = dates(text)
+    if not days:
+        return text, previous, None
+    first, day = days[0]
+    before = text[:first.start()]
+    if re.search(r"(?:\bс|назначенн\w*\s+на)\s*$", before):
+        if len(days) == 1:
+            return text, None, "Не установлена новая дата"
+        if len(days) == 2:
+            between = text[first.end():days[1][0].start()]
+            separators = list(re.finditer(r"\bна\s+", between))
+            if len(separators) == 1 and not re.search(r"\b(?:или|либо)\b", between):
+                return text[first.end()+separators[0].end():], day, None
+        return text, None, "Неясно, какая дата заменяет прежнюю"
+    return text, previous, None
+
+
+def after_break(text):
+    # Ищем окончание перерыва, а не время начала заседания или дату протокола.
+    marker = re.search(r"\bперерыв(?:е)?\b", text)
+    if marker:
+        text = text[marker.end():]
+    end = re.search(r"\bдо\s+", text)
+    continued = AFTER.search(text)
+    if continued and (not end or continued.start() < end.start()):
+        return text[continued.end():]
+    if end:
+        return text[end.end():]
+    return None
+
+
+def event(order, previous):
+    kind, number, quote = order.kind, order.page, order.quote
+    text = normalize(quote)
+
     def check(reason):
         return Finding(kind, number, quote, reason=reason)
 
-    if not ordered:
-        return check("Не найдена резолютивная часть")
-    if re.search(r"\b(?:если|в случае|при условии)\b", text):
+    if order.conditional:
         return check("Распоряжение зависит от условия")
+    if not order.ordered:
+        return check("Не найдена резолютивная часть")
     if kind == "conflict":
         return check("Несколько распоряжений в одном предложении")
     if kind == "break":
-        end = re.search(r"\bперерыв\s+(?:(?:объявлен|объявить)\s+)?до\s+", text)
-        if not end:
+        text = after_break(text)
+        if not text:
             return check("Не установлено окончание перерыва")
-        text = text[end.end():]
     try:
+        if kind == "move":
+            text, previous, reason = reschedule(text, previous)
+            if reason:
+                return check(reason)
         days = dates(text)
-        times = clocks(text, days)
+        if len(days) > 1 and kind in ("set", "move"):
+            # Дата обжалуемого решения не является датой предыдущего заседания.
+            days = [(m, d) for m, d in days if not re.search(
+                r"\b(?:решение|решения|определение|постановление) [^,;]{0,90}\bот $",
+                text[:m.start()]
+            )]
+        times = clocks(text, dates(text))
     except ValueError:
         return check("Невозможная дата или время")
     if not days:
         return check("Не установлена полная дата")
-    previous = None
-    if kind == "move":
-        left = text[:days[0][0].start()]
-        old = re.search(r"(?:\bс|назначенн\w*\s+на)\s*$", left)
-        if old and len(days) == 2:
-            first, second = (d[0] for d in days)
-            if not re.search(r"\bна\s*$", text[first.end():second.start()]):
-                return check("Неясно, какая дата заменяет прежнюю")
-            previous = days.pop(0)[1]
-            times = [(m, t) for m, t in times if m.start() > second.end()]
-        elif old:
-            return check("Не установлена новая дата")
     if len(days) != 1:
         return check("Несколько возможных дат")
     if len(times) > 1:
@@ -214,17 +201,16 @@ def event(kind, number, quote, text, ordered):
     rooms = set(ROOM.findall(text))
     if len(rooms) > 1:
         return check("Указано несколько залов")
-    return Finding(
-        kind, number, quote, days[0][1], times[0][1] if times else None, previous,
-        "Москва" if MOSCOW.search(text) else None, next(iter(rooms), None),
-    )
+    zone, reason = timezone(text)
+    if reason:
+        return check(reason)
+    return Finding(kind, number, quote, days[0][1], times[0][1] if times else None,
+                   previous, zone, next(iter(rooms), None))
 
 
 def recognize(pages: tuple[str, ...], *, dictionary: bool) -> list[Finding]:
-    results = []
-    for number, quote, ordered, notice in paragraphs(pages):
-        text = " ".join(quote.lower().replace("ё", "е").split())
-        kind = action(text, dictionary)
-        if kind:
-            results.append(event(kind, number, quote, text, ordered or (notice and kind == "break")))
-    return results
+    orders = list(instructions(pages, dictionary))
+    previous = None
+    if len(orders) == 1 and orders[0].kind in ("break", "move"):
+        previous = source_date(normalize(" ".join(pages)))
+    return [event(order, previous) for order in orders]
