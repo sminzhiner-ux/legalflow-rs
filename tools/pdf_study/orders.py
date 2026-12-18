@@ -149,10 +149,16 @@ def continuation(kind, clause, page, known):
     if not text:
         return None
     # Упоминание чужого дела во вводной части не связывает с ним распоряжение.
-    # Если далее есть номер, у него должно быть одно надёжное соответствие.
-    target = set(CASE_NUMBER.findall(normalize(header[0]))) | set(CASE_NUMBER.findall(text))
+    # При единственном номере в колонтитуле без номера выше можно закончить
+    # открытую скобку «(время ... )» при уже заданных часах. Новые часы не берём.
+    in_header = set(CASE_NUMBER.findall(normalize(header[0])))
+    in_tail = set(CASE_NUMBER.findall(text))
+    target = in_header | in_tail
     source = set(CASE_NUMBER.findall(clause)) or known
-    if target and (len(source) != 1 or target != source):
+    zone = clause.endswith("(время") and re.match(r"(?:в г\. |местное|московское|мск)", text)
+    zone_only = (zone and HOUR.search(clause) and not HOUR.search(text)
+                 and re.match(r"[^()]{1,48}\)", text) and not source and not in_tail)
+    if target and (len(target) != 1 or (target != source and not zone_only)):
         return None
     if clause.endswith(",") and CONDITION.match(text):
         return None if second_hearing(clause, text) else quote
@@ -171,7 +177,7 @@ def continuation(kind, clause, page, known):
         return quote
     if re.search(r"\b(?:в|на|до)$", clause) and HOUR.match(text):
         return quote
-    if clause.endswith("(время") and re.match(r"(?:в г\. |местное|московское|мск)", text):
+    if zone:
         return quote
     if re.match(r"^в (?:помещении|здании) (?:\w+ )?суда\b", text) and not clause.endswith("."):
         return quote

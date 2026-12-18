@@ -85,6 +85,15 @@ class Boundaries(unittest.TestCase):
                 self.assertTrue(e.reason)
                 self.assertIsNone(e.continuation)
 
+    def test_explicitly_conflicting_header_cannot_finish_a_time_zone(self):
+        body = "Дело № Д-011/2030\n" + ORDER + SET + " (время"
+        for events in self.results(body, "Д-012/2030\nв г. Иркутске) в зале № 8."):
+            e, = events
+            self.assertIsNone(e.continuation)
+            self.assertIsNone(e.zone)
+            self.assertIsNone(e.room)
+            self.assertTrue(e.reason)
+
     def test_source_is_not_the_date_of_a_different_order(self):
         for events in self.results(ORDER + BREAK + " в связи с определением\n"
                                    "от 20.01.2030 до 30.01.2030 в 16:00."):
