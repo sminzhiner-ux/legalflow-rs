@@ -24,6 +24,9 @@ ALSO = re.compile(
     r",\s+(?:а\s+|и\s+)?(?=если\b|в\s+(?:таком\s+)?случае\b|при\s+(?:наличии|отсутствии|условии)\b)",
     re.I,
 )
+HOUR = re.compile(
+    r"(?<![\d./])(\d{1,2})\s*(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])\s*(\d{2})(?!\d|[./-]\d)"
+)
 ACTION = {
     "назначить": "set", "отложить": "move", "перенести": "move",
     "изменить": "move", "отменить": "cancel", "объявить": "break", "объявлен": "break",
@@ -99,10 +102,16 @@ CORRECTION = re.compile(
 OTHER_OBJECT = re.compile(
     r"\b(?:отменить|назначить|отложить|провести) (?:(?:ранее|вынесенное|судебн\w*) )*"
     r"(?:определение|постановление|решение|экспертизу|исполнение|приказ|проверку)\b|"
-    r"\b(?:определение|постановление|решение|приказ)\b.{0,140}\b(?:отменен[оа]?|отменить)\b|"
     r"\b(?:упрощенн\w* производств\w* без вызова|без (?:проведения )?(?:судебного )?заседания)\b|"
     r"\bпровести (?:сверку|экспертизу|осмотр|переговоры)\b"
 )
+CANCELLED_ACT = re.compile(
+    r"\b(?:определение|постановление|решение|приказ)\b.{0,140}\b(?:отменен[оа]?|отменить)\b"
+)
+HEARING_ABOUT = re.compile(
+    r"\b(?:заседание|разбирательство|слушание)\b.{0,80}\bпо (?:\w+ )?жалобе на (?:судебный )?$"
+)
+NEXT_HEARING = re.compile(r"\b(?:состоится|открыто|провести|назначить)\b")
 PLACEMENT = re.compile(
     r"^(?:после (?:перерыва|отложения) )?(?:судебное )?"
     r"(?:заседание|разбирательство|дело) (?:состоится|будет (?:продолжено|рассматриваться)) "
@@ -119,12 +128,13 @@ def action(text, dictionary, protocol):
     words = re.findall("[а-я]+", text)
     if IGNORE.search(text) or OTHER_OBJECT.search(text) or PAST.search(text):
         return None
+    cancelled = CANCELLED_ACT.search(text)
+    if cancelled and not HEARING_ABOUT.search(text[:cancelled.start()]):
+        return None
     if "упрощенного производства" in text and not re.search(r"\b(?:заседани|слушани)", text):
         return None
     if CONDITION.search(text) and re.search(r"\b(?:заседани|разбирательств)", text):
-        if re.search(r"\b(?:состоится|открыто|провести|назначить)\b", text) and re.search(
-            r"\d{4}", text
-        ):
+        if NEXT_HEARING.search(text) and (HOUR.search(text) or re.search(r"\d{4}", text)):
             return "set"
     if "может" in words:
         return None
@@ -186,9 +196,11 @@ def separate_conditions(page, start, end):
     # «Назначить ... в 16:00, а при отсутствии возражений ... в 16:10».
     for match in ALSO.finditer(page, start, end):
         left = normalize(page[start:match.start()])
+        right = normalize(page[match.end():end])
         if (re.search(r"\b(?:назначить|провести)\b", left)
-                and re.search(r"\d{4}\b", left)
-                and re.search(r"\d{4}\b", page[match.end():end])):
+                and re.search(r"\d{4}\b", left) and HOUR.search(left)
+                and re.search(r"\b(?:заседание|разбирательство)\b", right)
+                and NEXT_HEARING.search(right) and HOUR.search(right)):
             yield start, match.start()
             start = match.end()
     yield start, end

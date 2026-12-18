@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, time
 import re
 
-from orders import AFTER, CORRECTION, ISSUED, additional_forms, instructions, normalize
+from orders import AFTER, CORRECTION, HOUR, ISSUED, additional_forms, instructions, normalize
 
 
 @dataclass(frozen=True)
@@ -24,9 +24,6 @@ MONTHS = "января февраля марта апреля мая июня и
 DAY = re.compile(
     r"(?<!\d)[«\"]?(\d{1,2})[»\"]?(?:\s*[./-]\s*(\d{1,2})\s*[./-]|\s*("
     + "|".join(MONTHS) + r")\s*)\s*((?:19|20)\d\d)(?!\d)"
-)
-HOUR = re.compile(
-    r"(?<!\d)(\d{1,2})\s*(?:ч(?:ас(?:а|ов)?)?\.?|[:.-])\s*(\d{2})(?!\d)"
 )
 ROOM = re.compile(
     r"\b(?:зал[ае]?\.?(?:\s+(?:(?:судебн\w+ )?заседани[яй]|с/з|\(каб\.\)))?|"
@@ -183,12 +180,11 @@ def event(order, previous):
                 return check(reason)
         days = dates(text)
         times = clocks(text, days)
-        if len(days) > 1 and kind in ("set", "move"):
-            # Дата обжалуемого решения не является датой предыдущего заседания.
-            days = [(m, d) for m, d in days if not re.search(
-                r"\b(?:решение|решения|определение|постановление) [^,;]{0,90}\bот $",
-                text[:m.start()]
-            )]
+        # Дата обжалуемого акта не задаёт ни старое, ни новое заседание.
+        days = [(m, d) for m, d in days if not re.search(
+            r"\b(?:решени[ея]|определени[ея]|постановлени[ея]|приказ[а]?)\b[^,;]{0,110}\bот $",
+            text[:m.start()]
+        )]
     except ValueError:
         return check("Невозможная дата или время")
     if not days:
