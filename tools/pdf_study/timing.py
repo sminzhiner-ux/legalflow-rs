@@ -85,7 +85,7 @@ def source_date(pages, order):
     for m in DAY.finditer(text):
         left = text[max(0, m.start() - 135):m.start()]
         # Допустимы дата самого протокола и указание в той же фразе, что и перерыв.
-        record = m.start() < 550 and (RECORD_TITLE.search(left) or (
+        record = m.start() < 550 and (RECORD_TITLE.search(left.rstrip()) or (
             protocol and left.endswith("судебное заседание состоялось ")
             and not DISPUTE.search(text[:m.start()])
         ))
