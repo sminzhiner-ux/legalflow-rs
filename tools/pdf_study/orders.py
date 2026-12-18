@@ -89,7 +89,8 @@ def spans(page):
     start = 0
     for boundary in BOUNDARY.finditer(page):
         left = page[max(start, boundary.start() - 12):boundary.start()]
-        if ADDRESS.search(left) or INITIALS.search(left):
+        if (ADDRESS.search(left) or INITIALS.search(left)
+                or re.fullmatch(r"\s*\d{1,2}\.", page[start:boundary.start()])):
             continue
         yield from separate_conditions(page, start, boundary.start())
         start = boundary.end()
@@ -151,7 +152,8 @@ def merged_hearing(pages, first, pos, disposition):
         for a, b in spans(page):
             quote = page[a:b].strip()
             text = normalize(quote)
-            if MERGED.match(text) and not IGNORE.search(text):
+            body = re.sub(r"^установил[аи]?:\s*", "", text)
+            if MERGED.match(body) and not IGNORE.search(body):
                 yield Order("set", number, quote, True, bool(CONDITION.search(text)))
 
 

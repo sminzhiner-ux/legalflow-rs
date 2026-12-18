@@ -108,6 +108,11 @@ class Measure(unittest.TestCase):
             with self.assertRaises(ValueError):
                 assess([label], [fact], bad)
 
+    def test_secondary_reader_can_report_incomplete_manual_time(self):
+        for label in (dict(LABEL, day=""), dict(LABEL, at="")):
+            self.assertEqual(compare.reference_status(PAGES, PAGES, [label]), "incomplete")
+        self.assertEqual(compare.reference_status((), (), [LABEL]), "read")
+
     def test_read_failure_load_and_fields(self):
         wrong = Finding("set", 1, ONE, DAY, AT, zone="Москва", previous=DAY)
         rows = [document(LABEL), document(LABEL), document(case=2), document(LABEL)]
