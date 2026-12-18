@@ -248,3 +248,29 @@ class Continuation(unittest.TestCase):
     def test_unrelated_deadline_does_not_supply_continuation(self):
         self.warning("Объявить перерыв в заседании, представить документы до 30.01.2030 в 16:00.",
                      "break", "представить документы")
+
+    def test_conditional_second_time_without_repeated_date(self):
+        for start in ("а при отсутствии возражений", "а в случае отсутствия возражений"):
+            text = ("Назначить предварительное заседание на 30.01.2030 в 16:00,\n"
+                    + start + " судебное заседание провести в тот же день в 16:10.")
+            for events in self.answers(ORDER + text):
+                first, second = events
+                self.assertEqual((first.day, first.at, first.reason), (DAY, CLOCK, None))
+                self.assertIn("услови", second.reason)
+                self.assertIn("16:10", second.quote)
+
+    def test_condition_with_deadline_does_not_make_a_firm_date(self):
+        self.warning("Назначить заседание на 30.01.2030 в 16:00, если до 29.01.2030\n"
+                     "стороны не представят мировое соглашение.", "set", "мировое соглашение")
+
+    def test_cancellation_of_the_hearing_about_a_court_order(self):
+        self.fact("Судебное заседание по жалобе на судебный приказ,\n"
+                  "назначенное на 30.01.2030 в 16:00, отменить.", "cancel")
+        self.fact("Заседание по жалобе на решение суда от 10.01.2030,\n"
+                  "назначенное на 30.01.2030 в 16:00, отменить.", "cancel")
+
+    def test_no_borrowing_the_date_of_the_disputed_act(self):
+        self.warning("Отменить судебное заседание по жалобе на решение суда от 10.01.2030.",
+                     "cancel", "решение суда")
+        self.warning("Отложить заседание по жалобе на решение от 28.01.2030 на 16:00.",
+                     "move", "16:00")
