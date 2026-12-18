@@ -27,7 +27,7 @@ CASE = "Д-011/2030"
 ERR = "Допущена опечатка в указании даты и времени назначения судебного заседания.\n"
 
 
-class PublishedForms(unittest.TestCase):
+class PageExamples:
     def results(self, *parts):
         pages = read_pdf(pdf(*("\n".join(fill(row, 65, break_long_words=False)
                                          for row in part.splitlines()) for part in parts)))
@@ -54,6 +54,8 @@ class PublishedForms(unittest.TestCase):
             for k, v in fields.items():
                 self.assertEqual(getattr(event, k), v, (k, event))
 
+
+class PublishedForms(PageExamples, unittest.TestCase):
     def test_quoted_clock(self):
         for hour in ("«16» час. «00» мин.", '"16" ч. "00" мин.'):
             self.one("set", ORDER + "Назначить на «30» января 2030 г. на " + hour
