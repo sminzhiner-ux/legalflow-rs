@@ -1,0 +1,32 @@
+dev 04b8bcf98d80b06c7257e6c1bee22fcefde5fae83744415ccd589a8552fce359
+dev cases pdf pages read_failures extra_copies 8 47 177 0 3
+control 47c73863b6af4530e89669f8548cd03530ec5c68165681021547ff55f91609ba
+control cases pdf pages read_failures extra_copies 15 104 328 0 2
+AUDIT dev {'additional': 0, 'cause_indirect': 11, 'cause_no_heading': 4, 'cause_no_verb': 3, 'evidenced': 23, 'labels': 23, 'move': 8, 'pdf': 47, 'set': 5, 'supported': 22, 'tagged_label_context': 1, 'tagged_partial': 9, 'tagged_positive': 13, 'untagged_negative': 18, 'untagged_uncertain': 6}
+SUMMARY dev basic {'acts': 44, 'copies': 3, 'copy_variants': 0, 'errors_no_warning': 2, 'evaluated': 30, 'evaluated_open': 0, 'excluded_label_context': 1, 'excluded_partial': 7, 'excluded_uncertain': 6, 'label_matches': 17, 'labels': 20, 'negative': 18, 'open': 3, 'open_or_error': 2, 'outside_automatic_move': 4, 'outside_automatic_set': 3, 'outside_checks_break': 3, 'outside_open': 3, 'outside_silent': 4, 'positive': 12}
+RESULT dev basic break {}
+RESULT dev basic cancel {}
+RESULT dev basic move {'automatic': 7, 'cases': 2, 'correct': 7, 'expected': 7, 'partial_correct': 4, 'partial_expected': 4}
+RESULT dev basic set {'automatic': 3, 'cases': 3, 'correct': 3, 'expected': 5, 'missed': 2, 'partial_correct': 3, 'partial_expected': 3}
+SUMMARY dev dictionary {'acts': 44, 'copies': 3, 'copy_variants': 0, 'errors_no_warning': 0, 'evaluated': 30, 'evaluated_open': 0, 'excluded_label_context': 1, 'excluded_partial': 7, 'excluded_uncertain': 6, 'label_matches': 19, 'labels': 20, 'negative': 18, 'open': 4, 'open_or_error': 0, 'outside_automatic_move': 4, 'outside_automatic_set': 3, 'outside_checks_break': 3, 'outside_checks_move': 1, 'outside_open': 4, 'outside_silent': 3, 'positive': 12}
+RESULT dev dictionary break {}
+RESULT dev dictionary cancel {}
+RESULT dev dictionary move {'automatic': 7, 'cases': 2, 'correct': 7, 'expected': 7, 'partial_correct': 4, 'partial_expected': 4}
+RESULT dev dictionary set {'automatic': 5, 'cases': 3, 'correct': 5, 'expected': 5, 'partial_correct': 3, 'partial_expected': 3}
+SUMMARY dev only dictionary {'set': 2, 'move': 0, 'cancel': 0, 'break': 0}
+SUMMARY dev only basic {'set': 0, 'move': 0, 'cancel': 0, 'break': 0}
+SUMMARY dev new_forms {'noun': 2}
+AUDIT control {'additional': 0, 'break': 5, 'cause_alternatives': 1, 'cause_indirect': 17, 'cause_no_day': 1, 'cause_no_heading': 1, 'cause_no_verb': 2, 'evidenced': 68, 'labels': 68, 'move': 30, 'pdf': 104, 'set': 13, 'supported': 64, 'tagged_label_context': 3, 'tagged_partial': 15, 'tagged_positive': 48, 'untagged_negative': 36, 'untagged_uncertain': 2}
+SUMMARY control basic {'acts': 102, 'copies': 2, 'copy_variants': 0, 'errors_no_warning': 1, 'evaluated': 82, 'evaluated_open': 2, 'excluded_label_context': 3, 'excluded_partial': 15, 'excluded_uncertain': 2, 'label_matches': 54, 'labels': 66, 'negative': 36, 'open': 8, 'open_or_error': 3, 'outside_automatic_move': 6, 'outside_automatic_set': 5, 'outside_checks_break': 4, 'outside_checks_move': 1, 'outside_checks_set': 1, 'outside_open': 6, 'outside_silent': 4, 'positive': 46}
+RESULT control basic break {'automatic': 3, 'cases': 1, 'checks': 2, 'correct': 3, 'expected': 5, 'partial_expected': 3, 'partial_referred': 3, 'referred': 2}
+RESULT control basic cancel {}
+RESULT control basic move {'automatic': 29, 'cases': 2, 'correct': 29, 'expected': 29, 'partial_correct': 6, 'partial_expected': 6}
+RESULT control basic set {'automatic': 11, 'cases': 7, 'correct': 11, 'expected': 12, 'missed': 1, 'partial_correct': 5, 'partial_expected': 7, 'partial_missed': 2}
+SUMMARY control dictionary {'acts': 102, 'copies': 2, 'copy_variants': 0, 'errors_no_warning': 1, 'evaluated': 82, 'evaluated_open': 2, 'excluded_label_context': 3, 'excluded_partial': 15, 'excluded_uncertain': 2, 'label_matches': 56, 'labels': 66, 'negative': 36, 'open': 8, 'open_or_error': 3, 'outside_automatic_move': 6, 'outside_automatic_set': 7, 'outside_checks_break': 4, 'outside_checks_move': 1, 'outside_checks_set': 1, 'outside_open': 6, 'outside_silent': 2, 'positive': 46}
+RESULT control dictionary break {'automatic': 3, 'cases': 1, 'checks': 2, 'correct': 3, 'expected': 5, 'partial_expected': 3, 'partial_referred': 3, 'referred': 2}
+RESULT control dictionary cancel {}
+RESULT control dictionary move {'automatic': 29, 'cases': 2, 'correct': 29, 'expected': 29, 'partial_correct': 6, 'partial_expected': 6}
+RESULT control dictionary set {'automatic': 11, 'cases': 7, 'correct': 11, 'expected': 12, 'missed': 1, 'partial_correct': 7, 'partial_expected': 7}
+SUMMARY control only dictionary {'set': 0, 'move': 0, 'cancel': 0, 'break': 0}
+SUMMARY control only basic {'set': 0, 'move': 0, 'cancel': 0, 'break': 0}
+SUMMARY control new_forms {}

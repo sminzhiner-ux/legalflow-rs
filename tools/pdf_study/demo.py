@@ -1,0 +1,52 @@
+"""Вымышленное определение Д-011/2030 для проверки страницы и цитаты."""
+
+from io import BytesIO
+import sys
+
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen.canvas import Canvas
+
+
+def demo():
+    data = BytesIO()
+    for name, font in (("Body", "DejaVuSerif"), ("Label", "DejaVuSans"),
+                       ("Heading", "DejaVuSans-Bold")):
+        pdfmetrics.registerFont(TTFont(name, f"/usr/share/fonts/truetype/dejavu/{font}.ttf"))
+    c = Canvas(data, pagesize=(460, 500), invariant=True)
+    c.setTitle("Учебное определение - Д-011/2030")
+    c.setAuthor("LegalFlow")
+
+    def line(y, text, font="Body", size=12, color="#1b2a38"):
+        if pdfmetrics.stringWidth(text, font, size) > 380:
+            raise ValueError("Длинная строка")
+        c.setFont(font, size)
+        c.setFillColor(color)
+        c.drawString(40, y, text)
+
+    for number in (1, 2):
+        line(454, "LEGALFLOW    /    УЧЕБНЫЙ ПРИМЕР", "Heading", 9, "#15685e")
+        c.drawRightString(420, 454, f"{number} / 2")
+        c.setStrokeColor("#b6cbc7")
+        c.line(40, 439, 420, 439)
+        line(391, "Определение", "Heading", 22)
+        line(364, "Дело Д-011/2030     •     ООО «Ромашка»", "Label", 11, "#526578")
+        if number == 1:
+            line(293, "УСТАНОВИЛ:", "Heading", 12, "#15685e")
+            line(255, "Заседание назначено на 28 января 2030 года")
+            line(235, "в 10:00.")
+            line(195, "Ответчик просит отложить заседание на 5 февраля")
+            line(175, "2030 года в 15:00.")
+        else:
+            line(293, "ОПРЕДЕЛИЛ:", "Heading", 12, "#15685e")
+            line(255, "Перенести судебное заседание с 28 января 2030 года")
+            line(235, "на 30 января 2030 года, 11:00 по Москве, зал 7.")
+        c.line(40, 66, 420, 66)
+        line(42, "Дело и все обстоятельства вымышлены.", "Label", 9, "#526578")
+        c.showPage()
+    c.save()
+    return data.getvalue()
+
+
+if __name__ == "__main__":
+    sys.stdout.buffer.write(demo())
