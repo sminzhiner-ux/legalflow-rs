@@ -2,8 +2,8 @@
 use super::{Archive, Case, Request, Result};
 use crate::cases::Receipt;
 use legalflow_hearings::Source;
-use legalflow_matching::{History, Link};
 use legalflow_matching::pdf::{Document, Row, Text};
+use legalflow_matching::{History, Link};
 use legalflow_storage::CaseSession;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

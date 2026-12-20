@@ -1,4 +1,6 @@
 //! Одно актуальное сообщение владельцу из очереди одного заседания.
+pub mod invitations;
+
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Fact, Hearing, Identity, Source, Status};
 use legalflow_storage::{Attempt, Outcome, Store};
@@ -140,7 +142,7 @@ pub fn pending_details(
     attempts: &[Attempt],
     job: i64,
     now: DateTime<Utc>,
-) -> Option<(String, Option<String>)> {
+) -> Option<String> {
     if attempts
         .iter()
         .any(|a| a.job == job && a.outcome != Outcome::Rejected)
@@ -155,14 +157,14 @@ fn details(
     attempts: &[Attempt],
     job: i64,
     now: DateTime<Utc>,
-) -> Option<(String, Option<String>)> {
+) -> Option<String> {
     let previous = previous_calendars(attempts, job);
     if let Some(reason) = hearing.order_warning() {
         let mut text = format!("Требуется сверка - {reason}. Файл приостановлен.");
         for label in previous {
             write!(text, " Проверьте запись в календаре на {label}.").unwrap();
         }
-        return Some((text, None));
+        return Some(text);
     }
     let before = hearing.before_current_act();
     let current = hearing.status();
@@ -180,11 +182,10 @@ fn details(
             text.push_str(" Указанное время уже прошло. Новый файл не выдаётся.");
         }
     }
-    let date = hearing.calendar_slot(now).map(|s| s.label());
-    Some((text, date))
+    Some(text)
 }
 
-pub fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
+pub fn message(context: &Context, hearing: &Hearing, summary: &str, attach: bool) -> Message {
     let id = hearing.identity();
     let link = context
         .link
@@ -198,7 +199,11 @@ pub fn message(context: &Context, hearing: &Hearing, summary: &str) -> Message {
     Message {
         recipient: context.chat.recipient.clone(),
         text,
-        ics: hearing.calendar(context.as_of),
+        ics: if attach {
+            hearing.calendar(context.as_of)
+        } else {
+            None
+        },
     }
 }
 
@@ -242,14 +247,12 @@ pub fn deliver(
     if crate::cases::output::delayed(&batch, context.as_of)? {
         return Ok(());
     }
-    let Some((title, date)) = pending_details(
-        batch.history().hearing(),
-        batch.attempts(),
-        job,
-        context.as_of,
-    ) else {
+    let hearing = batch.history().hearing();
+    let Some(title) = pending_details(hearing, batch.attempts(), job, context.as_of) else {
         return batch.retire();
     };
+    let read = |job| batch.history_at(job);
+    let date = invitations::label(hearing, batch.attempts(), context.as_of, read)?;
     let at = context.as_of.to_rfc3339();
     let attempt = batch.start(job, &context.chat.recipient, &at, &title, date.as_deref())?;
     transmit(store, context, attempt, send)
@@ -264,7 +267,7 @@ fn transmit(
     send: impl FnOnce(Message) -> Option<Outcome>,
 ) -> Result<()> {
     let current = store.delivery(&context.hearing)?;
-    let Some(last) = current.attempts().last() else {
+    let Some((last, earlier)) = current.attempts().split_last() else {
         return Ok(());
     };
     if !context.permitted()
@@ -278,15 +281,14 @@ fn transmit(
         let title = last.summary.clone();
         return current.finish(attempt, Outcome::Rejected, &title, None);
     }
-    let Some((title, date)) = details(
-        current.history().hearing(),
-        current.attempts(),
-        last.job,
-        context.as_of,
-    ) else {
+    let hearing = current.history().hearing();
+    let Some(title) = details(hearing, earlier, last.job, context.as_of) else {
         return Ok(());
     };
-    let notice = message(context, current.history().hearing(), &title);
+    // Собственную незавершённую попытку не считаем предыдущей выдачей.
+    let read = |job| current.history_at(job);
+    let date = invitations::label(hearing, earlier, context.as_of, read)?;
+    let notice = message(context, hearing, &title, date.is_some());
     if let Some(outcome) = send(notice) {
         current.finish(attempt, outcome, &title, date.as_deref())?;
     }
@@ -321,7 +323,7 @@ mod tests {
         db.record(id, 1, &cancel)?;
         let batch = db.delivery(id)?;
         let job = *batch.pending().last().unwrap();
-        let (title, _) = details(
+        let title = details(
             batch.history().hearing(),
             batch.attempts(),
             job,

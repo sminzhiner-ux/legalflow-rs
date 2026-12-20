@@ -101,6 +101,10 @@ impl Delivery<'_> {
         super::cases::payload(&self.tx, key)
     }
 
+    pub fn history_at(&self, job: i64) -> Result<History> {
+        super::cases::history_at(&self.tx, self.history.hearing().identity(), job)
+    }
+
     pub fn history(&self) -> &History {
         &self.history
     }

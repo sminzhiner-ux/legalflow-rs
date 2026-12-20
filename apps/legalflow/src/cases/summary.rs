@@ -1,10 +1,10 @@
 //! Одна сводка по всем заседаниям дела. Доступность файла определяет Hearing.
 use super::{Action, Case, Receipt, Request, Result};
-use crate::notifications::{self, Context};
+use crate::notifications::{self, Context, invitations, pending_details};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Hearing, Identity, Slot, Source, Status};
-use legalflow_matching::{Entry, History, Link};
-use legalflow_storage::{Attempt, CaseSession, Outcome};
+use legalflow_matching::{Entry, Link};
+use legalflow_storage::{Attempt, CaseSession};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -18,36 +18,15 @@ fn same_time(slot: &Slot, label: &str) -> bool {
         .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" · "))
 }
 
-pub(super) fn previous_file(
-    tx: &CaseSession<'_>,
-    id: &Identity,
-    attempts: &[Attempt],
-) -> Result<Option<History>> {
-    attempts
-        .iter()
-        .rev()
-        .find(|a| a.outcome != Outcome::Rejected && a.calendar_label.is_some())
-        .map(|a| tx.history_at(id, a.job))
-        .transpose()
-}
-
-/// После уточнения сверки, как и при первой сводке, файл нужен только
-/// для ещё не выданного времени либо нового назначения после отмены.
 pub(super) fn calendar_due(
     tx: &CaseSession<'_>,
     hearing: &Hearing,
     attempts: &[Attempt],
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    let Some(slot) = hearing.calendar_slot(now) else {
-        return Ok(false);
-    };
-    let Some(previous) = previous_file(tx, hearing.identity(), attempts)? else {
-        return Ok(true);
-    };
-    let old = previous.hearing();
-    Ok(old.upcoming(now).is_none_or(|s| s.start != slot.start)
-        || hearing.cancelled_after(old.current_order()))
+    invitations::due(hearing, attempts, now, |job| {
+        tx.history_at(hearing.identity(), job)
+    })
 }
 
 impl Case {
@@ -230,12 +209,12 @@ impl Case {
             {
                 continue;
             }
-            let Some((title, mut date)) =
-                notifications::pending_details(hearing, &attempts, job, req.as_of)
-            else {
+            let Some(title) = pending_details(hearing, &attempts, job, req.as_of) else {
                 tx.retire(&id)?;
                 continue;
             };
+            let read = |job| tx.history_at(&id, job);
+            let date = invitations::label(hearing, &attempts, req.as_of, read)?;
             let context = Context {
                 hearing: id,
                 as_of: req.as_of,
@@ -244,14 +223,7 @@ impl Case {
                 link: Some(self.profile.court_link()),
                 chat: req.chat.clone(),
             };
-            let mut message = notifications::message(&context, hearing, &title);
-            if date.is_some()
-                && hearing.resolved_by_act()
-                && !calendar_due(tx, hearing, &attempts, req.as_of)?
-            {
-                message.ics = None;
-                date = None;
-            }
+            let message = notifications::message(&context, hearing, &title, date.is_some());
             tx.include(
                 &context.hearing,
                 &req.chat.recipient,

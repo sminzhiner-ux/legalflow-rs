@@ -47,17 +47,15 @@ fn link(id: &Identity) -> String {
     format!("{CARD}{}", id.case_key())
 }
 
-pub(crate) fn calendar(
+pub(crate) fn snapshot(
     store: &mut Store,
     id: &Identity,
     now: DateTime<Utc>,
-) -> std::result::Result<History, String> {
+) -> std::result::Result<(History, Option<&'static str>), String> {
     let invalid = "Не удалось восстановить заседание.";
     let (history, payload) = store.load_with_case(id, &link(id)).map_err(|_| invalid)?;
-    if let Some(reason) = check(payload, &history, now).map_err(|_| invalid)? {
-        return Err(format!("{reason} Файл не сформирован."));
-    }
-    Ok(history)
+    let delay = check(payload, &history, now).map_err(|_| invalid)?;
+    Ok((history, delay))
 }
 
 pub(crate) fn delayed(batch: &Delivery<'_>, now: DateTime<Utc>) -> Result<bool> {

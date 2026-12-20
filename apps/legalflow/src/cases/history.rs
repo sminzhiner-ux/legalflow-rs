@@ -2,6 +2,7 @@
 mod live;
 
 use super::{Case, Result, source_name};
+use crate::notifications::invitations;
 use chrono::{DateTime, NaiveDate, Utc};
 use legalflow_hearings::{Decision, Identity, Source};
 use legalflow_kad::pdf;
@@ -355,9 +356,10 @@ impl Case {
             }
             // Назначение могло прийти раньше отмены. Для той же даты изменение
             // видно только при сравнении всей страницы с прежним приглашением.
+            let read = |job| tx.history_at(&id, job);
             if !pending
                 && hearing.calendar_slot(at).is_some()
-                && let Some(old) = super::summary::previous_file(tx, &id, &attempts)?
+                && let Some(old) = invitations::previous(&attempts, read)?
                 && hearing.cancelled_after(old.hearing().current_order())
             {
                 tx.enqueue_latest(&id)?;

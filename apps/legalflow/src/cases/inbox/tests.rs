@@ -58,6 +58,10 @@ fn polling_after_mail_commit_cannot_deliver_the_intermediate_time() -> Result<()
     fs::write(&query, calendar.to_string())?;
     let error = crate::replay::run(query.as_os_str(), true, Some(&path)).unwrap_err();
     assert!(error.contains("Вложение ещё обрабатывается"));
+    let replay = crate::replay::run(query.as_os_str(), false, Some(&path))?;
+    let plan = replay.lines().last().unwrap();
+    assert!(plan.contains("Вложение ещё обрабатывается"));
+    assert!(!plan.contains("10:00"));
     let mut send = json!(open.chat);
     send["hearing"] = json!(id);
     send["as_of"] = json!(open.as_of);
@@ -90,5 +94,7 @@ fn polling_after_mail_commit_cannot_deliver_the_intermediate_time() -> Result<()
     fs::write(&query, calendar.to_string())?;
     let latest = crate::replay::run(query.as_os_str(), true, Some(&path))?;
     assert!(latest.contains("DTSTART:20300130T080000Z"));
+    let replay = crate::replay::run(query.as_os_str(), false, Some(&path))?;
+    assert!(replay.lines().last().unwrap().contains("11:00"));
     Ok(())
 }

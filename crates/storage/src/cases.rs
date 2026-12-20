@@ -6,6 +6,12 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 pub struct CaseSession<'a>(Transaction<'a>);
 
+pub(super) fn history_at(db: &Connection, id: &Identity, job: i64) -> Result<History> {
+    let mut history = History::new(id.clone())?;
+    super::replay_reports(db, &id.key(), &mut history, job)?;
+    Ok(history)
+}
+
 pub(super) fn payload(db: &Connection, key: &str) -> Result<Option<String>> {
     Ok(db
         .query_row("SELECT payload FROM cases WHERE key=?1", [key], |row| {
@@ -152,9 +158,7 @@ impl CaseSession<'_> {
     }
 
     pub fn history_at(&self, id: &Identity, job: i64) -> Result<History> {
-        let mut history = History::new(id.clone())?;
-        super::replay_reports(&self.0, &id.key(), &mut history, job)?;
-        Ok(history)
+        history_at(&self.0, id, job)
     }
 
     pub fn hearing(&self, id: &Identity) -> Result<(History, Vec<Attempt>)> {

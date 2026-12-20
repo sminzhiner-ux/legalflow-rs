@@ -2,7 +2,7 @@
 //! Для отмены и условия используем ситуации из проверки № 25.
 use super::pdf::{PDF, with_move};
 use super::{identity, run, setup};
-use legalflow_hearings::{Decision, Status, act_zone};
+use legalflow_hearings::{Decision, Source, Status, act_zone};
 use legalflow_matching::pdf::{Document, Kind, Row, Text};
 use legalflow_matching::{Entry, History, Link};
 use legalflow_storage::Store;
@@ -229,4 +229,66 @@ fn cancellation_without_hours_holds_both_candidates_until_the_act_is_linked() {
     assert!(retained.contains("DTSTART:20300128T080000Z"));
     assert!(sessions[1].hearing().selected().is_some());
     assert!(sessions[2].hearing().calendar(now).is_some());
+}
+
+#[test]
+fn separate_delivery_attaches_only_an_invitation_not_already_issued() {
+    let text = legalflow_pdf::read(PDF).unwrap();
+    let events = BTreeSet::from(["a41".into()]);
+    let id = super::identity();
+    for (initial, issued) in [("10", false), ("11", true)] {
+        let tmp = setup();
+        let root = tmp.path();
+        run(root, &with_move(&format!("2030-01-30T{initial}:00:00")));
+        let path = root.join("db");
+        let mut store = Store::open(&path).unwrap();
+        let current = store.load(&id).unwrap();
+        let mut letter = current.records().last().unwrap().0.clone();
+        letter.source = Source::Mail;
+        letter.record_id = "mail-a41".into();
+        let Some(Decision::Scheduled { local, .. }) = &mut letter.decision else {
+            panic!("Нужно назначение");
+        };
+        *local = "2030-01-30T10:00:00".parse().unwrap();
+        store.record(&id, 1, &Entry::Sourced(letter)).unwrap();
+        let histories = [store.load(&id).unwrap()];
+        let result = document(&events)
+            .reconcile(&text, &[row()], &histories)
+            .unwrap();
+        let tx = store.case_session().unwrap();
+        tx.record_text(&result, true).unwrap();
+        tx.finish().unwrap();
+        drop(store);
+
+        let mut request = super::inbox()["chat"].clone();
+        request["as_of"] = json!("2030-01-15T11:00:00Z");
+        request["hearing"] = json!(id);
+        request["title"] = json!(super::example()["cards"][0]["title"]);
+        request["parties"] = json!("ООО «Ромашка»");
+        request["reply"] = json!("accepted");
+        let file = root.join("request.json");
+        std::fs::write(&file, request.to_string()).unwrap();
+        let deliver = || -> serde_json::Value {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_legalflow"))
+                .arg("deliver")
+                .arg(&file)
+                .arg("--db")
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            serde_json::from_slice(&out.stdout).unwrap()
+        };
+        let response = deliver();
+        assert_eq!(response["received"].as_array().unwrap().len(), 1);
+        let message = &response["received"][0];
+        assert!(message["text"].as_str().unwrap().contains("11:00"));
+        if issued {
+            assert!(message["ics"].is_null());
+        } else {
+            let ics = message["ics"].as_str().unwrap();
+            assert!(ics.contains("DTSTART:20300130T080000Z"));
+        }
+        assert_eq!(deliver()["received"], json!([]));
+    }
 }
