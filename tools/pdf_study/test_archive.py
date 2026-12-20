@@ -80,6 +80,8 @@ class ArchiveForms(PageExamples, unittest.TestCase):
                 self.assertEqual(len(found), 2)
                 self.assertIn(wording, found[0].quote)
                 self.assertIn("известить", found[1].quote)
+        late = ORDER + "1. " + SET + " (время московское) в зале 7 (предварительное).\n2. "
+        self.assertEqual(len(recognize((late + NOTICE,))), 2)
 
     def test_service_is_not_a_new_date_without_an_order(self):
         for found, _ in self.results("Ранее суд поручил " + NOTICE):

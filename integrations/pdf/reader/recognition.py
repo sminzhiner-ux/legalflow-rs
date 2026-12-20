@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, time
 import re
 
-from language import HOUR, ISSUED_SET, SERVICE, different_subjects, normalize
+from language import HOUR, ISSUED_SET, SERVED_APPOINTMENT, SERVICE, different_subjects, normalize
 from orders import instructions
 from timing import (
     DAY, after_break, clocks, connected, dates, paired_move, repeat_end, reschedule, rooms, source_date,
@@ -123,18 +123,21 @@ def events(order, previous):
             for _, moment in times or [(None, None)]]
 
 
-PRELIMINARY = re.compile(r"\bпредварительн\w* (?:судебн\w* )?заседани\w*\b")
-
-
 def without_repeated_service(found, pages):
     """Поручение известить лиц может сокращённо повторять одно назначение суда."""
     direct, notices = {}, {}
     for i, f in enumerate(found):
         if f.kind != "set" or f.reason or f.day is None or f.at is None:
             continue
-        text = normalize(f.quote)
-        key = f.day, f.at, bool(PRELIMINARY.search(text))
-        if SERVICE.match(text):
+        text = normalize(" ".join((f.quote, f.continuation or "")))
+        service = SERVICE.match(text)
+        mention = service or SERVED_APPOINTMENT.match(text)
+        # Для повтора нужны явные формулировки с обеих сторон. Неизвестный
+        # вид или уточнение после даты нельзя считать обычным заседанием.
+        if not mention or re.search(r"\bпредварительн\w*\b", text[mention.end():]):
+            continue
+        key = f.day, f.at, bool(mention["preliminary"])
+        if service:
             notices[i] = key
         else:
             direct.setdefault(key, []).append(f)
