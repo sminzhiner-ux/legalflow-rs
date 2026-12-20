@@ -1,0 +1,80 @@
+name: PDF study
+on:
+  pull_request:
+    paths: ['tools/pdf_study/**', 'examples/pdf-study/**', '.github/workflows/pdf-study.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  study:
+    name: PDF / Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare isolated image without court data
+        run: docker build -t pdf-study tools/pdf_study
+      - name: Check fictitious PDFs and evaluation
+        run: |
+          git rev-parse HEAD:tools/pdf_study
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 1g -v "$PWD/examples/pdf-study/romashka.pdf:/demo.pdf:ro" \
+            -v "$PWD/examples/pdf-study/recess.pdf:/recess.pdf:ro" pdf-study -m unittest discover -v
+      - name: Read the original rules for experiment 23
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: e1072694019146787fd4bded963fdc993bd1b170
+          persist-credentials: false
+          path: original
+          sparse-checkout: tools/pdf_study
+      - name: Read two pinned FrameBank dictionary tables
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: olesar/framebank
+          ref: e60da2a38f645db21c55aa0e7ff9730e92e7e2ca
+          persist-credentials: false
+          path: dictionary
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /framebank_dict_cx.txt
+            /framebank_dict_cx_items.txt
+      - name: Check verbs and time roles without court data
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 1g -v "$PWD/dictionary:/dictionary:ro" pdf-study framebank.py
+      - name: Read pinned published copies
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: sminzhiner-ux/legalflow-kad-examples
+          ref: c1ccc6a011b911089b756930a8cc4c05885f43ac
+          persist-credentials: false
+          path: published
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /manifest.csv
+            /schedule.csv
+            /pdf/
+      - name: Reproduce experiment 23 with its frozen rules
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          test "$(git -C original rev-parse HEAD:tools/pdf_study)" = 6e79fbab3109a746b0e021db6b97f600bff0c7e2
+          docker build -t study-23 original/tools/pdf_study
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 1g --log-driver=none \
+            -v "$PWD/published/pdf:/corpus/pdf:ro" \
+            -v "$PWD/published/manifest.csv:/corpus/manifest.csv:ro" \
+            -v "$PWD/published/schedule.csv:/corpus/schedule.csv:ro" \
+            study-23 study.py --include-control > "$RUNNER_TEMP/summary.txt" 2>/dev/null
+          if ! cmp -s examples/pdf-study/summary.txt "$RUNNER_TEMP/summary.txt"; then
+            echo "Результат отличается от опубликованной сводки. Проверьте версии и состав выборки."
+            exit 1
+          fi
+          cat examples/pdf-study/summary.txt
