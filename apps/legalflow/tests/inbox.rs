@@ -5,6 +5,8 @@ use std::process::Command;
 
 #[path = "common/sample.rs"]
 mod sample;
+#[path = "inbox/pdf.rs"]
+mod pdf;
 
 fn example() -> Value {
     serde_json::from_str(include_str!("../../../examples/case.json")).unwrap()
