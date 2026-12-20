@@ -37,7 +37,8 @@ class ArchiveForms(PageExamples, unittest.TestCase):
 
     def test_incomplete_service_repeats_the_same_appointment(self):
         order = ORDER + "1. " + SET + " (время московское) в зале 7.\n2. "
-        for notice in (NOTICE, NOTICE.replace(" (время московское)", "")):
+        short = NOTICE.removesuffix(" (время московское).")
+        for notice in (NOTICE, short + " в зале 7.", short + "."):
             found = recognize((order + notice,))
             self.assertEqual(len(found), 1)
             event = found[0]
