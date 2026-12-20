@@ -4,7 +4,7 @@ use super::pdf::{PDF, with_move};
 use super::{identity, run, setup};
 use legalflow_hearings::{Decision, Status, act_zone};
 use legalflow_matching::pdf::{Document, Kind, Row, Text};
-use legalflow_matching::{Entry, History};
+use legalflow_matching::{Entry, History, Link};
 use legalflow_storage::Store;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -155,6 +155,11 @@ fn cancellation_matches_the_previous_day_and_checks_any_explicit_time() {
 #[test]
 fn cancellation_without_hours_holds_both_candidates_until_the_act_is_linked() {
     let card = basis(true);
+    let record = |order| {
+        let (r, link) = card.records().find(|(r, _)| r.order == Some(order)).unwrap();
+        assert!(matches!(link, Link::Confirmed { .. }));
+        r.clone()
+    };
     let mut sessions = Vec::new();
     for name in ["session", "other", "independent"] {
         let mut id = super::identity();
@@ -163,11 +168,7 @@ fn cancellation_without_hours_holds_both_candidates_until_the_act_is_linked() {
         }
         id.hearing_id = name.into();
         let mut history = History::new(id).unwrap();
-        let mut prior = card
-            .confirmed()
-            .find(|r| r.order == Some(2))
-            .unwrap()
-            .clone();
+        let mut prior = record(2);
         if name == "other" {
             prior.act_id = Some("b40".into());
         }
@@ -205,8 +206,7 @@ fn cancellation_without_hours_holds_both_candidates_until_the_act_is_linked() {
         assert!(session.hearing().calendar(now).is_none());
     }
     assert!(sessions[2].hearing().calendar(now).is_some());
-    let cancelled = card.confirmed().find(|r| r.order == Some(3)).unwrap();
-    sessions[0].apply(Entry::Sourced(cancelled.clone())).unwrap();
+    sessions[0].apply(Entry::Sourced(record(3))).unwrap();
     let result = doc.reconcile(&text, &[row()], &sessions).unwrap();
     let update = doc.clarification(&result);
     let act = result.record().clone();

@@ -71,7 +71,10 @@ fn stored_order_corrects_kad_once_and_survives_restart() {
     let first = previous(root, "2030-01-30T10:00:00");
     let old = first["received"][0]["files"][0].as_str().unwrap();
     assert_eq!(field(old, "DTSTART:"), "20300130T070000Z");
-    assert_eq!(field(&export(root).unwrap(), "DTSTART:"), "20300130T070000Z");
+    assert_eq!(
+        field(&export(root).unwrap(), "DTSTART:"),
+        "20300130T070000Z"
+    );
     let report = run(root, &inbox());
     let case = &report["cases"][0];
     let doc = &case["documents"][1];
