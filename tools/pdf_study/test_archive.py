@@ -65,6 +65,22 @@ class ArchiveForms(PageExamples, unittest.TestCase):
         self.assertEqual(len(recognize((competing,))), 3)
         self.assertEqual(len(recognize((ORDER + SET + ".\n2. " + NOTICE,))), 2)
 
+    def test_preliminary_hearing_is_not_an_ordinary_appointment(self):
+        both = NOTICE.replace("назначении судебного", "назначении предварительного судебного")
+        first = FIRST[:-1] + " (время московское) в зале 7.\n2. "
+        appointment, = recognize((ORDER + first + both,))
+        self.assertIn("Назначить предварительное", appointment.quote)
+        self.assertEqual((appointment.zone, appointment.room), ("Москва", "7"))
+        for wording in ("судебное заседание (предварительное)", "предварительное слушание",
+                        "предварительное разбирательство", "предварительное рассмотрение"):
+            with self.subTest(wording=wording):
+                first = SET.replace("судебное заседание", wording)
+                order = ORDER + "1. " + first + " (время московское) в зале 7.\n2. "
+                found = recognize((order + NOTICE,))
+                self.assertEqual(len(found), 2)
+                self.assertIn(wording, found[0].quote)
+                self.assertIn("известить", found[1].quote)
+
     def test_service_is_not_a_new_date_without_an_order(self):
         for found, _ in self.results("Ранее суд поручил " + NOTICE):
             self.assertFalse(any(not f.reason for f in found))

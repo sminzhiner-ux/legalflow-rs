@@ -10,14 +10,18 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 fn basis(cancel: bool) -> History {
-    let tmp = setup();
     let mut input = with_move("2030-01-30T10:00:00");
     if cancel {
         let act = &mut input["cards"][0]["kad"]["events"][40];
         act["title"] = json!("Определение об отмене");
         act["hearing"]["decision"] = json!({"kind":"cancelled"});
     }
-    run(tmp.path(), &input);
+    saved_history(&input)
+}
+
+fn saved_history(input: &serde_json::Value) -> History {
+    let tmp = setup();
+    run(tmp.path(), input);
     Store::read_only(&tmp.path().join("db"))
         .unwrap()
         .load(&identity())
@@ -107,7 +111,12 @@ fn assert_review(histories: &[History], text: &Text) {
 
 #[test]
 fn one_linked_appointment_keeps_its_known_room_and_zone() {
-    let mut histories = [basis(false)];
+    let mut input = with_move("2030-01-30T10:00:00");
+    input["cards"][0]["kad"]["events"][40]["hearing"]["decision"]["room"] = json!(null);
+    let mut histories = [saved_history(&input)];
+    let now = "2030-01-15T12:00:00Z".parse().unwrap();
+    let before = histories[0].hearing().calendar(now).unwrap();
+    assert!(!before.contains("зал 7"));
     let text = legalflow_pdf::read(PDF).unwrap();
     let mut partial = text.clone();
     let finding = &mut partial.findings[0];
@@ -124,7 +133,6 @@ fn one_linked_appointment_keeps_its_known_room_and_zone() {
         let change = histories[0].apply(Entry::Sourced(record)).unwrap();
         assert_eq!(change.is_some(), digest == "romashka");
     }
-    let now = "2030-01-15T12:00:00Z".parse().unwrap();
     let file = histories[0].hearing().calendar(now).unwrap();
     assert_eq!(file.matches("BEGIN:VEVENT").count(), 1);
     assert!(file.contains("DTSTART:20300130T080000Z"));
