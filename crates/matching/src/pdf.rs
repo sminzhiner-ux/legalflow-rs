@@ -177,28 +177,31 @@ impl Document<'_> {
 
     /// Прямое указание на прежнюю дату позволяет предупредить об опасности
     /// пользоваться старым файлом. Порядок актов из даты не выводим.
-    pub fn precaution<'a>(
+    pub fn precautions<'a>(
         &self,
         text: &Text,
         rows: &[Row<'_>],
         histories: &'a [History],
-    ) -> Option<(&'a Identity, Review)> {
-        self.verify(text, rows).ok()?;
-        if rows.iter().any(|s| s.session.is_some()) {
-            return None;
+    ) -> Vec<(&'a Identity, Review)> {
+        if self.verify(text, rows).is_err() || rows.iter().any(|s| s.session.is_some()) {
+            return vec![];
         }
         let mut direct = text.findings.iter().filter(|f| !f.conditional);
-        let f = direct.next()?;
+        let Some(f) = direct.next() else {
+            return vec![];
+        };
         if direct.next().is_some() || f.reason.is_some() {
-            return None;
+            return vec![];
         }
-        let day = match f.kind {
-            Kind::Move | Kind::Break => f.previous?,
-            Kind::Cancel => f.day?,
-            _ => return None,
+        let Some(day) = (match f.kind {
+            Kind::Move | Kind::Break => f.previous,
+            Kind::Cancel => f.day,
+            _ => None,
+        }) else {
+            return vec![];
         };
         let date = rows[0].date;
-        let mut candidates = histories.iter().filter_map(|history| {
+        let candidates = histories.iter().filter_map(|history| {
             let h = history.hearing();
             let id = h.identity();
             let Status::Scheduled(slot) = h.status() else {
@@ -218,11 +221,15 @@ impl Document<'_> {
                 .all(|r| r.act_date <= date && r.act_id.as_deref() != Some(self.event))
                 .then_some((id, order))
         });
-        let (id, order) = candidates.next()?;
-        if candidates.next().is_some() {
-            return None;
+        // Отмена без часов может относиться к каждому из заседаний этого
+        // производства в указанный день. Перенос требует единственной связи.
+        let targets: Vec<_> = candidates
+            .map(|(id, order)| (id, self.review(date, order, None)))
+            .collect();
+        if f.kind != Kind::Cancel && targets.len() != 1 {
+            return vec![];
         }
-        Some((id, self.review(date, order, None)))
+        targets
     }
 
     fn review(&self, date: NaiveDate, order: u32, resolved_by: Option<String>) -> Review {

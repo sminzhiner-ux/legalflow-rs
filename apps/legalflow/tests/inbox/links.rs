@@ -151,3 +151,74 @@ fn cancellation_matches_the_previous_day_and_checks_any_explicit_time() {
     assert_eq!(histories[0].hearing().status(), Status::Cancelled);
     assert!(histories[0].hearing().calendar(now).is_none());
 }
+
+#[test]
+fn cancellation_without_hours_holds_both_candidates_until_the_act_is_linked() {
+    let card = basis(true);
+    let mut sessions = Vec::new();
+    for name in ["session", "other", "independent"] {
+        let mut id = super::identity();
+        if name == "independent" {
+            id.proceeding_id = "other".into();
+        }
+        id.hearing_id = name.into();
+        let mut history = History::new(id).unwrap();
+        let mut prior = card
+            .confirmed()
+            .find(|r| r.order == Some(2))
+            .unwrap()
+            .clone();
+        if name == "other" {
+            prior.act_id = Some("b40".into());
+        }
+        history.apply(Entry::Sourced(prior)).unwrap();
+        if name == "other" {
+            let edit = serde_json::from_value(json!({
+                "act_id":"b40", "edited_at":"2030-01-15T08:30:00Z", "author":"Юрист",
+                "action":{"kind":"manual", "local":"2030-01-28T11:00:00"}
+            }))
+            .unwrap();
+            history.apply(edit).unwrap();
+        }
+        sessions.push(history);
+    }
+    let mut text = legalflow_pdf::read(PDF).unwrap();
+    let f = &mut text.findings[0];
+    f.kind = Kind::Cancel;
+    f.day = f.previous.take();
+    f.at = None;
+    f.quote = "Судебное заседание 28.01.2030 отменить.".into();
+    let events = BTreeSet::from(["a41".into()]);
+    let doc = document(&events);
+    let mut free = row();
+    free.session = None;
+    let holds: Vec<_> = doc
+        .precautions(&text, &[free], &sessions)
+        .into_iter()
+        .map(|(id, review)| (id.hearing_id.clone(), review))
+        .collect();
+    assert_eq!(holds.len(), 2);
+    let now = "2030-01-15T12:00:00Z".parse().unwrap();
+    for ((name, hold), session) in holds.into_iter().zip(&mut sessions) {
+        assert_eq!(name, session.hearing().identity().hearing_id);
+        session.apply(Entry::Review(hold)).unwrap();
+        assert!(session.hearing().calendar(now).is_none());
+    }
+    assert!(sessions[2].hearing().calendar(now).is_some());
+    let cancelled = card.confirmed().find(|r| r.order == Some(3)).unwrap();
+    sessions[0].apply(Entry::Sourced(cancelled.clone())).unwrap();
+    let result = doc.reconcile(&text, &[row()], &sessions).unwrap();
+    let update = doc.clarification(&result);
+    let act = result.record().clone();
+    sessions[0].apply(Entry::Sourced(act)).unwrap();
+    for session in &mut sessions {
+        if session.needs_review(&update) {
+            session.apply(Entry::Review(update.clone())).unwrap();
+        }
+    }
+    assert_eq!(sessions[0].hearing().status(), Status::Cancelled);
+    assert!(sessions[0].hearing().calendar(now).is_none());
+    assert!(sessions[1].hearing().calendar(now).is_some());
+    assert!(sessions[1].hearing().selected().is_some());
+    assert!(sessions[2].hearing().calendar(now).is_some());
+}

@@ -127,6 +127,11 @@ impl Case {
         for id in self.hearings(tx)? {
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
+            if self.archive.awaiting_text(&history) {
+                active += 1;
+                text.push_str("Вложение ещё обрабатывается. Время будет уточнено.\n");
+                continue;
+            }
             let previous = notifications::previous_calendars(&attempts, i64::MAX);
             for (record, link) in history.records() {
                 if let Link::Unconfirmed(reason) = link {
@@ -207,13 +212,14 @@ impl Case {
             }
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
-            if (!files && self.archive.awaiting_text(&history))
-                || files
-                    && (history.records().any(|(r, _)| r.received_at > req.as_of)
-                        || hearing
-                            .revisions()
-                            .iter()
-                            .any(|r| r.edit.edited_at > req.as_of))
+            if self.archive.awaiting_text(&history)
+                || history.records().any(|(r, _)| {
+                    (files || r.source == Source::ActText) && r.received_at > req.as_of
+                })
+                || hearing
+                    .revisions()
+                    .iter()
+                    .any(|r| r.edit.edited_at > req.as_of)
             {
                 continue;
             }

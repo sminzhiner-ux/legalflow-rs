@@ -16,8 +16,8 @@ pub(super) struct Reading {
     text: Text,
     #[serde(skip_serializing_if = "Option::is_none")]
     hearing: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    affected: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    affected: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,7 +92,7 @@ impl Archive {
                         && r.order == h.current_order()
                         && r.act_id.as_ref() == Some(&doc.event)
                 });
-            if (current || pdf.affected.as_ref() == Some(id)) && seen.insert(&file.sha256) {
+            if (current || pdf.affected.contains(id)) && seen.insert(&file.sha256) {
                 evidence.push(json!({
                     "index":index, "event":doc.event, "received_at":doc.received_at,
                     "path":doc.error.is_none().then_some(&file.path), "error":doc.error,
@@ -105,19 +105,26 @@ impl Archive {
 
     /// Принятое письмо и ещё не прочитанный оригинал относятся к одному
     /// приёму. Опрос другой карточки или другого заседания не ждёт файл.
-    pub(in crate::cases) fn awaiting_text(&self, history: &History) -> bool {
+    fn awaiting(&self, event: &str) -> bool {
         self.directory.is_some()
             && self.entries.iter().any(|doc| {
-                doc.mail.is_some()
+                doc.event == event
                     && doc.folder.is_some()
                     && doc.pdf.is_none()
                     && (doc.error.is_none()
                         || doc.error.as_deref() == Some(super::worker::PUBLISHING))
-                    && history.records().any(|(r, _)| {
-                        r.order == history.hearing().current_order()
-                            && r.act_id.as_ref() == Some(&doc.event)
-                    })
+                    && (doc.file.is_some()
+                        || doc.mail.as_ref().is_some_and(|m| {
+                            !matches!(m.original, legalflow_mail::Original::Link(_))
+                        }))
             })
+    }
+
+    pub(in crate::cases) fn awaiting_text(&self, history: &History) -> bool {
+        history.records().any(|(r, _)| {
+            r.order == history.hearing().current_order()
+                && r.act_id.as_deref().is_some_and(|id| self.awaiting(id))
+        })
     }
 }
 
@@ -193,7 +200,7 @@ impl Case {
             if let Some((id, warning)) = known.get(&pair) {
                 reading.hearing = Some(id.clone());
                 reading.review.clone_from(warning);
-                reading.affected = None;
+                reading.affected.clear();
                 continue;
             }
             let rows: Vec<_> = self
@@ -227,7 +234,7 @@ impl Case {
                 events: &owners[&file.sha256],
                 received_at: at,
             };
-            reading.affected = None;
+            reading.affected.clear();
             match input.reconcile(&reading.text, &rows, &histories) {
                 Ok(matched) => {
                     tx.record_text(&matched, notify)?;
@@ -244,11 +251,13 @@ impl Case {
                 }
                 Err(reason) => {
                     reading.review = Some(reason.to_owned());
-                    if let Some((id, review)) = input.precaution(&reading.text, &rows, &histories) {
-                        reading.affected = Some(id.hearing_id.clone());
-                        if tx.record_review(id, review, notify)? {
-                            histories = load()?;
-                        }
+                    let mut changed = false;
+                    for (id, review) in input.precautions(&reading.text, &rows, &histories) {
+                        reading.affected.insert(id.hearing_id.clone());
+                        changed |= tx.record_review(id, review, notify)?;
+                    }
+                    if changed {
+                        histories = load()?;
                     }
                 }
             }
@@ -274,15 +283,18 @@ impl Case {
             let mut timing = Vec::new();
             let sent = self.deliver(tx, request, &mut timing)?;
             for (event, text) in &updates {
+                if self.archive.awaiting(event) {
+                    self.mail_updates.push((event.clone(), text.clone()));
+                    continue;
+                }
                 // Для того же акта уже будет адресное предупреждение
                 // вместо отдельной общей новости о его поступлении.
                 let included = self.archive.entries.iter().any(|doc| {
                     &doc.event == event
-                        && doc
-                            .pdf
-                            .as_ref()
-                            .and_then(|p| p.affected.as_ref().or(p.hearing.as_ref()))
-                            .is_some_and(|id| sent.contains(id))
+                        && doc.pdf.as_ref().is_some_and(|p| {
+                            !p.affected.is_disjoint(&sent)
+                                || p.hearing.as_ref().is_some_and(|id| sent.contains(id))
+                        })
                 });
                 if !included {
                     received.push(request.receipt(text.clone(), Vec::new()));

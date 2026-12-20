@@ -135,15 +135,33 @@ impl Request {
                 &mut calls,
                 &mut received,
                 Some(&mut mailbox),
-            )?;
+            );
+            // Другое дело могло уже подтвердить выдачу. Сохраняем ответ
+            // по нему, а для сбойной карточки показываем последнюю запись.
+            let view = view.unwrap_or_else(|_| {
+                let mut view = self
+                    .saved_view(&mut store)
+                    .unwrap_or_else(|_| json!({"link":self.query}));
+                view["archive_error"] = json!("Не удалось завершить получение оригиналов.");
+                view
+            });
             case.clarify(&mut review, &view);
             views.push(view);
         }
-        received.extend(self.alerts(&mut store)?);
+        match self.alerts(&mut store) {
+            Ok(alerts) => received.extend(alerts),
+            Err(_) => review.push(json!({"warning":"Проверьте журнал предупреждений КАД."})),
+        }
         Ok(json!({
             "cases":views, "calls":calls, "mail_log":mailbox.log, "review":review,
             "received":received, "mail_results":results,
         }))
+    }
+
+    fn saved_view(&self, store: &mut Store) -> Result<Value> {
+        let tx = store.case_session()?;
+        let case = Case::read(&tx, &self.query)?.ok_or("Дело недоступно.")?;
+        case.view(&tx, self.as_of, false)
     }
 
     fn locate(&self, cases: &[Case], notice: &Notice, review: &mut Vec<Value>) -> Option<usize> {

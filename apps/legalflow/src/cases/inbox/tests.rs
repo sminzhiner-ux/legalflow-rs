@@ -44,7 +44,17 @@ fn polling_after_mail_commit_cannot_deliver_the_intermediate_time() -> Result<()
     open.as_of = "2030-01-15T10:01:00Z".parse()?;
     open.process(&mut other, &mut vec![], &mut received, |_| unreachable!())?;
     assert!(received.is_empty());
+    open.action = Action::Documents;
+    open.download(&path, &mut other, &mut vec![], &mut received, None)?;
+    assert!(received.is_empty());
     drop(other);
+
+    let lock = fs::File::open(root.join("db.pdf-lock"))?;
+    lock.lock()?;
+    let busy: Request = serde_json::from_slice(&fs::read(examples.join("inbox.json"))?)?;
+    let delayed: Value = serde_json::from_str(&busy.inbox(&path, &mail)?)?;
+    assert_eq!(delayed["received"], serde_json::json!([]));
+    drop(lock);
 
     req.action = Action::MailFiles;
     req.as_of = "2030-01-15T10:02:00Z".parse()?;

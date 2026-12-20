@@ -59,16 +59,23 @@ impl Request {
         };
         // Недоступный архив не отменяет уже принятые сведения письма.
         // Занятая блокировка означает, что чтение ещё может изменить часы.
-        if mailbox.is_some()
-            && (case.archive.directory.is_none()
-                || !matches!(lock, Ok(Some(_)))
-                    && !case.archive.entries.iter().any(|doc| {
-                        doc.file.is_some()
-                            && doc.pdf.is_none()
-                            && (doc.error.is_none() || doc.error.as_deref() == Some(PUBLISHING))
-                    }))
+        if let Some(server) = &mailbox
+            && (case.archive.directory.is_none() || !matches!(lock, Ok(Some(_))))
         {
-            let mut view = case.finish_files(&tx, self, received)?;
+            if case.archive.bound() {
+                for doc in &mut case.archive.entries {
+                    if doc.file.is_none()
+                        && doc.error.is_none()
+                        && let Some(mail) = &doc.mail
+                        && !matches!(mail.original, Original::Link(_))
+                        && (lock.is_err() || !server.attachment_present(mail))
+                    {
+                        doc.error = Some("Вложение недоступно. Повторите получение.".into());
+                    }
+                }
+            }
+            let mut ready = Vec::new();
+            let mut view = case.finish_files(&tx, self, &mut ready)?;
             if lock.is_err() {
                 view["archive_error"] = json!("Не удалось начать получение оригиналов.");
             }
@@ -77,6 +84,7 @@ impl Request {
                 view["pause"] = json!(PAUSED);
             }
             tx.finish()?;
+            received.extend(ready);
             return Ok(view);
         }
         let lock = lock?;
@@ -163,13 +171,15 @@ impl Request {
                 }
                 Err(Failure::Confirmation(_)) => {
                     let tx = store.case_session()?;
-                    if tx.paused_since()?.is_none() && self.pause(&tx, received)? {
+                    let mut alerts = Vec::new();
+                    if tx.paused_since()?.is_none() && self.pause(&tx, &mut alerts)? {
                         let mut case = Case::read(&tx, &self.query)?.ok_or(DISK)?;
                         if self.background {
                             tx.defer_alert()?;
                         }
                         case.archive.entries[index].error = Some(PAUSED.into());
                         case.save(tx, self, &[])?;
+                        received.extend(alerts);
                     }
                 }
             }
@@ -187,12 +197,14 @@ impl Request {
         current.archive.attach(results, batch.count);
         current.reconcile_pdfs(&tx, self.chat.permitted())?;
         current.put(&tx, self, &[])?;
-        let mut view = current.finish_files(&tx, self, received)?;
+        let mut ready = Vec::new();
+        let mut view = current.finish_files(&tx, self, &mut ready)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
             view["pause"] = json!(PAUSED);
         }
         tx.finish()?;
+        received.extend(ready);
         Ok(view)
     }
 
