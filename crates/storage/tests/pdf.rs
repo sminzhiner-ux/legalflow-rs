@@ -1,10 +1,12 @@
 //! На подготовленных записях из раздела 6 проверяем общую транзакцию,
 //! а чтение настоящих байтов - в приложении.
 use legalflow_hearings::Identity;
-use legalflow_matching::{Entry, pdf::Matched};
+use legalflow_matching::Entry;
+use legalflow_matching::pdf::{Document, Row, Text};
 use legalflow_storage::Store;
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 fn version(path: &Path) -> u32 {
@@ -36,11 +38,6 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
     let Entry::Sourced(text) = &entries[2] else {
         panic!("В примере ожидается текст определения");
     };
-    let matched = Matched {
-        id: &id,
-        record: text.clone(),
-        warning: None,
-    };
     {
         let mut db = Store::open(&path).unwrap();
         db.record(&id, 1, &entries[0]).unwrap();
@@ -61,11 +58,36 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
     }
     assert_eq!(time(&path, &id), "20300128T070000Z");
     assert_eq!(version(&path), 11);
+    let histories = [Store::read_only(&path).unwrap().load(&id).unwrap()];
+    let input = Document {
+        case_key: "romashka5.first.demo",
+        section: None,
+        stage: "Первая инстанция",
+        event: "a2",
+        digest: &text.record_id,
+        events: &BTreeSet::from(["a2".to_owned()]),
+        received_at: text.received_at,
+    };
+    let rows = [Row {
+        date: text.act_date,
+        section: None,
+        session: Some(("automatic", 2)),
+        disputed: false,
+    }];
+    let extracted: Text = serde_json::from_value(json!({
+        "numbers":[id.number], "findings":[{
+            "kind":"move", "page":2, "quote":text.act,
+            "day":"2030-01-28", "at":"11:00:00", "previous":"2030-01-25"
+        }]
+    }))
+    .unwrap();
+    let matched = input.reconcile(&extracted, &rows, &histories).unwrap();
+    assert_eq!(matched.record().decision, text.decision);
     {
         let mut db = Store::open(&path).unwrap();
         let tx = db.case_session().unwrap();
         tx.put(&id.key(), "PDF").unwrap();
-        let failure = tx.record_text(&matched).unwrap_err();
+        let failure = tx.record_text(&matched, true).unwrap_err();
         assert!(failure.to_string().contains("stop"));
     }
     assert_eq!(version(&path), 12);
@@ -82,7 +104,7 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
             assert!(tx.pending(&id).unwrap().is_empty());
             assert_eq!(tx.hearing(&id).unwrap().0.records().count(), 2);
         }
-        tx.record_text(&matched).unwrap();
+        tx.record_text(&matched, true).unwrap();
         assert_eq!(tx.pending(&id).unwrap().len(), 1);
         assert_eq!(tx.hearing(&id).unwrap().0.records().count(), 3);
         tx.save(&id.key(), "PDF").unwrap();

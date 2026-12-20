@@ -1,11 +1,13 @@
 //! Чтение файла не удерживает SQLite. При записи проверяем привязку заново.
 use super::{Archive, Case, Request, Result};
 use crate::cases::Receipt;
+use legalflow_hearings::Source;
+use legalflow_matching::History;
 use legalflow_matching::pdf::{Document, Row, Text};
 use legalflow_storage::CaseSession;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::BTreeMap;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -14,6 +16,8 @@ pub(super) struct Reading {
     text: Text,
     #[serde(skip_serializing_if = "Option::is_none")]
     hearing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    affected: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -27,6 +31,7 @@ impl Archive {
         let mut cache = BTreeMap::new();
         for doc in &self.entries[..count] {
             if let (Some(file), Some(pdf)) = (&doc.file, &doc.pdf)
+                && doc.error.is_none()
                 && pdf.retry.is_none()
             {
                 cache.insert(file.sha256.clone(), pdf.text.clone());
@@ -71,12 +76,59 @@ impl Archive {
             }
         }
     }
+
+    pub(in crate::cases) fn evidence(&self, history: &History) -> Vec<Value> {
+        let h = history.hearing();
+        let id = &h.identity().hearing_id;
+        let mut seen = BTreeSet::new();
+        let mut evidence = Vec::new();
+        for (index, doc) in self.entries.iter().enumerate() {
+            let (Some(pdf), Some(file)) = (&doc.pdf, &doc.file) else {
+                continue;
+            };
+            let current = pdf.hearing.as_ref() == Some(id)
+                && history.records().any(|(r, _)| {
+                    r.source == Source::ActText
+                        && r.order == h.current_order()
+                        && r.act_id.as_ref() == Some(&doc.event)
+                });
+            if (current || pdf.affected.as_ref() == Some(id)) && seen.insert(&file.sha256) {
+                evidence.push(json!({
+                    "index":index, "event":doc.event, "received_at":doc.received_at,
+                    "path":doc.error.is_none().then_some(&file.path), "error":doc.error,
+                    "findings":pdf.text.findings, "review":pdf.review,
+                }));
+            }
+        }
+        evidence
+    }
+
+    /// Принятое письмо и ещё не прочитанный оригинал относятся к одному
+    /// приёму. Опрос другой карточки или другого заседания не ждёт файл.
+    pub(in crate::cases) fn awaiting_text(&self, history: &History) -> bool {
+        self.directory.is_some()
+            && self.entries.iter().any(|doc| {
+                doc.mail.is_some()
+                    && doc.folder.is_some()
+                    && doc.pdf.is_none()
+                    && (doc.error.is_none()
+                        || doc.error.as_deref() == Some(super::worker::PUBLISHING))
+                    && history.records().any(|(r, _)| {
+                        r.order == history.hearing().current_order()
+                            && r.act_id.as_ref() == Some(&doc.event)
+                    })
+            })
+    }
 }
 
 impl Case {
     // Сохранённый текст может прийти раньше строки с заседанием. Повторяем
     // только сопоставление неподтверждённых документов, не чтение файла.
-    pub(in crate::cases) fn reconcile_pdfs(&mut self, tx: &CaseSession<'_>) -> Result<()> {
+    pub(in crate::cases) fn reconcile_pdfs(
+        &mut self,
+        tx: &CaseSession<'_>,
+        notify: bool,
+    ) -> Result<()> {
         let pending = |doc: &super::Document| {
             doc.error.is_none()
                 && doc.pdf.as_ref().is_some_and(|r| {
@@ -86,25 +138,64 @@ impl Case {
         if !self.archive.entries.iter().any(pending) {
             return Ok(());
         }
-        let histories = self
-            .hearings(tx)?
-            .iter()
-            .map(|id| tx.hearing(id).map(|pair| pair.0))
-            .collect::<Result<Vec<_>>>()?;
+        let ids = self.hearings(tx)?;
+        let load = || {
+            ids.iter()
+                .map(|id| tx.hearing(id).map(|pair| pair.0))
+                .collect::<Result<Vec<_>>>()
+        };
+        let mut histories = load()?;
+        let mut owners = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut known = BTreeMap::new();
+        let mut queue = Vec::new();
+        for (index, doc) in self.archive.entries.iter().enumerate() {
+            let Some(file) = &doc.file else {
+                continue;
+            };
+            owners
+                .entry(file.sha256.clone())
+                .or_default()
+                .insert(doc.event.clone());
+            if let Some(pdf) = &doc.pdf
+                && let Some(id) = &pdf.hearing
+            {
+                known.insert(
+                    (doc.event.clone(), file.sha256.clone()),
+                    (id.clone(), pdf.review.clone()),
+                );
+            }
+            if pending(doc) {
+                let order = self
+                    .kad
+                    .history()
+                    .iter()
+                    .chain(self.mail.history())
+                    .filter(|s| s.event.id == doc.event)
+                    .filter_map(|s| s.event.hearing.as_ref().map(|h| h.order))
+                    .min();
+                queue.push((order.unwrap_or(u32::MAX), index));
+            }
+        }
+        queue.sort_unstable();
         let key = self.profile.key();
         let section = self
             .profile
             .proceeding_id
             .strip_prefix("kad-")
             .or(self.archive.current.as_deref());
-        for doc in &mut self.archive.entries {
-            if !pending(doc) {
-                continue;
-            }
+        for (_, index) in queue {
+            let doc = &mut self.archive.entries[index];
             let (Some(file), Some(at), Some(reading)) = (&doc.file, doc.received_at, &mut doc.pdf)
             else {
                 continue;
             };
+            let pair = (doc.event.clone(), file.sha256.clone());
+            if let Some((id, warning)) = known.get(&pair) {
+                reading.hearing = Some(id.clone());
+                reading.review.clone_from(warning);
+                reading.affected = None;
+                continue;
+            }
             let rows: Vec<_> = self
                 .kad
                 .history()
@@ -133,15 +224,33 @@ impl Case {
                 stage: &self.profile.stage,
                 event: &doc.event,
                 digest: &file.sha256,
+                events: &owners[&file.sha256],
                 received_at: at,
             };
+            reading.affected = None;
             match input.reconcile(&reading.text, &rows, &histories) {
                 Ok(matched) => {
-                    tx.record_text(&matched)?;
-                    reading.hearing = Some(matched.id.hearing_id.clone());
+                    tx.record_text(&matched, notify)?;
+                    let clarification = input.clarification(&matched);
+                    for history in histories.iter().filter(|h| h.needs_review(&clarification)) {
+                        let id = history.hearing().identity();
+                        tx.record_review(id, clarification.clone(), notify)?;
+                    }
+                    let id = matched.id().hearing_id.clone();
+                    known.insert(pair, (id.clone(), matched.warning.clone()));
+                    reading.hearing = Some(id);
                     reading.review = matched.warning;
+                    histories = load()?;
                 }
-                Err(reason) => reading.review = Some(reason.to_owned()),
+                Err(reason) => {
+                    reading.review = Some(reason.to_owned());
+                    if let Some((id, review)) = input.precaution(&reading.text, &rows, &histories) {
+                        reading.affected = Some(id.hearing_id.clone());
+                        if tx.record_review(id, review, notify)? {
+                            histories = load()?;
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -160,8 +269,6 @@ impl Case {
         if received.len() != start {
             self.put(tx, request, &received[start..])?;
         }
-        let mut view = self.view(request.as_of, false);
-        self.add_plan(tx, request.as_of, &mut view)?;
-        Ok(view)
+        self.view(tx, request.as_of, false)
     }
 }

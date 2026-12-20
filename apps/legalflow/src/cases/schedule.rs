@@ -45,12 +45,16 @@ impl Request {
         if let Some(mut case) = self.selected(&tx, saved)? {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
+            case.add_plan(&tx, self.as_of, &mut view)?;
             case.save(tx, self, &[])?;
             view["mode"] = json!(case.mode);
             view["link"] = json!(case.profile.link());
             view["client"] = json!(case.client);
             view["generation"] = json!(case.archive.generation);
         } else {
+            if let Some(case) = Case::read(&tx, &self.query)? {
+                case.add_plan(&tx, self.as_of, &mut view)?;
+            }
             tx.finish()?;
         }
         Ok(view)
@@ -146,8 +150,7 @@ impl Request {
             if let Some(case) = Case::read(&tx, link)?
                 && case.mode == Some(Mode::Monitor)
             {
-                let mut view = case.view(self.as_of, case.behind(round));
-                case.add_plan(&tx, self.as_of, &mut view)?;
+                let mut view = case.view(&tx, self.as_of, case.behind(round))?;
                 if view["gap"].is_object() && paused.is_some() {
                     view["pause"] = json!(PAUSED);
                 }

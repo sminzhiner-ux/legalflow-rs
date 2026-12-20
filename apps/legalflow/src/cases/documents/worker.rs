@@ -10,7 +10,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 const DISK: &str = "Проверьте доступ к папке дела и сохранность оригинала.";
-const PUBLISHING: &str = "Запись оригинала не подтверждена. Требуется сверка файла.";
+pub(super) const PUBLISHING: &str = "Запись оригинала не подтверждена. Требуется сверка файла.";
 
 struct Batch {
     root: PathBuf,
@@ -52,15 +52,36 @@ impl Request {
         received: &mut Vec<Receipt>,
         mut mailbox: Option<&mut Mailbox>,
     ) -> Result<Value> {
-        let lock = exclusive(db, self.action != super::Action::Inbox)?;
+        let lock = exclusive(db, self.action != super::Action::Inbox);
         let tx = store.case_session()?;
-        let Some(case) = Case::read(&tx, &self.query)? else {
+        let Some(mut case) = Case::read(&tx, &self.query)? else {
             return Ok(json!({"warning": "Сначала выберите дело."}));
         };
-        let Some(root) = case.archive.directory.clone() else {
-            let mut view = case.view(self.as_of, false);
-            case.add_plan(&tx, self.as_of, &mut view)?;
+        // Недоступный архив не отменяет уже принятые сведения письма.
+        // Занятая блокировка означает, что чтение ещё может изменить часы.
+        if mailbox.is_some()
+            && (case.archive.directory.is_none()
+                || !matches!(lock, Ok(Some(_)))
+                    && !case.archive.entries.iter().any(|doc| {
+                        doc.file.is_some()
+                            && doc.pdf.is_none()
+                            && (doc.error.is_none() || doc.error.as_deref() == Some(PUBLISHING))
+                    }))
+        {
+            let mut view = case.finish_files(&tx, self, received)?;
+            if lock.is_err() {
+                view["archive_error"] = json!("Не удалось начать получение оригиналов.");
+            }
+            if let Some(since) = tx.paused_since()? {
+                view["paused_since"] = json!(since);
+                view["pause"] = json!(PAUSED);
+            }
+            tx.finish()?;
             return Ok(view);
+        }
+        let lock = lock?;
+        let Some(root) = case.archive.directory.clone() else {
+            return case.view(&tx, self.as_of, false);
         };
         if let Some(server) = &mailbox
             && case.archive.overlaps(server.directory())
@@ -71,7 +92,7 @@ impl Request {
         let count = case.archive.entries.len();
         let (expected, limit) = self.batch.unwrap_or((generation, count));
         if generation != expected || limit > count || lock.is_none() {
-            return Ok(case.view(self.as_of, false));
+            return case.view(&tx, self.as_of, false);
         }
         let batch = Batch {
             root,
@@ -164,12 +185,8 @@ impl Request {
             return Ok(json!({"superseded": true}));
         };
         current.archive.attach(results, batch.count);
-        current.reconcile_pdfs(&tx)?;
+        current.reconcile_pdfs(&tx, self.chat.permitted())?;
         current.put(&tx, self, &[])?;
-        if mailbox.is_some() {
-            tx.finish()?;
-            return Ok(Value::Null);
-        }
         let mut view = current.finish_files(&tx, self, received)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);

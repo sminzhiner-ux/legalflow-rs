@@ -210,6 +210,7 @@ pub fn explain(text: &mut String, hearing: &Hearing, now: DateTime<Utc>) {
             text.push_str("Сведения источников расходятся.\n");
         } else {
             text.push_str("Сведения неполны или противоречат друг другу. Файл приостановлен.\n");
+            writeln!(text, "{}", hearing.review_reason()).unwrap();
         }
         review_details(text, hearing);
     } else {

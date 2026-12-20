@@ -57,9 +57,13 @@ impl CaseSession<'_> {
 
     /// Одна запись о тексте на акт и отпечаток. Не занимает позиции
     /// в независимых потоках КАД, почты и ручных решений.
-    pub fn record_text(&self, matched: &legalflow_matching::pdf::Matched<'_>) -> Result<()> {
-        let id = matched.id;
-        let record = &matched.record;
+    pub fn record_text(
+        &self,
+        matched: &legalflow_matching::pdf::Matched<'_>,
+        notify: bool,
+    ) -> Result<()> {
+        let id = matched.id();
+        let record = matched.record();
         let (mut history, total) = restore(&self.0, id, &id.key())?;
         if history
             .records()
@@ -70,7 +74,7 @@ impl CaseSession<'_> {
         let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
         let entry = Entry::Sourced(record.clone());
         let payload = serde_json::to_string(&entry)?;
-        super::save(&self.0, id, &mut history, next, &entry, &payload)?;
+        super::save(&self.0, id, &mut history, next, &entry, &payload, notify)?;
         Ok(())
     }
 
@@ -78,6 +82,10 @@ impl CaseSession<'_> {
     /// записей источника и ручных правок при этом не сдвигаются.
     /// Возвращаем признак появления новой записи в журнале.
     pub fn review(&self, id: &Identity, review: Review) -> Result<bool> {
+        self.record_review(id, review, true)
+    }
+
+    pub fn record_review(&self, id: &Identity, review: Review, notify: bool) -> Result<bool> {
         let (mut history, total) = restore(&self.0, id, &id.key())?;
         if !history.needs_review(&review) {
             return Ok(false);
@@ -93,8 +101,8 @@ impl CaseSession<'_> {
             return Ok(false);
         }
         let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
-        super::save(&self.0, id, &mut history, next, &entry, &payload)?;
-        if warn && self.pending(id)?.is_empty() {
+        super::save(&self.0, id, &mut history, next, &entry, &payload, notify)?;
+        if notify && warn && self.pending(id)?.is_empty() {
             self.enqueue_latest(id)?;
         }
         Ok(true)

@@ -126,31 +126,15 @@ impl Request {
         tx.finish()?;
         let mut views = Vec::new();
         for case in cases {
-            case.clarify(&mut review);
             self.query = case.profile.link();
-            let result = self.download(
+            let view = self.download(
                 db,
                 &mut store,
                 &mut calls,
                 &mut received,
                 Some(&mut mailbox),
-            );
-            let tx = store.case_session()?;
-            let mut current = Case::read(&tx, &self.query)?.ok_or("Не найдено дело")?;
-            let mut view = if result.is_err() {
-                // Оставляем задание в очереди до успешной сверки.
-                let mut view = current.view(self.as_of, false);
-                current.add_plan(&tx, self.as_of, &mut view)?;
-                view["archive_error"] = json!("Не удалось завершить получение оригиналов.");
-                view
-            } else {
-                current.finish_files(&tx, self, &mut received)?
-            };
-            if let Some(since) = tx.paused_since()? {
-                view["paused_since"] = json!(since);
-                view["pause"] = json!(super::schedule::PAUSED);
-            }
-            tx.finish()?;
+            )?;
+            case.clarify(&mut review, &view);
             views.push(view);
         }
         received.extend(self.alerts(&mut store)?);

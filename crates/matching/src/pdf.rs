@@ -1,8 +1,9 @@
 //! Реквизиты, прочитанные из текста документа, без готового времени из карточки.
-use super::{History, Link, Record};
+use super::{History, Link, Reason, Record, Review};
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
-use legalflow_hearings::{Decision, Identity, Source, act_zone};
+use legalflow_hearings::{Decision, Identity, Source, Status, act_zone};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +52,7 @@ pub struct Document<'a> {
     pub stage: &'a str,
     pub event: &'a str,
     pub digest: &'a str,
+    pub events: &'a BTreeSet<String>,
     pub received_at: DateTime<Utc>,
 }
 
@@ -62,9 +64,19 @@ pub struct Row<'a> {
 }
 
 pub struct Matched<'a> {
-    pub id: &'a Identity,
-    pub record: Record,
+    id: &'a Identity,
+    record: Record,
     pub warning: Option<String>,
+}
+
+impl Matched<'_> {
+    pub fn id(&self) -> &Identity {
+        self.id
+    }
+
+    pub fn record(&self) -> &Record {
+        &self.record
+    }
 }
 
 const ACT: &str = "Сверьте акт, производство и связь с заседанием.";
@@ -107,31 +119,125 @@ impl Document<'_> {
         let (history, record) = found.ok_or(UNLINKED)?;
         let id = history.hearing().identity();
         let order = record.order.ok_or(UNLINKED)?;
-        let expected = format!("{}.{}.{}", id.case_id, id.proceeding_id, id.court_id);
-        if self.case_key != expected || rows.is_empty() {
-            return Err(ACT);
-        }
         for row in rows {
-            if row.date != record.act_date || row.disputed {
-                return Err(ACT);
-            }
-            if let Some((session, position)) = row.session
-                && (session != id.hearing_id || position != order)
+            if row.date != record.act_date
+                || !self.belongs(row, id)
+                || row
+                    .session
+                    .is_some_and(|s| s != (id.hearing_id.as_str(), order))
             {
                 return Err(ACT);
             }
-            match (self.section, row.section) {
-                (None, None) if !self.event.contains(':') => {}
-                (Some(selected), Some((section, court, stage)))
-                    if selected == section
-                        && court == id.court
-                        && stage == self.stage
-                        && self.event.split_once(':').map(|(key, _)| key) == Some(section)
-                        && id.hearing_id.starts_with(&format!("{section}_")) => {}
-                _ => return Err(ACT),
-            }
         }
         Ok((history, record))
+    }
+
+    fn belongs(&self, row: &Row<'_>, id: &Identity) -> bool {
+        let key = format!("{}.{}.{}", id.case_id, id.proceeding_id, id.court_id);
+        if self.case_key != key || row.disputed {
+            return false;
+        }
+        match (self.section, row.section) {
+            (None, None) => !self.event.contains(':'),
+            (Some(selected), Some((section, court, stage))) => {
+                selected == section
+                    && court == id.court
+                    && stage == self.stage
+                    && self.event.split_once(':').map(|(key, _)| key) == Some(section)
+                    && id.hearing_id.starts_with(&format!("{section}_"))
+            }
+            _ => false,
+        }
+    }
+
+    fn reference(&self) -> String {
+        format!("pdf:{}:{}", self.event, self.digest)
+    }
+
+    fn verify(&self, text: &Text, rows: &[Row<'_>]) -> Result<(), &'static str> {
+        if self.events.len() != 1 || !self.events.contains(self.event) {
+            return Err("Один PDF указан у разных актов. Сверьте ссылки на оригинал.");
+        }
+        if rows.is_empty()
+            || rows
+                .iter()
+                .any(|row| row.date != rows[0].date || row.disputed)
+        {
+            return Err(ACT);
+        }
+        if text.warning.is_some() {
+            return Err("Откройте оригинал и проверьте текст определения.");
+        }
+        if text.separate || text.numbers.len() != 1 {
+            return Err(CASE);
+        }
+        Ok(())
+    }
+
+    /// Прямое указание на прежнюю дату позволяет предупредить об опасности
+    /// пользоваться старым файлом. Порядок актов из даты не выводим.
+    pub fn precaution<'a>(
+        &self,
+        text: &Text,
+        rows: &[Row<'_>],
+        histories: &'a [History],
+    ) -> Option<(&'a Identity, Review)> {
+        self.verify(text, rows).ok()?;
+        if rows.iter().any(|s| s.session.is_some()) {
+            return None;
+        }
+        let mut direct = text.findings.iter().filter(|f| !f.conditional());
+        let f = direct.next()?;
+        if direct.next().is_some() || f.reason.is_some() {
+            return None;
+        }
+        let day = match f.kind {
+            Kind::Move | Kind::Break => f.previous?,
+            Kind::Cancel => f.day?,
+            _ => return None,
+        };
+        let date = rows[0].date;
+        let mut candidates = histories.iter().filter_map(|history| {
+            let h = history.hearing();
+            let id = h.identity();
+            let Status::Scheduled(slot) = h.status() else {
+                return None;
+            };
+            if slot.local().date() != day
+                || number(&text.numbers[0]) != number(&id.number)
+                || rows.iter().any(|r| !self.belongs(r, id))
+                || (f.kind == Kind::Cancel && f.at.is_some_and(|at| at != slot.local().time()))
+            {
+                return None;
+            }
+            let order = h.current_order()?;
+            history
+                .confirmed()
+                .filter(|r| r.order == Some(order))
+                .all(|r| r.act_date <= date && r.act_id.as_deref() != Some(self.event))
+                .then_some((id, order))
+        });
+        let (id, order) = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        Some((id, self.review(date, order, None)))
+    }
+
+    fn review(&self, date: NaiveDate, order: u32, resolved_by: Option<String>) -> Review {
+        Review {
+            source: Source::ActText,
+            reference: self.reference(),
+            received_at: self.received_at,
+            act_date: date,
+            through_order: order,
+            reason: Reason::Unlinked,
+            resolved_by,
+        }
+    }
+
+    pub fn clarification(&self, matched: &Matched<'_>) -> Review {
+        self.review(matched.record.act_date, 0, Some(self.event.to_owned()))
     }
 
     pub fn reconcile<'a>(
@@ -140,15 +246,10 @@ impl Document<'_> {
         rows: &[Row<'_>],
         histories: &'a [History],
     ) -> Result<Matched<'a>, &'static str> {
-        if text.warning.is_some() {
-            return Err("Откройте оригинал и проверьте текст определения.");
-        }
+        self.verify(text, rows)?;
         let (history, basis) = self.basis(rows, histories)?;
         let id = history.hearing().identity();
-        if text.separate
-            || text.numbers.len() != 1
-            || number(&text.numbers[0]) != number(&id.number)
-        {
+        if number(&text.numbers[0]) != number(&id.number) {
             return Err(CASE);
         }
         let mut direct = text.findings.iter().filter(|f| !f.conditional());
@@ -182,7 +283,7 @@ impl Document<'_> {
             id,
             record: Record {
                 source: Source::ActText,
-                record_id: format!("pdf:{}:{}", self.event, self.digest),
+                record_id: self.reference(),
                 received_at: self.received_at,
                 act,
                 act_date: basis.act_date,
@@ -205,29 +306,27 @@ impl Finding {
             return Err(why);
         }
         let day = self.day.ok_or("Не установлена дата заседания.")?;
-        let prior = history
-            .confirmed()
-            .filter(|r| r.order < basis.order)
-            .filter_map(|r| r.order)
-            .max();
         let target = if self.kind == Kind::Cancel {
             Some(day)
         } else {
             self.previous
         };
-        if let Some(previous) = target
-            && history
-                .confirmed()
-                .filter(|r| r.order == prior)
-                .any(|r| match &r.decision {
-                    Some(Decision::Scheduled { local, .. }) => local.date() != previous,
-                    _ => true,
-                })
-        {
-            return Err("Сверьте прежнюю дату заседания и последовательность актов.");
-        }
-        if self.kind == Kind::Cancel {
-            return Ok(Decision::Cancelled {});
+        if let Some(previous) = target {
+            let order = basis.order.ok_or(UNLINKED)?;
+            let Status::Scheduled(slot) = history.hearing().before(order) else {
+                return Err("Не установлено прежнее заседание. Сверьте последовательность актов.");
+            };
+            if slot.local().date() != previous {
+                return Err("Сверьте прежнюю дату заседания и последовательность актов.");
+            }
+            if self.kind == Kind::Cancel {
+                if self.at.is_some_and(|time| time != slot.local().time())
+                    || act_zone(slot.local(), self.zone.as_deref(), Some(slot.zone())).is_none()
+                {
+                    return Err("Часы или пояс в отмене расходятся с прежним назначением.");
+                }
+                return Ok(Decision::Cancelled {});
+            }
         }
         if self.kind == Kind::Conflict || day < basis.act_date {
             return Err("Сверьте вид распоряжения и дату акта.");

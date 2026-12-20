@@ -75,6 +75,11 @@ fn stored_order_corrects_kad_once_and_survives_restart() {
     let fact = &doc["pdf"]["findings"][0];
     assert_eq!(fact["page"], 2);
     assert!(fact["quote"].as_str().unwrap().contains("Перенести"));
+    assert_eq!(plan[0]["evidence"][0]["findings"][0], *fact);
+    assert_eq!(plan[0]["evidence"][0]["path"], doc["path"]);
+    let reopened = previous(root, "2030-01-30T10:00:00");
+    assert_eq!(reopened["plan"], case["plan"]);
+    assert_eq!(reopened["received"], json!([]));
     let repeat = run(root, &inbox());
     assert_eq!(repeat["received"], json!([]));
     assert_eq!(repeat["cases"][0]["plan"], case["plan"]);
@@ -203,7 +208,9 @@ fn a_repeated_file_after_a_manual_edit_is_not_another_source_of_time() {
     assert_eq!(case["plan"][0]["start"], "2030-01-30T09:30:00Z");
     let mut db = Store::read_only(&db).unwrap();
     let history = db.load(&identity()).unwrap();
-    let texts = history.records().filter(|(r, _)| r.source == Source::ActText);
+    let texts = history
+        .records()
+        .filter(|(r, _)| r.source == Source::ActText);
     assert_eq!(texts.count(), 1);
     assert_eq!(history.hearing().revisions().len(), 1);
     let now = "2030-01-15T12:00:00Z".parse().unwrap();
@@ -220,7 +227,13 @@ fn no_order_until_the_saved_act_is_linked_to_a_hearing() {
     let unlinked = run(root, &inbox());
     let case = &unlinked["cases"][0];
     assert!(case["documents"][1]["pdf"]["review"].is_string());
-    assert_eq!(case["plan"][0]["start"], "2030-01-28T08:00:00Z");
+    assert_eq!(case["plan"], json!([]));
+    assert_eq!(case["hearing_review"][0]["calendar"], false);
+    assert_eq!(case["hearing_review"][0]["evidence"][0]["index"], 1);
+    let warning = &unlinked["received"][0];
+    assert_eq!(warning["files"], json!([]));
+    assert!(warning["text"].as_str().unwrap().contains("28.01.2030"));
+    assert_eq!(run(root, &inbox())["received"], json!([]));
     let mut next = with_move("2030-01-30T10:00:00");
     next["action"] = json!("poll");
     next["query"] = case["link"].clone();
@@ -259,4 +272,101 @@ fn inconsistent_texts_do_not_issue_even_a_temporary_file() {
         .unwrap();
     let now = "2030-01-15T12:00:00Z".parse().unwrap();
     assert!(history.hearing().calendar(now).is_none());
+}
+
+#[test]
+fn muted_mail_updates_the_plan_without_catch_up_delivery() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    let initial = previous(root, "2030-01-30T10:00:00");
+    let mut muted = inbox();
+    muted["chat"]["subscribed"] = json!(false);
+    let result = run(root, &muted);
+    assert_eq!(result["received"], json!([]));
+    let current = &result["cases"][0];
+    assert_eq!(current["plan"][0]["start"], "2030-01-30T08:00:00Z");
+    assert_eq!(current["confirmed"], initial["confirmed"]);
+    let mut next = inbox();
+    next["action"] = json!("mail_files");
+    next["as_of"] = json!("2030-01-15T11:00:00Z");
+    assert_eq!(run(root, &next)["received"], json!([]));
+    let mut db = Store::open(&root.join("db")).unwrap();
+    let tx = db.case_session().unwrap();
+    assert!(tx.pending(&identity()).unwrap().is_empty());
+}
+
+#[test]
+fn mail_and_pdf_disagree_but_the_calendar_already_has_the_right_time() {
+    let tmp = setup();
+    let root = tmp.path();
+    previous(root, "2030-01-30T11:00:00");
+    fs::write(root.join("mail/2.pdf"), PDF).unwrap();
+    for n in [1, 2] {
+        super::replace(
+            &root.join(format!("mail/{n}.txt")),
+            "30.01.2030 11:00",
+            "30.01.2030 10:00",
+        );
+    }
+    let result = run(root, &inbox());
+    assert_eq!(result["received"].as_array().unwrap().len(), 1);
+    let message = &result["received"][0];
+    assert_eq!(message["files"], json!([]));
+    assert!(message["text"].as_str().unwrap().contains("10:00"));
+    let case = &result["cases"][0];
+    assert_eq!(case["plan"][0]["start"], "2030-01-30T08:00:00Z");
+    assert_eq!(run(root, &inbox())["received"], json!([]));
+}
+
+#[test]
+fn archived_attachment_is_recovered_and_read_without_mail_or_a_card_request() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    let first = previous(root, "2030-01-30T10:00:00");
+    let key = first["link"].as_str().unwrap();
+    let lock = fs::File::create(root.join("db.pdf-lock")).unwrap();
+    lock.lock().unwrap();
+    let accepted = run(root, &inbox());
+    assert_eq!(accepted["received"], json!([]));
+    let archive = root.join("archive").canonicalize().unwrap();
+    let stored = {
+        let mut db = Store::open(&root.join("db")).unwrap();
+        let tx = db.case_session().unwrap();
+        let data = tx.load(key).unwrap().unwrap();
+        let mut card: Value = serde_json::from_str(&data).unwrap();
+        let doc = &mut card["archive"]["entries"][1];
+        let plan = legalflow_archive::prepare(
+            &archive,
+            doc["folder"].as_str().unwrap(),
+            doc["title"].as_str().unwrap(),
+            PDF,
+        )
+        .unwrap();
+        doc["file"] = json!(plan.file);
+        doc["received_at"] = inbox()["as_of"].clone();
+        doc["error"] = Value::Null;
+        assert!(doc.get("pdf").is_none());
+        let path = archive.join(&plan.file.path);
+        plan.publish().unwrap();
+        tx.save(key, &card.to_string()).unwrap();
+        path
+    };
+    drop(lock);
+    let renamed = stored.with_file_name("romashka.pdf");
+    fs::rename(&stored, &renamed).unwrap();
+    let mut docs = inbox();
+    docs["query"] = json!(key);
+    docs["action"] = json!("documents");
+    docs["as_of"] = json!("2030-01-15T12:00:00Z");
+    let result = run(root, &docs);
+    assert_eq!(result["calls"], json!([]));
+    assert_eq!(result["received"].as_array().unwrap().len(), 1);
+    assert_eq!(result["plan"][0]["start"], "2030-01-30T08:00:00Z");
+    let doc = &result["documents"][1];
+    assert_eq!(doc["pdf"]["findings"][0]["page"], 2);
+    assert_eq!(archive.join(doc["path"].as_str().unwrap()), renamed);
+    assert_eq!(fs::read(&renamed).unwrap(), PDF);
+    assert_eq!(run(root, &docs)["received"], json!([]));
 }

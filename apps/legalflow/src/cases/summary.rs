@@ -63,9 +63,14 @@ impl Case {
             let hearing = history.hearing();
             let mut details = String::new();
             notifications::explain(&mut details, hearing, now);
+            let evidence = self.archive.evidence(&history);
             if hearing.order_warning().is_some() || hearing.status() == Status::Review {
+                let reason = hearing
+                    .order_warning()
+                    .or_else(|| evidence.iter().find_map(|p| p["review"].as_str()))
+                    .unwrap_or_else(|| hearing.review_reason());
                 review.push(json!({
-                    "hearing": id.hearing_id, "reason": hearing.order_warning(),
+                    "hearing": id.hearing_id, "reason": reason, "evidence": evidence,
                     "details": details, "calendar": false,
                 }));
             } else if let Some(slot) = hearing.upcoming(now) {
@@ -83,6 +88,7 @@ impl Case {
                 };
                 plan.push(json!({
                     "hearing": id.hearing_id, "time": slot.label(), "start": slot.start,
+                    "evidence": evidence, "order": hearing.current_order(),
                     "basis": basis, "details": details, "calendar": hearing.calendar_slot(now).is_some(),
                 }));
             }
@@ -184,6 +190,11 @@ impl Case {
         req: &Request,
         received: &mut Vec<Receipt>,
     ) -> Result<()> {
+        if self.kad.attempted().max(self.mail.attempted()) > Some(req.as_of)
+            || self.confirmed.iter().any(|c| c.at > req.as_of)
+        {
+            return Ok(());
+        }
         for id in self.hearings(tx)? {
             let Some(&job) = tx.pending(&id)?.last() else {
                 continue;
@@ -199,7 +210,16 @@ impl Case {
             }
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
-            let Some((title, date)) =
+            if (req.action != Action::Inbox && self.archive.awaiting_text(&history))
+                || history.records().any(|(r, _)| r.received_at > req.as_of)
+                || hearing
+                    .revisions()
+                    .iter()
+                    .any(|r| r.edit.edited_at > req.as_of)
+            {
+                continue;
+            }
+            let Some((title, mut date)) =
                 notifications::pending_details(hearing, &attempts, job, req.as_of)
             else {
                 tx.retire(&id)?;
@@ -213,7 +233,11 @@ impl Case {
                 link: Some(self.profile.court_link()),
                 chat: req.chat.clone(),
             };
-            let message = notifications::message(&context, hearing, &title);
+            let mut message = notifications::message(&context, hearing, &title);
+            if date.is_some() && !calendar_due(tx, hearing, &attempts, req.as_of)? {
+                message.ics = None;
+                date = None;
+            }
             tx.include(
                 &context.hearing,
                 &req.chat.recipient,

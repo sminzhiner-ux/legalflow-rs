@@ -71,7 +71,26 @@ impl Case {
 
     // Квитанцию приёма не переписываем. Уточнение касается заседания,
     // само спорное письмо не становится принятым судебным актом.
-    pub(super) fn clarify(&self, rows: &mut [Value]) {
+    pub(super) fn clarify(&self, rows: &mut [Value], view: &Value) {
+        for row in rows
+            .iter_mut()
+            .filter(|row| row["case_link"].is_string() && row["case_link"] == view["link"])
+        {
+            let Some(slot) = view["plan"].as_array().and_then(|plan| {
+                plan.iter().find(|p| {
+                    p["hearing"] == row["hearing"]
+                        && p["order"] == row["order"]
+                        && p["calendar"] == true
+                })
+            }) else {
+                continue;
+            };
+            row["warning"] = json!("При приёме письма время требовало сверки.");
+            row["clarification"] = json!(format!(
+                "Сверка завершена. В плане {}.",
+                slot["time"].as_str().unwrap_or_default()
+            ));
+        }
         for (index, question) in self.mail_questions.iter().enumerate() {
             let confirmed = self
                 .kad

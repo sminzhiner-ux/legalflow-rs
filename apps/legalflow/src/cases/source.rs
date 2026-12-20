@@ -81,7 +81,7 @@ impl Request {
             {
                 let mut case = Case::initial(&card.profile, client.clone(), self.mode);
                 case.kad.start(self.as_of);
-                let mut view = case.view(self.as_of, true);
+                let mut view = case.view(&tx, self.as_of, true)?;
                 view["paused_since"] = json!(tx.paused_since()?);
                 view["warning"] = json!(super::schedule::PAUSED);
                 case.save(tx, self, &[])?;
@@ -124,7 +124,7 @@ impl Request {
                 && valid_link(&self.query)
                 && let Some(case) = Case::read(&tx, &self.query)?
             {
-                let view = case.view(self.as_of, false);
+                let view = case.view(&tx, self.as_of, false)?;
                 return Ok(self.preview_error(view, Some(&case), reason));
             }
             return Ok(json!({"warning": format!("КАД - {reason}.")}));
@@ -144,9 +144,10 @@ impl Request {
         if case.mode == Some(Mode::Monitor) && case.kad.attempted() != Some(self.as_of) {
             case.kad
                 .advance(&Page::failure(reason), Source::Kad, self.as_of)?;
-            case.save(tx, self, &[])?;
+            case.put(&tx, self, &[])?;
         }
-        let mut view = case.view(self.as_of, false);
+        let mut view = case.view(&tx, self.as_of, false)?;
+        tx.finish()?;
         if view["warning"].is_null() {
             view["warning"] = json!(format!("КАД - {reason}."));
         }
@@ -175,11 +176,7 @@ impl Request {
 
     // Сверяем прежние записи так же, как при обходе. Меняем только
     // снимок для показа, чтобы плановая проверка позже сообщила о переносе.
-    pub(super) fn preview(&self, card: &Card, mut known: Option<Case>) -> Value {
-        let mut view = match &known {
-            Some(case) => case.view(self.as_of, false),
-            None => self.choose(&card.profile),
-        };
+    pub(super) fn preview(&self, card: &Card, mut known: Option<Case>, mut view: Value) -> Value {
         if self.pages.is_none() {
             return view;
         }

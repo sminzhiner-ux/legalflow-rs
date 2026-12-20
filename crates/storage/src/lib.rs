@@ -157,7 +157,7 @@ impl Store {
         }
 
         let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
-        let (report_id, change) = save(&tx, id, &mut history, next, report, &payload)?;
+        let (report_id, change) = save(&tx, id, &mut history, next, report, &payload, true)?;
         tx.execute(
             "INSERT INTO positions(hearing, position, report_id) VALUES (?1, ?2, ?3)",
             params![key, position, report_id],
@@ -216,7 +216,7 @@ fn apply_check(
         for (i, entry) in entries.iter().enumerate().skip(previous) {
             total = total.checked_add(1).ok_or("Исчерпаны позиции")?;
             let payload = serde_json::to_string(entry)?;
-            let (report_id, change) = save(tx, id, &mut history, total, entry, &payload)?;
+            let (report_id, change) = save(tx, id, &mut history, total, entry, &payload, true)?;
             tx.execute(
                 "INSERT INTO source_positions(hearing, source, position, report_id)
                  VALUES (?1, ?2, ?3, ?4)",
@@ -271,6 +271,7 @@ fn save(
     position: u32,
     report: &Entry,
     payload: &str,
+    notify: bool,
 ) -> Result<(i64, Option<Change>)> {
     let key = id.key();
     let change = history.apply(report.clone())?;
@@ -294,7 +295,7 @@ fn save(
         params![key, payload],
         |r| r.get(0),
     )?;
-    if change.is_some() {
+    if notify && change.is_some() {
         tx.execute("INSERT INTO pending(report_id) VALUES (?1)", [report_id])?;
     }
     Ok((report_id, change))
