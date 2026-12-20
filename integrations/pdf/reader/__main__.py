@@ -4,7 +4,7 @@ from dataclasses import asdict
 import json
 import sys
 
-from extract import VIDEO, recognize
+from recognition import VIDEO, recognize
 from language import CASE_NUMBER, different_subjects, normalize
 
 

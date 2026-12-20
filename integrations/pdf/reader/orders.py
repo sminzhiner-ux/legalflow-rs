@@ -284,7 +284,7 @@ def minutes_heading(first):
                for i in range(len(lines)))
 
 
-def orders(pages):
+def orders(pages, dictionary):
     marks = [(i, m.end()) for i, page in enumerate(pages, 1) for m in HEADING.finditer(page)]
     first, pos = marks[-1] if marks else (1, 0)
     front = normalize(pages[0]) if pages else ""
@@ -333,7 +333,7 @@ def orders(pages):
                         yield Order("move", number + 1, quote, True, conditional,
                                     prefix=page[start:end].strip())
                     continue
-            kind = action(clause, protocol, context, REPLACEMENT.match(following),
+            kind = action(clause, dictionary, protocol, context, REPLACEMENT.match(following),
                           notice=short)
             if not kind:
                 continue
@@ -396,8 +396,8 @@ def follow_mark(pages, order, page, quote, ref):
     return None
 
 
-def instructions(pages):
-    for order in orders(pages):
+def instructions(pages, dictionary):
+    for order in orders(pages, dictionary):
         if order.kind in ("set", "move"):
             order = qualify_footnote(pages, order)
         yield order

@@ -567,7 +567,8 @@ pub fn run(
     }
     let saved = req.action == Action::Documents && pages.is_none() && req.cards.is_none();
     if !saved
-        && (pages.is_some() == req.cards.is_some() || (pages.is_some() && req.action == Action::Mail))
+        && (pages.is_some() == req.cards.is_some()
+            || (pages.is_some() && req.action == Action::Mail))
     {
         return Err("Укажите один источник. Для почты нужен учебный JSON.".into());
     }

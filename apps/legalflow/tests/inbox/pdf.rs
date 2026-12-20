@@ -114,7 +114,12 @@ fn unreadable_attachment_points_to_the_preserved_original() {
     let report = run(root, &inbox());
     let doc = &report["cases"][0]["documents"][1];
     assert!(doc["path"].is_string());
-    assert!(doc["pdf"]["warning"].as_str().unwrap().contains("без текста"));
+    assert!(
+        doc["pdf"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("без текста")
+    );
     assert!(doc["pdf"]["findings"].as_array().unwrap().is_empty());
     assert_eq!(report["received"], json!([]));
 }
@@ -135,5 +140,8 @@ fn delayed_pdf_cannot_revive_the_old_time() {
     let history = db.load(&super::identity()).unwrap();
     let now = "2030-01-15T12:00:00Z".parse().unwrap();
     assert!(history.hearing().calendar(now).is_none());
-    assert_eq!(history.hearing().status(), legalflow_hearings::Status::Cancelled);
+    assert_eq!(
+        history.hearing().status(),
+        legalflow_hearings::Status::Cancelled
+    );
 }

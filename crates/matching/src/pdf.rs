@@ -161,7 +161,11 @@ impl Document<'_> {
         } else {
             finding.decision(history, basis)
         };
-        let mut act = format!("PDF от {} · стр. {}", basis.act_date.format("%d.%m.%Y"), finding.page);
+        let mut act = format!(
+            "PDF от {} · стр. {}",
+            basis.act_date.format("%d.%m.%Y"),
+            finding.page
+        );
         let (decision, warning) = match result {
             Ok(decision) if finding.video && finding.room.is_some() => {
                 (decision, Some("Сверьте зал суда и место участия по видеосвязи."))
@@ -211,10 +215,13 @@ impl Finding {
             self.previous
         };
         if let Some(previous) = target
-            && history.confirmed().filter(|r| r.order == prior).any(|r| match &r.decision {
-                Some(Decision::Scheduled { local, .. }) => local.date() != previous,
-                _ => true,
-            })
+            && history
+                .confirmed()
+                .filter(|r| r.order == prior)
+                .any(|r| match &r.decision {
+                    Some(Decision::Scheduled { local, .. }) => local.date() != previous,
+                    _ => true,
+                })
         {
             return Err("Сверьте прежнюю дату заседания и последовательность актов.");
         }
@@ -236,7 +243,11 @@ impl Finding {
         }
         let zone = act_zone(local, self.zone.as_deref(), court)
             .ok_or("Не установлен однозначный часовой пояс суда.")?;
-        let room = self.room.as_ref().filter(|_| !self.video).map(|s| format!("зал {s}"));
+        let room = self
+            .room
+            .as_ref()
+            .filter(|_| !self.video)
+            .map(|s| format!("зал {s}"));
         Ok(Decision::Scheduled { local, zone, room })
     }
 }

@@ -4,10 +4,10 @@ from dataclasses import dataclass
 from datetime import date, time
 import re
 
-from language import ISSUED_SET, SERVICE, different_subjects, normalize
+from language import HOUR, ISSUED_SET, SERVICE, different_subjects, normalize
 from orders import instructions
 from timing import (
-    after_break, clocks, connected, dates, paired_move, repeat_end, reschedule, rooms, source_date,
+    DAY, after_break, clocks, connected, dates, paired_move, repeat_end, reschedule, rooms, source_date,
 )
 
 
@@ -122,8 +122,8 @@ def events(order, previous):
             for _, moment in times or [(None, None)]]
 
 
-def recognize(pages: tuple[str, ...]) -> list[Finding]:
-    orders = list(instructions(pages))
+def recognize(pages: tuple[str, ...], *, dictionary=True) -> list[Finding]:
+    orders = list(instructions(pages, dictionary))
     previous = None
     if len(orders) == 1 and orders[0].kind in ("break", "move"):
         previous = source_date(pages, orders[0])
@@ -152,9 +152,6 @@ def video_notice(pages):
         text = normalize(page)
         if not VIDEO.search(text) or "заседани" not in text:
             continue
-        from language import HOUR
-        from timing import DAY
-
         for clock in HOUR.finditer(text):
             if not DAY.search(text, max(0, clock.start() - 360), clock.end() + 360):
                 continue

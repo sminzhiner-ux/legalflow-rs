@@ -68,10 +68,7 @@ impl Request {
         let generation = case.archive.generation;
         let count = case.archive.entries.len();
         let (expected, limit) = self.batch.unwrap_or((generation, count));
-        if generation != expected
-            || limit > count
-            || lock.is_none()
-        {
+        if generation != expected || limit > count || lock.is_none() {
             return Ok(case.view(self.as_of, false));
         }
         let batch = Batch {

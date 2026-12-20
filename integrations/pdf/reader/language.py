@@ -29,6 +29,10 @@ IGNORE = re.compile(
 
 # Замкнутый набор форм, используемых в правилах № 25. Для их проверки при
 # каждом чтении оригинала не нужен морфологический анализ всего документа.
+BASIC = {
+    "заседание", "слушание", "разбирательство", "рассмотрение",
+    "заседания", "заседании", "заседанию", "разбирательству",
+}
 NOUNS = {
     stem + ending
     for stem in ("заседани", "слушани", "рассмотрени")
@@ -43,6 +47,10 @@ for stem, kind in (
 ):
     for suffix in ("", "а", "о", "ы"):
         ACTIONS[stem + suffix] = kind
+
+
+def vocabulary(dictionary):
+    return (ACTIONS, NOUNS) if dictionary else (ACTION, BASIC)
 
 
 MINUTES = re.compile(
@@ -209,7 +217,8 @@ def normalize(quote):
     return " ".join(quote.lower().replace("ё", "е").split())
 
 
-def action(text, protocol, context="", replacement=False, *, notice=False):
+def action(text, dictionary, protocol, context="", replacement=False, *, notice=False):
+    actions, nouns = vocabulary(dictionary)
     words = re.findall("[а-я]+", text)
     # В названии предмета ходатайства отказ исходит от истца, не от суда.
     decision = text.replace("по ходатайству об отказе от иска", "по ходатайству")
@@ -251,19 +260,19 @@ def action(text, protocol, context="", replacement=False, *, notice=False):
         return "break"
     kinds = []
     for word in words:
-        if word not in ACTIONS:
+        if word not in actions:
             continue
         if word not in ACTION and {"было", "были", "ранее", "прежде"}.intersection(words):
             continue
         if word == "изменить" and not re.search(r"\b(?:дату|время)\b", text):
             continue
-        kind = ACTIONS[word]
+        kind = actions[word]
         if kind == "break":
             if word == "объявляет" and not re.search(r"\bсуд объявляет\b", text):
                 continue
             if "перерыв" not in words:
                 continue
-        elif not NOUNS.intersection(words) and not (
+        elif not nouns.intersection(words) and not (
             word == "назначить" and re.search(r'\bназначить дело (?:на )?[«"]?\d', text)
         ):
             continue

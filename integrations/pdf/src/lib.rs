@@ -91,7 +91,7 @@ fn extract(data: &[u8]) -> io::Result<Text> {
     let raw = run(dir, poppler, &args, data)?;
     for (file, source) in [
         ("__main__.py", include_str!("../reader/__main__.py")),
-        ("extract.py", include_str!("../reader/extract.py")),
+        ("recognition.py", include_str!("../reader/recognition.py")),
         ("language.py", include_str!("../reader/language.py")),
         ("orders.py", include_str!("../reader/orders.py")),
         ("timing.py", include_str!("../reader/timing.py")),
