@@ -1,7 +1,7 @@
 name: PDF study
 on:
   pull_request:
-    paths: ['tools/pdf_study/**', 'examples/pdf-study/**', '.github/workflows/pdf-study.yml']
+    paths: ['integrations/pdf/reader/**', 'tools/pdf_study/**', 'examples/pdf-study/**', '.github/workflows/pdf-study.yml']
   workflow_dispatch:
 
 permissions:
@@ -20,9 +20,10 @@ jobs:
         run: docker build -t pdf-study tools/pdf_study
       - name: Check fictitious PDFs and evaluation
         run: |
-          git rev-parse HEAD:tools/pdf_study
+          git rev-parse HEAD:tools/pdf_study HEAD:integrations/pdf/reader
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
-            --pids-limit 64 --memory 1g -v "$PWD/examples/pdf-study/romashka.pdf:/demo.pdf:ro" \
+            --pids-limit 64 --memory 1g -e PYTHONPATH=/rules -v "$PWD/integrations/pdf/reader:/rules:ro" \
+            -v "$PWD/examples/pdf-study/romashka.pdf:/demo.pdf:ro" \
             -v "$PWD/examples/pdf-study/recess.pdf:/recess.pdf:ro" pdf-study -m unittest discover -v
       - name: Read the original rules for experiment 23
         if: github.event_name == 'workflow_dispatch'

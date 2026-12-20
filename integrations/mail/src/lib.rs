@@ -252,6 +252,20 @@ impl Mailbox {
         Ok(vec![notice])
     }
 
+    /// При занятой очереди отличаем ожидающее вложение от отсутствующего
+    /// в учебном ящике. Перед чтением всё равно проверяем само письмо.
+    pub fn attachment_present(&self, notice: &Notice) -> bool {
+        let ext = match notice.original {
+            Original::Attachment(_) => "pdf",
+            Original::Embedded { .. } => "eml",
+            Original::Link(_) => return false,
+        };
+        self.root
+            .join(format!("{}.{ext}", notice.uid))
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    }
+
     pub fn attachment(&mut self, expected: &Notice) -> Result<Vec<u8>> {
         let uid = expected.uid;
         if let Original::Embedded { name, .. } = &expected.original {

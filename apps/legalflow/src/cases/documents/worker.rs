@@ -10,7 +10,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 const DISK: &str = "Проверьте доступ к папке дела и сохранность оригинала.";
-const PUBLISHING: &str = "Запись оригинала не подтверждена. Требуется сверка файла.";
+pub(super) const PUBLISHING: &str = "Запись оригинала не подтверждена. Требуется сверка файла.";
 
 struct Batch {
     root: PathBuf,
@@ -52,13 +52,44 @@ impl Request {
         received: &mut Vec<Receipt>,
         mut mailbox: Option<&mut Mailbox>,
     ) -> Result<Value> {
-        let lock = exclusive(db, self.action != super::Action::Inbox)?;
+        let lock = exclusive(db, self.action != super::Action::Inbox);
         let tx = store.case_session()?;
-        let Some(case) = Case::read(&tx, &self.query)? else {
+        let Some(mut case) = Case::read(&tx, &self.query)? else {
             return Ok(json!({"warning": "Сначала выберите дело."}));
         };
+        // Недоступный архив не отменяет уже принятые сведения письма.
+        // Занятая блокировка означает, что чтение ещё может изменить часы.
+        if let Some(server) = &mailbox
+            && (case.archive.directory.is_none() || !matches!(lock, Ok(Some(_))))
+        {
+            if case.archive.bound() {
+                for doc in &mut case.archive.entries {
+                    if doc.file.is_none()
+                        && doc.error.is_none()
+                        && let Some(mail) = &doc.mail
+                        && !matches!(mail.original, Original::Link(_))
+                        && (lock.is_err() || !server.attachment_present(mail))
+                    {
+                        doc.error = Some("Вложение недоступно. Повторите получение.".into());
+                    }
+                }
+            }
+            let mut ready = Vec::new();
+            let mut view = case.finish_files(&tx, self, &mut ready)?;
+            if lock.is_err() {
+                view["archive_error"] = json!("Не удалось начать получение оригиналов.");
+            }
+            if let Some(since) = tx.paused_since()? {
+                view["paused_since"] = json!(since);
+                view["pause"] = json!(PAUSED);
+            }
+            tx.finish()?;
+            received.extend(ready);
+            return Ok(view);
+        }
+        let lock = lock?;
         let Some(root) = case.archive.directory.clone() else {
-            return Ok(case.view(self.as_of, false));
+            return case.view(&tx, self.as_of, false);
         };
         if let Some(server) = &mailbox
             && case.archive.overlaps(server.directory())
@@ -68,12 +99,8 @@ impl Request {
         let generation = case.archive.generation;
         let count = case.archive.entries.len();
         let (expected, limit) = self.batch.unwrap_or((generation, count));
-        if generation != expected
-            || limit > count
-            || (self.pages.is_none() && mailbox.is_none())
-            || lock.is_none()
-        {
-            return Ok(case.view(self.as_of, false));
+        if generation != expected || limit > count || lock.is_none() {
+            return case.view(&tx, self.as_of, false);
         }
         let batch = Batch {
             root,
@@ -81,6 +108,7 @@ impl Request {
             count: limit,
         };
         tx.finish()?;
+        let offline = self.pages.is_none() && mailbox.is_none();
         for index in (0..batch.count).rev() {
             let tx = store.case_session()?;
             let Some(current) = batch.current(&tx, &self.query)? else {
@@ -88,7 +116,7 @@ impl Request {
             };
             let doc = current.archive.entries[index].clone();
             tx.finish()?;
-            if doc.folder.is_none() || doc.mail.is_some() != mailbox.is_some() {
+            if doc.folder.is_none() || (!offline && doc.mail.is_some() != mailbox.is_some()) {
                 continue;
             }
             if let Some(file) = &doc.file {
@@ -112,6 +140,9 @@ impl Request {
                         self.update(store, &batch, index, |d| d.error = Some(DISK.into()))?;
                     }
                 }
+            }
+            if offline {
+                continue;
             }
             let attachment = doc
                 .mail
@@ -140,24 +171,40 @@ impl Request {
                 }
                 Err(Failure::Confirmation(_)) => {
                     let tx = store.case_session()?;
-                    if tx.paused_since()?.is_none() && self.pause(&tx, received)? {
+                    let mut alerts = Vec::new();
+                    if tx.paused_since()?.is_none() && self.pause(&tx, &mut alerts)? {
                         let mut case = Case::read(&tx, &self.query)?.ok_or(DISK)?;
                         if self.background {
                             tx.defer_alert()?;
                         }
                         case.archive.entries[index].error = Some(PAUSED.into());
                         case.save(tx, self, &[])?;
+                        received.extend(alerts);
                     }
                 }
             }
         }
         let tx = store.case_session()?;
-        let current = Case::read(&tx, &self.query)?.ok_or(DISK)?;
-        let mut view = current.view(self.as_of, false);
+        let Some(snapshot) = batch.current(&tx, &self.query)? else {
+            return Ok(json!({"superseded": true}));
+        };
+        tx.finish()?;
+        let results = snapshot.archive.read_saved(&batch.root, batch.count);
+        let tx = store.case_session()?;
+        let Some(mut current) = batch.current(&tx, &self.query)? else {
+            return Ok(json!({"superseded": true}));
+        };
+        current.archive.attach(results, batch.count);
+        current.reconcile_pdfs(&tx, self)?;
+        current.put(&tx, self, &[])?;
+        let mut ready = Vec::new();
+        let mut view = current.finish_files(&tx, self, &mut ready)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
             view["pause"] = json!(PAUSED);
         }
+        tx.finish()?;
+        received.extend(ready);
         Ok(view)
     }
 
@@ -276,6 +323,7 @@ mod tests {
         let folder = "01 Первая инстанция";
         for id in ["a40", "a41"] {
             case.archive.entries.push(Document {
+                pdf: None,
                 mail: None,
                 title: title.into(),
                 event: id.into(),

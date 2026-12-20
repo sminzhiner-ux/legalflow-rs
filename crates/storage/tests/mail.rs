@@ -34,7 +34,7 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     assert_eq!(version(&path), 10);
     {
         let mut db = Store::open(&path).unwrap();
-        assert_eq!(version(&path), 11);
+        assert_eq!(version(&path), 12);
         let tx = db.case_session().unwrap();
         tx.record_mail(11, None).unwrap();
         tx.record_mail(12, None).unwrap();

@@ -3,6 +3,7 @@ mod card;
 mod documents;
 mod history;
 mod inbox;
+pub(crate) mod output;
 mod schedule;
 mod source;
 mod summary;
@@ -102,6 +103,8 @@ struct Case {
     filings: Vec<legalflow_mail::Filing>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mail_questions: Vec<inbox::questions::Question>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mail_updates: Vec<(String, String)>,
     confirmed: Vec<Confirmation>,
     profile: Profile,
     client: String,
@@ -111,10 +114,10 @@ struct Case {
 }
 
 impl Case {
-    fn superseded(&self, at: DateTime<Utc>) -> Value {
-        let mut view = self.view(at, false);
+    fn superseded(&self, tx: &CaseSession<'_>, at: DateTime<Utc>) -> Result<Value> {
+        let mut view = self.view(tx, at, false)?;
         view["superseded"] = json!(true);
-        view
+        Ok(view)
     }
 
     fn initial(profile: &Profile, client: String, mode: Option<Mode>) -> Self {
@@ -122,6 +125,7 @@ impl Case {
             archive: documents::Archive::default(),
             filings: Vec::new(),
             mail_questions: Vec::new(),
+            mail_updates: Vec::new(),
             confirmed: Vec::new(),
             profile: profile.clone(),
             client,
@@ -143,7 +147,7 @@ impl Case {
         json!({"from": self.kad.gap_start(), "to": end})
     }
 
-    fn view(&self, at: DateTime<Utc>, behind: bool) -> Value {
+    fn view(&self, tx: &CaseSession<'_>, at: DateTime<Utc>, behind: bool) -> Result<Value> {
         let warnings: Vec<_> = [self.kad.warning(), self.mail.warning()]
             .into_iter()
             .flatten()
@@ -170,7 +174,8 @@ impl Case {
         if self.mode.is_none() {
             view["modes"] = json!(["Только почта", "Взять на контроль"]);
         }
-        view
+        self.add_plan(tx, at, &mut view)?;
+        Ok(view)
     }
 }
 
@@ -267,8 +272,9 @@ impl Request {
                 {
                     self.pause(&tx, received)?;
                 }
+                let view = case.superseded(&tx, self.as_of)?;
                 tx.finish()?;
-                return Ok(case.superseded(self.as_of));
+                return Ok(view);
             }
             // Подтверждение относится ко всему источнику. Параллельное
             // успешное включение контроля не отменяет уже полученную форму.
@@ -287,14 +293,15 @@ impl Request {
                         let mut case = case;
                         case.mode = Some(Mode::MailOnly);
                         case.archive.stop();
+                        let view = case.view(&tx, self.as_of, false)?;
                         case.save(tx, self, &[])?;
-                        return Ok(case.view(self.as_of, false));
+                        return Ok(view);
                     }
                     if (action == Action::Poll && !controlled)
                         || (action == Action::Monitor && controlled && case.kad.success().is_some())
                         || (action == Action::Mail && case.mode.is_none())
                     {
-                        return Ok(case.view(self.as_of, false));
+                        return case.view(&tx, self.as_of, false);
                     }
                     let source = if action == Action::Mail {
                         Source::Mail
@@ -345,6 +352,14 @@ impl Request {
             Some(case) => Some(case),
             None => Case::read(&tx, &key)?,
         };
+        if let Some(case) = &existing
+            && source == Source::Kad
+            && case.early_first_page(self.as_of)
+        {
+            let mut view = case.view(&tx, self.as_of, false)?;
+            view["warning"] = json!(output::STALE);
+            return Ok(view);
+        }
         let first_open = existing.is_none();
         let mut case = match existing {
             Some(mut case) => {
@@ -358,7 +373,8 @@ impl Request {
                     if case.mode.is_none() {
                         case.mode = self.mode;
                     } else if case.mode == Some(Mode::Monitor) && case.kad.success().is_some() {
-                        return Ok(self.preview(card, Some(case)));
+                        let view = case.view(&tx, self.as_of, false)?;
+                        return Ok(self.preview(card, Some(case), view));
                     }
                 } else if self.action == Action::Monitor {
                     case.mode = Some(Mode::Monitor);
@@ -367,10 +383,10 @@ impl Request {
             }
             None => {
                 let Some(client) = self.client.as_ref() else {
-                    return Ok(self.preview(card, None));
+                    return Ok(self.preview(card, None, self.choose(profile)));
                 };
                 if !profile.parties.iter().any(|p| p.id == *client) {
-                    return Ok(self.preview(card, None));
+                    return Ok(self.preview(card, None, self.choose(profile)));
                 }
                 Case::initial(profile, client.clone(), self.mode)
             }
@@ -399,7 +415,7 @@ impl Request {
             if let Some(current) = &saved
                 && case.archive.generation != current.archive.generation
             {
-                return Ok(current.superseded(self.as_of));
+                return current.superseded(&tx, self.as_of);
             }
             let reason = "карточка не принята, требуется сверка";
             if first_open && saved.is_none() {
@@ -419,16 +435,18 @@ impl Request {
                     current.mode = Some(Mode::Monitor);
                     return self.record_failure(tx, current, reason);
                 }
-                let view = current.view(self.as_of, false);
+                let view = current.view(&tx, self.as_of, false)?;
                 return Ok(self.preview_error(view, Some(&current), reason));
             }
             return self.failed(tx, saved, reason);
         }
-        case.save(tx, self, received)?;
+        case.put(&tx, self, received)?;
+        let view = case.view(&tx, self.as_of, false)?;
+        tx.finish()?;
         if self.action == Action::Open && case.mode != Some(Mode::Monitor) {
-            return Ok(self.preview(card, Some(case)));
+            return Ok(self.preview(card, Some(case), view));
         }
-        Ok(case.view(self.as_of, false))
+        Ok(view)
     }
 }
 
@@ -501,7 +519,9 @@ impl Case {
             }
             self.profile = profile;
         }
+        self.reconcile_pdfs(tx, req)?;
         if !req.chat.permitted() {
+            self.mail_updates.clear();
             for id in self.hearings(tx)? {
                 tx.retire(&id)?;
             }
@@ -517,9 +537,18 @@ impl Case {
             }
             let date = event.date.format("%d.%m.%Y");
             let text = format!("{}\n{name} · {date} · {}", event.heading(self), event.title);
-            received.push(req.receipt(text, Vec::new()));
+            if req.action == Action::Inbox {
+                self.mail_updates.push((event.id, text));
+            } else {
+                received.push(req.receipt(text, Vec::new()));
+            }
         }
-        self.deliver(tx, req, received)
+        // Вложения этого же приёма могут уточнить часы. Задания уже в
+        // транзакции. Перед выдачей перечитаем итог по всем источникам.
+        if req.action == Action::Inbox {
+            return Ok(());
+        }
+        self.deliver(tx, req, received).map(|_| ())
     }
 }
 
@@ -556,7 +585,11 @@ pub fn run(
     if matches!(req.action, Action::Inbox | Action::MailFiles) {
         return Err("Укажите каталог учебного ящика.".into());
     }
-    if pages.is_some() == req.cards.is_some() || (pages.is_some() && req.action == Action::Mail) {
+    let saved = req.action == Action::Documents && pages.is_none() && req.cards.is_none();
+    if !saved
+        && (pages.is_some() == req.cards.is_some()
+            || (pages.is_some() && req.action == Action::Mail))
+    {
         return Err("Укажите один источник. Для почты нужен учебный JSON.".into());
     }
     req.pages = pages;

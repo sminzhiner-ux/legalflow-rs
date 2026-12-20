@@ -3,6 +3,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "inbox/links.rs"]
+mod links;
+#[path = "inbox/pdf.rs"]
+mod pdf;
 #[path = "common/sample.rs"]
 mod sample;
 
@@ -21,7 +25,7 @@ fn run(root: &Path, request: &Value) -> Value {
     cmd.arg("case").arg(path).arg("--db").arg(root.join("db"));
     if request["action"] == "open" {
         cmd.arg("--case-dir").arg(root.join("archive"));
-    } else if request["cards"].is_null() {
+    } else if request["cards"].is_null() && request["action"] != "documents" {
         cmd.arg("--mail-dir").arg(root.join("mail"));
     }
     let output = cmd.output().unwrap();

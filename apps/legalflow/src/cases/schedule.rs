@@ -45,12 +45,16 @@ impl Request {
         if let Some(mut case) = self.selected(&tx, saved)? {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
+            case.add_plan(&tx, self.as_of, &mut view)?;
             case.save(tx, self, &[])?;
             view["mode"] = json!(case.mode);
             view["link"] = json!(case.profile.link());
             view["client"] = json!(case.client);
             view["generation"] = json!(case.archive.generation);
         } else {
+            if let Some(case) = Case::read(&tx, &self.query)? {
+                case.add_plan(&tx, self.as_of, &mut view)?;
+            }
             tx.finish()?;
         }
         Ok(view)
@@ -77,7 +81,10 @@ impl Request {
             let Some(mut case) = Case::read(&tx, link)? else {
                 continue;
             };
-            if !case.behind(round) || case.kad.attempted() == Some(self.as_of) {
+            if !case.behind(round)
+                || case.kad.attempted() == Some(self.as_of)
+                || case.early_first_page(self.as_of)
+            {
                 continue;
             }
             calls.push(link);
@@ -103,7 +110,10 @@ impl Request {
                 let Some(current) = Case::read(&tx, link)? else {
                     continue;
                 };
-                if !current.behind(round) || current.kad.attempted() == Some(self.as_of) {
+                if !current.behind(round)
+                    || current.kad.attempted() == Some(self.as_of)
+                    || current.early_first_page(self.as_of)
+                {
                     continue;
                 }
                 case = current;
@@ -146,7 +156,7 @@ impl Request {
             if let Some(case) = Case::read(&tx, link)?
                 && case.mode == Some(Mode::Monitor)
             {
-                let mut view = case.view(self.as_of, case.behind(round));
+                let mut view = case.view(&tx, self.as_of, case.behind(round))?;
                 if view["gap"].is_object() && paused.is_some() {
                     view["pause"] = json!(PAUSED);
                 }

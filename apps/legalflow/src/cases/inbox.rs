@@ -3,6 +3,8 @@
 mod batch;
 pub(super) mod questions;
 mod resolve;
+#[cfg(test)]
+mod tests;
 
 use super::{Action, Case, Page, Receipt, Request, Result, Source, Store};
 use batch::{Item, Outcome};
@@ -120,33 +122,46 @@ impl Request {
                 &mut results,
             )?;
         }
-        // Приём зафиксирован. Повтор файла не меняет историю или уведомления.
+        // Приём зафиксирован. Теперь можно прочитать оригиналы вне транзакции.
         let tx = store.case_session()?;
         let cases = active(&tx)?;
         tx.finish()?;
         let mut views = Vec::new();
         for case in cases {
-            case.clarify(&mut review);
             self.query = case.profile.link();
-            let result = self.download(
+            let view = self.download(
                 db,
                 &mut store,
                 &mut calls,
                 &mut received,
                 Some(&mut mailbox),
             );
-            let view = result.unwrap_or_else(|_| {
-                let mut view = case.view(self.as_of, false);
+            // Другое дело могло уже подтвердить выдачу. Сохраняем ответ
+            // по нему, а для сбойной карточки показываем последнюю запись.
+            let view = view.unwrap_or_else(|_| {
+                let mut view = self
+                    .saved_view(&mut store)
+                    .unwrap_or_else(|_| json!({"link":self.query}));
                 view["archive_error"] = json!("Не удалось завершить получение оригиналов.");
                 view
             });
+            case.clarify(&mut review, &view);
             views.push(view);
         }
-        received.extend(self.alerts(&mut store)?);
+        match self.alerts(&mut store) {
+            Ok(alerts) => received.extend(alerts),
+            Err(_) => review.push(json!({"warning":"Проверьте журнал предупреждений КАД."})),
+        }
         Ok(json!({
             "cases":views, "calls":calls, "mail_log":mailbox.log, "review":review,
             "received":received, "mail_results":results,
         }))
+    }
+
+    fn saved_view(&self, store: &mut Store) -> Result<Value> {
+        let tx = store.case_session()?;
+        let case = Case::read(&tx, &self.query)?.ok_or("Дело недоступно.")?;
+        case.view(&tx, self.as_of, false)
     }
 
     fn locate(&self, cases: &[Case], notice: &Notice, review: &mut Vec<Value>) -> Option<usize> {

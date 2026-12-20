@@ -1,6 +1,5 @@
 """Какое действие названо в отдельной фразе. Историю, просьбы и отказы не исполняем."""
 
-from functools import cache
 import re
 
 
@@ -20,7 +19,6 @@ ACTION = {
     "изменить": "move", "отменить": "cancel", "объявить": "break", "объявлен": "break",
     "объявляется": "break", "объявляет": "break", "провести": "set",
 }
-OBJECTS = {"заседание", "слушание", "разбирательство", "рассмотрение"}
 IGNORE = re.compile(
     r"\b(?:просит|просят|прошу|просил[аи]?|просим|просьб\w*|ходатайству(?:ет|ют|ем|ю|ешь|ете|я)|ходатайствовал[аи]?|"
     r"отказ\w*|отклон\w*|вправе|предлаг\w*|не\s+удовлетвор\w*)\b|"
@@ -29,38 +27,30 @@ IGNORE = re.compile(
 )
 
 
-@cache
+# Замкнутый набор форм, используемых в правилах № 25. Для их проверки при
+# каждом чтении оригинала не нужен морфологический анализ всего документа.
+BASIC = {
+    "заседание", "слушание", "разбирательство", "рассмотрение",
+    "заседания", "заседании", "заседанию", "разбирательству",
+}
+NOUNS = {
+    stem + ending
+    for stem in ("заседани", "слушани", "рассмотрени")
+    for ending in ("е", "я", "ю", "ем", "и", "й", "ям", "ями", "ях")
+} | {"разбирательств" + ending for ending in
+     ("о", "а", "у", "ом", "е", "", "ам", "ами", "ах")}
+ACTIONS = ACTION.copy()
+for stem, kind in (
+    ("назначен", "set"), ("проведен", "set"), ("отложен", "move"),
+    ("перенесен", "move"), ("изменен", "move"), ("отменен", "cancel"),
+    ("объявлен", "break"),
+):
+    for suffix in ("", "а", "о", "ы"):
+        ACTIONS[stem + suffix] = kind
+
+
 def vocabulary(dictionary):
-    """Добавляем только словарные формы заданных лемм, без разбора имён и догадок."""
-    actions = ACTION.copy()
-    nouns = OBJECTS | {"заседания", "заседании", "заседанию", "разбирательству"}
-    if dictionary:
-        from pymorphy3 import MorphAnalyzer
-        from pymorphy3.units import DictionaryAnalyzer
-
-        morph = MorphAnalyzer(units=[DictionaryAnalyzer()], probability_estimator_cls=None)
-        for lemma in OBJECTS | ACTION.keys():
-            for parse in morph.parse(lemma):
-                if parse.normal_form != lemma:
-                    continue
-                for form in parse.lexeme:
-                    if form.tag.POS == "NOUN" and lemma in OBJECTS:
-                        nouns.add(form.word)
-                    elif form.tag.POS == "PRTS" and lemma in ACTION:
-                        actions[form.word.replace("ё", "е")] = ACTION[lemma]
-    return actions, nouns
-
-
-def additional_forms(quote):
-    """По каким группам слов отличается покрытие цитаты, без выдачи самих слов."""
-    words = set(re.findall("[а-я]+", quote.lower().replace("ё", "е")))
-    verbs, nouns = vocabulary(False)
-    expanded_verbs, expanded_nouns = vocabulary(True)
-    verb = bool(words & (expanded_verbs.keys() - verbs.keys()))
-    noun = bool(words & (expanded_nouns - nouns))
-    if verb:
-        return "both" if noun else "participle"
-    return "noun" if noun else "neither"
+    return (ACTIONS, NOUNS) if dictionary else (ACTION, BASIC)
 
 
 MINUTES = re.compile(
@@ -90,10 +80,15 @@ PROTOCOL_NOTICE = re.compile(
     r"\b(?:предварительное )?судебное заседание (?:по делу (?:№ *)?[аaд]\d*-[\d/-]+ )?"
     r"протокольным определением отложено на\b"
 )
+SERVICE_DATE = r"(?:по делу (?:№ *)?[аaд]\d*-[\d/-]+ )?на (?=[«“\"\d])"
+SERVED_APPOINTMENT = re.compile(
+    r"^(?:\d{1,2}[.)] *)?(?:назначить|провести) (?P<preliminary>предварительное )?"
+    r"(?:судебное )?заседание " + SERVICE_DATE
+)
 SERVICE = re.compile(
     r"^(?:\d{1,2}[.)] *)?(?:[а-я-]+(?: [а-я-]+){0,4} суду (?:г\. )?[^,;:]{1,75} )?"
-    r"известить лиц, участвующих в деле,? о назначении (?:предварительного )?судебного "
-    r"заседания (?:по делу (?:№ *)?[аaд]\d*-[\d/-]+ )?на (?=[«“\"\d])"
+    r"известить лиц, участвующих в деле,? о назначении (?P<preliminary>предварительного )?"
+    r"судебного заседания " + SERVICE_DATE
 )
 FOOTNOTE = re.compile(
     r"(?<!\*)(\*+)\s*условием (?:для )?завершения предварительного "

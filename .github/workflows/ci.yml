@@ -42,8 +42,30 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - if: runner.os == 'Linux'
         run: cargo +stable fmt --all -- --check
+      - name: Установить чтение PDF для Linux
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -x /usr/bin/pdftotext ]; then
+            sudo apt-get update && sudo apt-get install -y poppler-utils
+          fi
+      - name: Подготовить проверенную сборку Poppler для Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'poppler.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0') {
+            throw 'Не совпала контрольная сумма Poppler.'
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'poppler'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $exe = Get-ChildItem -LiteralPath $dir -Recurse -File -Filter 'pdftotext.exe'
+          if (@($exe).Count -ne 1) { throw 'Не найден pdftotext.' }
+          "LEGALFLOW_PDFTOTEXT=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LEGALFLOW_PYTHON=$((Get-Command python.exe).Source)" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings --force-warn clippy::cognitive_complexity
-      - run: cargo +stable test --workspace --locked --quiet
+      - run: cargo +stable test --workspace --locked --quiet --no-fail-fast
       - run: cargo +stable test --locked -p legalflow-storage --test history measure_restore -- --ignored --nocapture
       - run: cargo +stable build --release --locked -p legalflow
       - if: runner.os == 'Windows'
@@ -71,6 +93,11 @@ jobs:
       - name: Install pinned Chromium driver
         working-directory: integrations/kad
         run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Подготовить чтение сохранённых оригиналов
+        run: |
+          if [ ! -x /usr/bin/pdftotext ]; then
+            sudo apt-get update && sudo apt-get install -y poppler-utils
+          fi
       - name: Read changing court pages in isolated Chromium
         run: |
           export LEGALFLOW_NODE="$(command -v node)"
@@ -95,6 +122,22 @@ jobs:
         run: |
           docker build -f dsm/Dockerfile -t legalflow:test target/x86_64-unknown-linux-musl/release/
           docker run --rm --network none --read-only --cap-drop ALL legalflow:test --version
+      - name: Проверить чтение PDF в контейнере без сети
+        run: |
+          set -euo pipefail
+          staging="$RUNNER_TEMP/demo"
+          mkdir -p "$staging/archive" "$staging/mail"
+          cp examples/mail/* "$staging/mail/"
+          cp examples/pdf-study/romashka.pdf "$staging/mail/2.pdf"
+          sudo chown -R 65532:65532 "$staging"
+          opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m
+            -v "$staging:/sample:rw" -v "$PWD/examples:/examples:ro")
+          docker run "${opts[@]}" legalflow:test case /examples/case.json --db /sample/db --case-dir /sample/archive >/dev/null
+          docker run "${opts[@]}" legalflow:test case /examples/inbox.json --db /sample/db --mail-dir /sample/mail |
+            jq -e '(.received|length)==1 and (.cases[0].plan|length)==1 and
+              .cases[0].documents[1].pdf.findings[0].page==2 and
+              .cases[0].documents[1].pdf.hearing=="session"'
       - if: github.event_name == 'workflow_dispatch'
         run: docker save -o legalflow-dsm-amd64.tar legalflow:test
       - if: github.event_name == 'workflow_dispatch'

@@ -5,7 +5,7 @@ use super::{Case, CaseSession, Notice, Page, Request, Result};
 use legalflow_hearings::{Decision, Status};
 use legalflow_kad::pdf;
 use legalflow_mail::{Hearing, Original};
-use legalflow_matching::Reason;
+use legalflow_matching::{History, Reason};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -125,11 +125,15 @@ impl Batch {
                 let (history, _) = tx.hearing(&case.profile.identity(&key))?;
                 let h = history.hearing();
                 if h.order_warning().is_some() || h.status() == Status::Review {
-                    outcome.warnings.push(warning(
+                    let mut row = warning(
                         n,
                         "Сверьте основания и время заседания. Выдача файла приостановлена.",
                         Vec::new(),
-                    ));
+                    );
+                    row["case_link"] = json!(case.profile.link());
+                    row["hearing"] = json!(key);
+                    row["order"] = json!(h.current_order());
+                    outcome.warnings.push(row);
                     continue;
                 }
             }
@@ -159,11 +163,11 @@ impl Case {
         })
     }
 
-    fn competing(&self, page: &Page, n: &Notice) -> bool {
+    fn competing(&self, page: &Page, n: &Notice, histories: &[History]) -> bool {
         let Ok(instance) = self.section(page, n) else {
             return false;
         };
-        let Ok(anchor) = self.anchor(page, instance.as_ref(), n) else {
+        let Ok(anchor) = self.anchor(page, instance.as_ref(), n, histories) else {
             return false;
         };
         self.evidence(page).any(|e| {
@@ -237,7 +241,7 @@ impl Case {
                 Err(problem) => {
                     if n.proceeding.is_none() {
                         match problem {
-                            Problem::Timing if self.competing(page, n) => {
+                            Problem::Timing if self.competing(page, n, &histories) => {
                                 let _ = self.flag(page, n, Reason::Transfers);
                             }
                             Problem::Act if self.linked(page, n) => {

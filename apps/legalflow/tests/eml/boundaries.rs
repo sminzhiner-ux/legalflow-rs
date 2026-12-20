@@ -1,5 +1,54 @@
 use super::{first, fs, inbox, json, only, run, sample, setup, variants::edit};
 
+#[test]
+fn failure_saving_the_second_pdf_keeps_the_first_receipt_and_retries_only_the_second() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &first());
+    only(root, 11);
+    // В тесте задаём момент сбоя в отдельном процессе, без зависимости
+    // приложения от SQLite. Обе карточки и ящик взяты из примера сводки.
+    let sql = |statement: &str| {
+        let python =
+            std::env::var_os("LEGALFLOW_PYTHON").unwrap_or_else(|| "/usr/bin/python3".into());
+        let status = std::process::Command::new(python)
+            .args(["-I", "-B", "-S", "-c"])
+            .arg("import sqlite3,sys; sqlite3.connect(sys.argv[1]).executescript(sys.argv[2])")
+            .arg(root.join("db"))
+            .arg(statement)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    sql("CREATE TRIGGER deny_pdf BEFORE UPDATE OF payload ON cases
+         WHEN NEW.key LIKE '%/second.%'
+         AND json_type(NEW.payload, '$.archive.entries[0].pdf') IS NOT NULL
+         AND json_array_length(NEW.payload, '$.mail_updates') IS NULL
+         BEGIN SELECT RAISE(ABORT,'stop'); END;");
+    let partial = run(root, &inbox());
+    assert!(partial["cases"][1]["archive_error"].is_string());
+    assert!(partial["cases"][1]["documents"][0]["pdf"].is_null());
+    let messages = partial["received"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    let delivered = partial["received"].to_string();
+    assert!(delivered.contains("DTSTART:20300130T080000Z"));
+    assert!(!delivered.contains("Д-012"));
+    sql("DROP TRIGGER deny_pdf;");
+    let mut retry = inbox();
+    retry["action"] = json!("mail_files");
+    let restored = run(root, &retry);
+    assert_eq!(restored["received"].as_array().unwrap().len(), 1);
+    let message = &restored["received"][0];
+    assert!(message["text"].as_str().unwrap().contains("Д-012"));
+    assert_eq!(message["files"], json!([]));
+    assert_eq!(
+        restored["cases"][0]["confirmed"],
+        partial["cases"][0]["confirmed"]
+    );
+    assert!(restored["cases"][1]["documents"][0]["pdf"].is_object());
+    assert_eq!(run(root, &retry)["received"], json!([]));
+}
+
 fn html_only(mut raw: String) -> String {
     let begin = raw.find("--sample-alt\nContent-Type: text/plain").unwrap();
     let end = raw.find("--sample-alt\nContent-Type: text/html").unwrap();

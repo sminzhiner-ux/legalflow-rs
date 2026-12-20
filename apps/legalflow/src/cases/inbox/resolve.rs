@@ -111,6 +111,7 @@ impl Case {
         page: &'a Page,
         instance: Option<&Instance>,
         notice: &Notice,
+        histories: &[History],
     ) -> Check<&'a Session> {
         let Some(Hearing::Transfer { previous, change }) = &notice.hearing else {
             return Err(Timing);
@@ -123,11 +124,15 @@ impl Case {
         }
         let mut anchors = self.evidence(page).filter_map(|e| {
             let h = e.hearing.as_ref()?;
-            if let Decision::Scheduled { local, zone: z, .. } = &h.decision
-                && local == previous
-                && z == zone
-                && e.date < notice.date
-            {
+            let original = matches!(
+                &h.decision, Decision::Scheduled { local, zone: z, .. }
+                if local == previous && z == zone
+            );
+            let confirmed = histories.iter().any(|history| {
+                history.hearing().identity().hearing_id == h.id
+                    && history.confirms_time(&e.id, h.order, *previous, zone)
+            });
+            if (original || confirmed) && e.date < notice.date {
                 return Some((e, h));
             }
             None
@@ -150,7 +155,7 @@ impl Case {
         notice: &Notice,
         histories: &[History],
     ) -> Check<Session> {
-        let anchor = self.anchor(page, instance, notice)?;
+        let anchor = self.anchor(page, instance, notice, histories)?;
         let Some(Hearing::Transfer { previous, change }) = &notice.hearing else {
             return Err(Timing);
         };
@@ -186,11 +191,17 @@ impl Case {
                     return Err(Timing);
                 }
             }
-            let mut sessions = self.evidence(page).filter_map(|e| e.hearing.as_ref());
-            if sessions.any(|h| {
-                h.id == anchor.id
-                    && (h.order > anchor.order
-                        || h.order == anchor.order && h.decision != anchor.decision)
+            if self.evidence(page).any(|e| {
+                e.hearing.as_ref().is_some_and(|h| {
+                    h.id == anchor.id
+                        && (h.order > anchor.order
+                            || h.order == anchor.order
+                                && h.decision != anchor.decision
+                                && !histories.iter().any(|history| {
+                                    history.hearing().identity().hearing_id == h.id
+                                        && history.confirms_time(&e.id, h.order, *previous, zone)
+                                }))
+                })
             }) {
                 return Err(Timing);
             }

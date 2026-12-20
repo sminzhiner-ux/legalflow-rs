@@ -1,4 +1,5 @@
 //! Локальная проверка одной истории без сети и рабочей базы.
+use crate::cases::output::snapshot;
 use crate::notifications::{describe, review_details, source_name};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Action, Decision, Hearing, Identity, Slot, Source, Status};
@@ -111,14 +112,15 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
                 Store::open(path)
             }
             .map_err(|_| "Не удалось открыть учебную базу. Проверьте путь и версию.")?;
-            let timeline = store
-                .load(&input.hearing)
-                .map_err(|_| "Не удалось восстановить заседание.")?;
             // Запрос по старой ссылке не должен повторно вносить сведения из JSON.
             if calendar {
+                let (timeline, delay) = snapshot(&mut store, &input.hearing, input.as_of)?;
+                if let Some(reason) = delay {
+                    return Err(format!("{reason} Файл не сформирован."));
+                }
                 return export(timeline.hearing(), input.as_of);
             }
-            (timeline, Some(store))
+            (History::new(input.hearing.clone())?, Some(store))
         }
         None if input.offset != 0 => return Err("Для продолжения истории укажите --db.".into()),
         None => (History::new(input.hearing.clone())?, None),
@@ -159,17 +161,18 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
             show_change(&mut history, source, event);
         }
     }
+    let mut delay = None;
     if let Some(store) = &mut store {
         for check in input.checks {
             let name = source_name(check.source);
-            let (updated, changes) = store
+            let (_, changes) = store
                 .check(&input.hearing, &check)
                 .map_err(|_| format!("{name}. Не удалось сохранить проверку."))?;
-            timeline = updated;
             for change in changes {
                 show_change(&mut history, check.source, change);
             }
         }
+        (timeline, delay) = snapshot(store, &input.hearing, input.as_of)?;
         let mut lines = Vec::new();
         let mut checked = false;
         for source in [Source::Kad, Source::Mail] {
@@ -201,6 +204,11 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
     }
     origins(&mut history, &timeline);
     revisions(&mut history, hearing);
+    if let Some(reason) = delay {
+        let date = input.as_of.format("%d.%m.%Y");
+        writeln!(history, "План на {date} · {reason}").unwrap();
+        return Ok(history);
+    }
     if hearing.resolved_by_act() {
         writeln!(
             history,

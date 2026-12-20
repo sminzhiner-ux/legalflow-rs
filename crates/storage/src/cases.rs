@@ -2,11 +2,43 @@
 use super::{Attempt, Result, Store, apply_check, delivery, restore};
 use legalflow_hearings::{Identity, Source};
 use legalflow_matching::{Check, Entry, History, Review};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub struct CaseSession<'a>(Transaction<'a>);
 
+pub(super) fn history_at(db: &Connection, id: &Identity, job: i64) -> Result<History> {
+    let mut history = History::new(id.clone())?;
+    super::replay_reports(db, &id.key(), &mut history, job)?;
+    Ok(history)
+}
+
+pub(super) fn payload(db: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row("SELECT payload FROM cases WHERE key=?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
 impl Store {
+    /// Историю и карточку для выгрузки читаем в одном снимке без записи.
+    pub fn load_with_case(
+        &mut self,
+        id: &Identity,
+        key: &str,
+    ) -> Result<(History, Option<String>)> {
+        let tx = self.0.transaction()?;
+        let (history, _) = restore(&tx, id, &id.key())?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let card = if version >= 7 {
+            payload(&tx, key)?
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok((history, card))
+    }
+
     pub fn case_session(&mut self) -> Result<CaseSession<'_>> {
         let tx = self
             .0
@@ -17,12 +49,7 @@ impl Store {
 
 impl CaseSession<'_> {
     pub fn load(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .0
-            .query_row("SELECT payload FROM cases WHERE key=?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()?)
+        payload(&self.0, key)
     }
 
     pub fn identities(&self, prefix: &str) -> Result<Vec<Identity>> {
@@ -55,10 +82,37 @@ impl CaseSession<'_> {
         Ok(apply_check(&self.0, id, check)?.0)
     }
 
+    /// Одна запись о тексте на акт и отпечаток. Не занимает позиции
+    /// в независимых потоках КАД, почты и ручных решений.
+    pub fn record_text(
+        &self,
+        matched: &legalflow_matching::pdf::Matched<'_>,
+        notify: bool,
+    ) -> Result<()> {
+        let id = matched.id();
+        let record = matched.record();
+        let (mut history, total) = restore(&self.0, id, &id.key())?;
+        if history
+            .records()
+            .any(|(r, _)| r.source == Source::ActText && r.record_id == record.record_id)
+        {
+            return Ok(());
+        }
+        let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
+        let entry = Entry::Sourced(record.clone());
+        let payload = serde_json::to_string(&entry)?;
+        super::save(&self.0, id, &mut history, next, &entry, &payload, notify)?;
+        Ok(())
+    }
+
     /// Сохраняем причину сверки в том же журнале, что и акты. Позиции
     /// записей источника и ручных правок при этом не сдвигаются.
     /// Возвращаем признак появления новой записи в журнале.
     pub fn review(&self, id: &Identity, review: Review) -> Result<bool> {
+        self.record_review(id, review, true)
+    }
+
+    pub fn record_review(&self, id: &Identity, review: Review, notify: bool) -> Result<bool> {
         let (mut history, total) = restore(&self.0, id, &id.key())?;
         if !history.needs_review(&review) {
             return Ok(false);
@@ -74,8 +128,8 @@ impl CaseSession<'_> {
             return Ok(false);
         }
         let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
-        super::save(&self.0, id, &mut history, next, &entry, &payload)?;
-        if warn && self.pending(id)?.is_empty() {
+        super::save(&self.0, id, &mut history, next, &entry, &payload, notify)?;
+        if notify && warn && self.pending(id)?.is_empty() {
             self.enqueue_latest(id)?;
         }
         Ok(true)
@@ -94,10 +148,17 @@ impl CaseSession<'_> {
         delivery::pending(&self.0, &id.key())
     }
 
+    pub fn entry(&self, id: &Identity, job: i64) -> Result<Entry> {
+        let payload: String = self.0.query_row(
+            "SELECT payload FROM reports WHERE hearing=?1 AND id=?2",
+            params![id.key(), job],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_str(&payload)?)
+    }
+
     pub fn history_at(&self, id: &Identity, job: i64) -> Result<History> {
-        let mut history = History::new(id.clone())?;
-        super::replay_reports(&self.0, &id.key(), &mut history, job)?;
-        Ok(history)
+        history_at(&self.0, id, job)
     }
 
     pub fn hearing(&self, id: &Identity) -> Result<(History, Vec<Attempt>)> {

@@ -2,8 +2,10 @@
 //! Сопоставление актов разных источников выполняется до передачи сюда.
 mod calendar;
 mod review;
+mod zone;
 
 pub use review::{Action, Edit, Revision};
+pub use zone::act_zone;
 
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
@@ -22,12 +24,13 @@ pub struct Identity {
 }
 
 impl Identity {
+    pub fn case_key(&self) -> String {
+        format!("{}.{}.{}", self.case_id, self.proceeding_id, self.court_id)
+    }
+
     /// Общий ключ истории и календаря. В проверенных идентификаторах нет точек.
     pub fn key(&self) -> String {
-        format!(
-            "{}.{}.{}.{}",
-            self.case_id, self.proceeding_id, self.court_id, self.hearing_id
-        )
+        format!("{}.{}", self.case_key(), self.hearing_id)
     }
 }
 
@@ -75,6 +78,15 @@ pub struct Slot {
 }
 
 impl Slot {
+    pub fn local(&self) -> NaiveDateTime {
+        let zone: Tz = self.zone.parse().expect("проверенный часовой пояс");
+        self.start.with_timezone(&zone).naive_local()
+    }
+
+    pub fn zone(&self) -> &str {
+        &self.zone
+    }
+
     pub fn matches_local(&self, local: NaiveDateTime, zone: &str) -> bool {
         self.zone == zone
             && zone
@@ -185,13 +197,17 @@ impl Evidence {
     }
 
     fn combined(&self, choice: Option<&review::Choice>) -> Status {
+        self.assess(choice).unwrap_or(Status::Review)
+    }
+
+    fn assess(&self, choice: Option<&review::Choice>) -> Result<Status, &'static str> {
         let act_time = self.act_time();
         let mut result = Status::Empty;
         for (fact, origins) in &self.facts {
             let mut fact = fact.clone();
             if let (Some(choice), Fact::Scheduled(slot)) = (choice, &mut fact) {
                 if origins.iter().any(|(_, s)| !choice.accepts(*s, slot)) {
-                    return Status::Review;
+                    return Err("Новые сведения отличаются от проверенных юристом.");
                 }
                 slot.start = choice.slot.start;
             } else if let (Some(start), Fact::Scheduled(slot)) = (act_time, &mut fact) {
@@ -204,16 +220,25 @@ impl Evidence {
                     if a.start == b.start && a.zone == b.zone =>
                 {
                     if a.room.is_some() && b.room.is_some() && a.room != b.room {
-                        return Status::Review;
+                        return Err("Источники указывают разные залы.");
                     }
                     if a.room.is_none() {
                         a.room.clone_from(&b.room);
                     }
                 }
-                _ => return Status::Review,
+                (_, Fact::Unclear) => {
+                    return Err("Сверьте распоряжение, дату, время и часовой пояс.");
+                }
+                (Status::Scheduled(a), Fact::Scheduled(b)) if a.zone != b.zone => {
+                    return Err("Источники указывают разные часовые пояса.");
+                }
+                (Status::Scheduled(_), Fact::Scheduled(_)) => {
+                    return Err("Источники указывают разное время заседания.");
+                }
+                _ => return Err("Источники расходятся в сведениях об отмене."),
             }
         }
-        result
+        Ok(result)
     }
 }
 
@@ -262,10 +287,15 @@ impl Hearing {
     /// Предшествующий акт по юридическому порядку может поступить позднее.
     /// Учитываем все известные к моменту выдачи уточнения этого акта.
     pub fn before_current_act(&self) -> Status {
+        self.current_order()
+            .map_or(Status::Empty, |order| self.before(order))
+    }
+
+    pub fn before(&self, order: u32) -> Status {
         self.orders
-            .values()
-            .nth_back(1)
-            .map_or(Status::Empty, Evidence::status)
+            .range(..order)
+            .next_back()
+            .map_or(Status::Empty, |(_, evidence)| evidence.status())
     }
 
     /// Противоречивая запись не меняет подтверждённые факты. До более нового
@@ -316,6 +346,15 @@ impl Hearing {
                     .iter()
                     .map(move |(act, source)| (fact, act.as_str(), *source))
             })
+    }
+
+    pub fn review_reason(&self) -> &'static str {
+        self.order_warning()
+            .or_else(|| {
+                let (_, evidence) = self.orders.last_key_value()?;
+                evidence.assess(evidence.choices.last()).err()
+            })
+            .unwrap_or("Сверьте распоряжения по этому заседанию.")
     }
 
     /// Расхождение уже разрешено текстом акта. Юристу достаточно предупреждения.

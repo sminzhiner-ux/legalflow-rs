@@ -376,3 +376,29 @@ fn mail_only_uses_the_selected_instance_and_rejects_wrong_session_keys() {
         }
     }
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn only_the_order_for_the_selected_repeated_instance_corrects_its_card() {
+    let tmp = pages();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("Дело")).unwrap();
+    let path = dir.join(SNAPSHOT);
+    let card = changed().replace("30.01.2030 в 11:00", "30.01.2030 в 10:00");
+    fs::write(&path, linked(&card, "a41", "move.pdf")).unwrap();
+    let pdf = include_bytes!("../../../../../examples/pdf-study/romashka.pdf");
+    fs::write(source(dir, "a41", "move.pdf"), pdf).unwrap();
+    let initial = control(dir, PUBLIC);
+    assert!(file(&initial).contains("DTSTART:20300130T070000Z"));
+    let docs = task(&initial["link"], "documents");
+    let result = run(dir, &docs);
+    let document = &result["documents"][0];
+    assert_eq!(saved(dir, document), pdf);
+    assert_eq!(document["event"], "again:a41");
+    assert_eq!(document["pdf"]["hearing"], "again_session");
+    assert_eq!(document["pdf"]["findings"][0]["page"], 2);
+    assert_eq!(result["plan"][0]["start"], "2030-01-30T08:00:00Z");
+    assert!(file(&result).contains("DTSTART:20300130T080000Z"));
+    assert_eq!(run(dir, &docs)["received"], json!([]));
+    assert_eq!(control(dir, PUBLIC)["plan"], result["plan"]);
+}

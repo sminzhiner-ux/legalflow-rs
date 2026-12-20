@@ -1,9 +1,12 @@
 //! Сопоставление подготовленных записей в пределах одного заседания.
 mod checks;
+pub mod pdf;
 pub use checks::{Check, Progress};
 
-use chrono::{DateTime, NaiveDate, Utc};
-use legalflow_hearings::{Change, Decision, Edit, Hearing, Identity, MAX_ORDER, Report, Source};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use legalflow_hearings::{
+    Change, Decision, Edit, Hearing, Identity, MAX_ORDER, Report, Source, Status,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -107,6 +110,17 @@ impl History {
 
     pub fn hearing(&self) -> &Hearing {
         &self.hearing
+    }
+
+    /// Письмо о следующем переносе может ссылаться на уточнённое время,
+    /// которого нет в исходных строках КАД и почты.
+    pub fn confirms_time(&self, act: &str, order: u32, local: NaiveDateTime, zone: &str) -> bool {
+        self.hearing.current_order() == Some(order)
+            && self.hearing.order_warning().is_none()
+            && self
+                .confirmed()
+                .any(|r| r.order == Some(order) && r.act_id.as_deref() == Some(act))
+            && matches!(self.hearing.status(), Status::Scheduled(s) if s.matches_local(local, zone))
     }
 
     pub fn records(&self) -> impl Iterator<Item = (&Record, Link)> {

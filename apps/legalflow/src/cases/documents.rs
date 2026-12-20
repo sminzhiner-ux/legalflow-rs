@@ -1,4 +1,5 @@
 //! Очередь принадлежит карточке. Повторное чтение ссылки не меняет заседания.
+mod text;
 mod worker;
 
 use super::{Action, Case, Mode, Page, Pages, Profile, Request, Result, history::Event};
@@ -35,6 +36,8 @@ pub(super) struct Archive {
 #[derive(Clone, Deserialize, Serialize)]
 struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pdf: Option<text::Reading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     mail: Option<Notice>,
     event: String,
     source: String,
@@ -61,6 +64,9 @@ impl Archive {
                     "published": doc.published, "received_at": doc.received_at,
                     "title": doc.title, "folder": doc.folder, "error": doc.error,
                 });
+                if let Some(reading) = &doc.pdf {
+                    view["pdf"] = json!(reading);
+                }
                 if let Some(mail) = &doc.mail {
                     view["sender"] = json!(mail.sender);
                     view["service"] = json!(mail.service);
@@ -200,6 +206,7 @@ impl Archive {
                     continue;
                 }
                 self.entries.push(Document {
+                    pdf: None,
                     mail: None,
                     event: row.id.clone(),
                     source: link.url,
@@ -234,6 +241,7 @@ impl Archive {
         };
         let folder = self.folder(profile, page, event);
         self.entries.push(Document {
+            pdf: None,
             mail: Some(notice.clone()),
             event: event.id.clone(),
             source,

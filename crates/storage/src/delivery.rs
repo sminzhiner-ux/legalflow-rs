@@ -97,6 +97,14 @@ pub(super) fn remove_pending(db: &Connection, key: &str) -> Result<()> {
 }
 
 impl Delivery<'_> {
+    pub fn load_case(&self, key: &str) -> Result<Option<String>> {
+        super::cases::payload(&self.tx, key)
+    }
+
+    pub fn history_at(&self, job: i64) -> Result<History> {
+        super::cases::history_at(&self.tx, self.history.hearing().identity(), job)
+    }
+
     pub fn history(&self) -> &History {
         &self.history
     }
