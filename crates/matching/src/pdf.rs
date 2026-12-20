@@ -134,8 +134,7 @@ impl Document<'_> {
     }
 
     fn belongs(&self, row: &Row<'_>, id: &Identity) -> bool {
-        let key = format!("{}.{}.{}", id.case_id, id.proceeding_id, id.court_id);
-        if self.case_key != key || row.disputed {
+        if self.case_key != id.case_key() || row.disputed {
             return false;
         }
         match (self.section, row.section) {

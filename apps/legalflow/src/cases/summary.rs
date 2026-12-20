@@ -57,11 +57,24 @@ impl Case {
         now: DateTime<Utc>,
         view: &mut Value,
     ) -> Result<()> {
+        // Повторное открытие старого запроса показывает последнее состояние.
+        let now = self
+            .kad
+            .success()
+            .max(self.mail.success())
+            .map_or(now, |last| now.max(last));
         let mut plan = Vec::new();
         let mut review = Vec::new();
         for id in self.hearings(tx)? {
             let (history, _) = tx.hearing(&id)?;
             let hearing = history.hearing();
+            if let Some(reason) = self.delay(&history, now) {
+                review.push(json!({
+                    "hearing": id.hearing_id, "reason":reason, "calendar":false,
+                    "details":reason, "evidence":self.archive.evidence(&history),
+                }));
+                continue;
+            }
             let mut details = String::new();
             notifications::explain(&mut details, hearing, now);
             let evidence = self.archive.evidence(&history);
@@ -127,9 +140,9 @@ impl Case {
         for id in self.hearings(tx)? {
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
-            if self.archive.awaiting_text(&history) {
+            if let Some(reason) = self.delay(&history, now) {
                 active += 1;
-                text.push_str("Вложение ещё обрабатывается. Время будет уточнено.\n");
+                writeln!(text, "{reason}")?;
                 continue;
             }
             let previous = notifications::previous_calendars(&attempts, i64::MAX);
@@ -212,14 +225,8 @@ impl Case {
             }
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
-            if self.archive.awaiting_text(&history)
-                || history.records().any(|(r, _)| {
-                    (files || r.source == Source::ActText) && r.received_at > req.as_of
-                })
-                || hearing
-                    .revisions()
-                    .iter()
-                    .any(|r| r.edit.edited_at > req.as_of)
+            if self.delay(&history, req.as_of).is_some()
+                || files && history.records().any(|(r, _)| r.received_at > req.as_of)
             {
                 continue;
             }

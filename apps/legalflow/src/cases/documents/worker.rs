@@ -195,7 +195,7 @@ impl Request {
             return Ok(json!({"superseded": true}));
         };
         current.archive.attach(results, batch.count);
-        current.reconcile_pdfs(&tx, self.chat.permitted())?;
+        current.reconcile_pdfs(&tx, self)?;
         current.put(&tx, self, &[])?;
         let mut ready = Vec::new();
         let mut view = current.finish_files(&tx, self, &mut ready)?;

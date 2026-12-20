@@ -1,4 +1,5 @@
-use super::{Action, Mailbox, Request, Result, Store, Value};
+use super::{Action, Case, Mailbox, Request, Result, Store, Value};
+use serde_json::json;
 use std::fs;
 use std::path::Path;
 
@@ -42,8 +43,31 @@ fn polling_after_mail_commit_cannot_deliver_the_intermediate_time() -> Result<()
     open.action = Action::Poll;
     open.query = view["link"].as_str().unwrap().to_owned();
     open.as_of = "2030-01-15T10:01:00Z".parse()?;
-    open.process(&mut other, &mut vec![], &mut received, |_| unreachable!())?;
+    let interim = open.process(&mut other, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(interim["plan"], json!([]));
+    assert_eq!(interim["hearing_review"][0]["calendar"], false);
     assert!(received.is_empty());
+    let tx = other.case_session()?;
+    let case = Case::read(&tx, &open.query)?.unwrap();
+    let id = case.profile.identity("session");
+    let jobs = tx.pending(&id)?;
+    assert!(!jobs.is_empty());
+    tx.finish()?;
+    let query = root.join("request.json");
+    let mut calendar = json!({"as_of":open.as_of, "hearing":id, "reports":[]});
+    fs::write(&query, calendar.to_string())?;
+    let error = crate::replay::run(query.as_os_str(), true, Some(&path)).unwrap_err();
+    assert!(error.contains("Вложение ещё обрабатывается"));
+    let mut send = json!(open.chat);
+    send["hearing"] = json!(id);
+    send["as_of"] = json!(open.as_of);
+    send["parties"] = json!(case.parties());
+    send["title"] = json!(case.profile.title);
+    send["reply"] = json!("accepted");
+    fs::write(&query, send.to_string())?;
+    let status: Value = serde_json::from_str(&crate::telegram::run(query.as_os_str(), &path)?)?;
+    assert_eq!(status["received"], json!([]));
+    assert_eq!(other.case_session()?.pending(&id)?, jobs);
     open.action = Action::Documents;
     open.download(&path, &mut other, &mut vec![], &mut received, None)?;
     assert!(received.is_empty());
@@ -53,7 +77,7 @@ fn polling_after_mail_commit_cannot_deliver_the_intermediate_time() -> Result<()
     lock.lock()?;
     let busy: Request = serde_json::from_slice(&fs::read(examples.join("inbox.json"))?)?;
     let delayed: Value = serde_json::from_str(&busy.inbox(&path, &mail)?)?;
-    assert_eq!(delayed["received"], serde_json::json!([]));
+    assert_eq!(delayed["received"], json!([]));
     drop(lock);
 
     req.action = Action::MailFiles;
@@ -62,5 +86,9 @@ fn polling_after_mail_commit_cannot_deliver_the_intermediate_time() -> Result<()
     assert_eq!(result["received"].as_array().unwrap().len(), 1);
     let file = result["received"][0]["files"][0].as_str().unwrap();
     assert!(file.contains("DTSTART:20300130T080000Z"));
+    calendar["as_of"] = json!("2030-01-15T10:03:00Z");
+    fs::write(&query, calendar.to_string())?;
+    let latest = crate::replay::run(query.as_os_str(), true, Some(&path))?;
+    assert!(latest.contains("DTSTART:20300130T080000Z"));
     Ok(())
 }

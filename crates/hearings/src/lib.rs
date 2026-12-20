@@ -24,12 +24,13 @@ pub struct Identity {
 }
 
 impl Identity {
+    pub fn case_key(&self) -> String {
+        format!("{}.{}.{}", self.case_id, self.proceeding_id, self.court_id)
+    }
+
     /// Общий ключ истории и календаря. В проверенных идентификаторах нет точек.
     pub fn key(&self) -> String {
-        format!(
-            "{}.{}.{}.{}",
-            self.case_id, self.proceeding_id, self.court_id, self.hearing_id
-        )
+        format!("{}.{}", self.case_key(), self.hearing_id)
     }
 }
 

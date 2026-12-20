@@ -2,11 +2,37 @@
 use super::{Attempt, Result, Store, apply_check, delivery, restore};
 use legalflow_hearings::{Identity, Source};
 use legalflow_matching::{Check, Entry, History, Review};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub struct CaseSession<'a>(Transaction<'a>);
 
+pub(super) fn payload(db: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row("SELECT payload FROM cases WHERE key=?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
 impl Store {
+    /// Историю и карточку для выгрузки читаем в одном снимке без записи.
+    pub fn load_with_case(
+        &mut self,
+        id: &Identity,
+        key: &str,
+    ) -> Result<(History, Option<String>)> {
+        let tx = self.0.transaction()?;
+        let (history, _) = restore(&tx, id, &id.key())?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let card = if version >= 7 {
+            payload(&tx, key)?
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok((history, card))
+    }
+
     pub fn case_session(&mut self) -> Result<CaseSession<'_>> {
         let tx = self
             .0
@@ -17,12 +43,7 @@ impl Store {
 
 impl CaseSession<'_> {
     pub fn load(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .0
-            .query_row("SELECT payload FROM cases WHERE key=?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()?)
+        payload(&self.0, key)
     }
 
     pub fn identities(&self, prefix: &str) -> Result<Vec<Identity>> {

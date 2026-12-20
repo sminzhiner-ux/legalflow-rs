@@ -81,7 +81,10 @@ impl Request {
             let Some(mut case) = Case::read(&tx, link)? else {
                 continue;
             };
-            if !case.behind(round) || case.kad.attempted() == Some(self.as_of) {
+            if !case.behind(round)
+                || case.kad.attempted() == Some(self.as_of)
+                || case.early_first_page(self.as_of)
+            {
                 continue;
             }
             calls.push(link);
@@ -107,7 +110,10 @@ impl Request {
                 let Some(current) = Case::read(&tx, link)? else {
                     continue;
                 };
-                if !current.behind(round) || current.kad.attempted() == Some(self.as_of) {
+                if !current.behind(round)
+                    || current.kad.attempted() == Some(self.as_of)
+                    || current.early_first_page(self.as_of)
+                {
                     continue;
                 }
                 case = current;

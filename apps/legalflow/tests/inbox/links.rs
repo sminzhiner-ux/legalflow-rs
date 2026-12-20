@@ -156,7 +156,10 @@ fn cancellation_matches_the_previous_day_and_checks_any_explicit_time() {
 fn cancellation_without_hours_holds_both_candidates_until_the_act_is_linked() {
     let card = basis(true);
     let record = |order| {
-        let (r, link) = card.records().find(|(r, _)| r.order == Some(order)).unwrap();
+        let (r, link) = card
+            .records()
+            .find(|(r, _)| r.order == Some(order))
+            .unwrap();
         assert!(matches!(link, Link::Confirmed { .. }));
         r.clone()
     };
@@ -171,6 +174,10 @@ fn cancellation_without_hours_holds_both_candidates_until_the_act_is_linked() {
         let mut prior = record(2);
         if name == "other" {
             prior.act_id = Some("b40".into());
+            let Some(Decision::Scheduled { local, .. }) = &mut prior.decision else {
+                panic!("Нужно второе назначение");
+            };
+            *local = "2030-01-29T11:00:00".parse().unwrap();
         }
         history.apply(Entry::Sourced(prior)).unwrap();
         if name == "other" {
@@ -218,7 +225,8 @@ fn cancellation_without_hours_holds_both_candidates_until_the_act_is_linked() {
     }
     assert_eq!(sessions[0].hearing().status(), Status::Cancelled);
     assert!(sessions[0].hearing().calendar(now).is_none());
-    assert!(sessions[1].hearing().calendar(now).is_some());
+    let retained = sessions[1].hearing().calendar(now).unwrap();
+    assert!(retained.contains("DTSTART:20300128T080000Z"));
     assert!(sessions[1].hearing().selected().is_some());
     assert!(sessions[2].hearing().calendar(now).is_some());
 }

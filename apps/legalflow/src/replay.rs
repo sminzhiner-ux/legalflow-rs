@@ -111,13 +111,15 @@ pub fn run(path: &OsStr, calendar: bool, db: Option<&Path>) -> Result<String, St
                 Store::open(path)
             }
             .map_err(|_| "Не удалось открыть учебную базу. Проверьте путь и версию.")?;
+            // Запрос по старой ссылке не должен повторно вносить сведения из JSON.
+            if calendar {
+                let timeline =
+                    crate::cases::output::calendar(&mut store, &input.hearing, input.as_of)?;
+                return export(timeline.hearing(), input.as_of);
+            }
             let timeline = store
                 .load(&input.hearing)
                 .map_err(|_| "Не удалось восстановить заседание.")?;
-            // Запрос по старой ссылке не должен повторно вносить сведения из JSON.
-            if calendar {
-                return export(timeline.hearing(), input.as_of);
-            }
             (timeline, Some(store))
         }
         None if input.offset != 0 => return Err("Для продолжения истории укажите --db.".into()),

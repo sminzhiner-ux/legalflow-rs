@@ -3,6 +3,7 @@ mod card;
 mod documents;
 mod history;
 mod inbox;
+pub(crate) mod output;
 mod schedule;
 mod source;
 mod summary;
@@ -351,6 +352,14 @@ impl Request {
             Some(case) => Some(case),
             None => Case::read(&tx, &key)?,
         };
+        if let Some(case) = &existing
+            && source == Source::Kad
+            && case.early_first_page(self.as_of)
+        {
+            let mut view = case.view(&tx, self.as_of, false)?;
+            view["warning"] = json!(output::STALE);
+            return Ok(view);
+        }
         let first_open = existing.is_none();
         let mut case = match existing {
             Some(mut case) => {
@@ -510,7 +519,7 @@ impl Case {
             }
             self.profile = profile;
         }
-        self.reconcile_pdfs(tx, req.chat.permitted())?;
+        self.reconcile_pdfs(tx, req)?;
         if !req.chat.permitted() {
             self.mail_updates.clear();
             for id in self.hearings(tx)? {

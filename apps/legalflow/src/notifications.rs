@@ -239,6 +239,9 @@ pub fn deliver(
     let Some(&job) = batch.pending().last() else {
         return Ok(());
     };
+    if crate::cases::output::delayed(&batch, context.as_of)? {
+        return Ok(());
+    }
     let Some((title, date)) = pending_details(
         batch.history().hearing(),
         batch.attempts(),
@@ -270,6 +273,10 @@ fn transmit(
         || last.outcome != Outcome::Unknown
     {
         return Ok(());
+    }
+    if crate::cases::output::delayed(&current, context.as_of)? {
+        let title = last.summary.clone();
+        return current.finish(attempt, Outcome::Rejected, &title, None);
     }
     let Some((title, date)) = details(
         current.history().hearing(),

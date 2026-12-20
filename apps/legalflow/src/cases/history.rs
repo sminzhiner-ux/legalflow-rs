@@ -3,7 +3,7 @@ mod live;
 
 use super::{Case, Result, source_name};
 use chrono::{DateTime, NaiveDate, Utc};
-use legalflow_hearings::{Decision, Source};
+use legalflow_hearings::{Decision, Identity, Source};
 use legalflow_kad::pdf;
 use legalflow_matching::{Check, Entry, Link, Progress, Reason, Record, Review};
 use legalflow_storage::CaseSession;
@@ -400,14 +400,28 @@ impl Case {
         self.mail_reviews(&mut reviews);
         for (key, review) in reviews {
             let id = self.profile.identity(&key);
-            let clarification = review.resolved_by.is_some();
-            if tx.review(&id, review)? && clarification && tx.pending(&id)?.is_empty() {
-                let (history, attempts) = tx.hearing(&id)?;
-                if super::summary::calendar_due(tx, history.hearing(), &attempts, at)? {
-                    tx.enqueue_latest(&id)?;
-                }
-            }
+            Self::apply_review(tx, &id, review, true, at)?;
         }
         Ok(notices)
+    }
+
+    /// После уточнения адресата отмены второе заседание может впервые
+    /// получить приглашение. Уже выданный файл на то же время не повторяем.
+    pub(super) fn apply_review(
+        tx: &CaseSession<'_>,
+        id: &Identity,
+        review: Review,
+        notify: bool,
+        at: DateTime<Utc>,
+    ) -> Result<bool> {
+        let clarification = review.resolved_by.is_some();
+        let changed = tx.record_review(id, review, notify)?;
+        if notify && changed && clarification && tx.pending(id)?.is_empty() {
+            let (history, attempts) = tx.hearing(id)?;
+            if super::summary::calendar_due(tx, history.hearing(), &attempts, at)? {
+                tx.enqueue_latest(id)?;
+            }
+        }
+        Ok(changed)
     }
 }

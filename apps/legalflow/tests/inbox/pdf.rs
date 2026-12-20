@@ -116,6 +116,51 @@ fn stored_order_corrects_kad_once_and_survives_restart() {
 }
 
 #[test]
+fn known_kad_time_remains_available_before_the_attachment_arrives() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    previous(root, "2030-01-30T10:00:00");
+    let lock = fs::File::create(root.join("db.pdf-lock")).unwrap();
+    lock.lock().unwrap();
+    let view = run(root, &inbox());
+    assert_eq!(view["received"], json!([]));
+    assert_eq!(view["cases"][0]["plan"][0]["calendar"], true);
+    let file = export(root).unwrap();
+    assert_eq!(field(&file, "DTSTART:"), "20300130T070000Z");
+    drop(lock);
+    let updated = run(root, &inbox());
+    assert_eq!(updated["received"].as_array().unwrap().len(), 1);
+    let final_file = export(root).unwrap();
+    assert_eq!(field(&final_file, "DTSTART:"), "20300130T080000Z");
+}
+
+#[test]
+fn a_backdated_first_summary_cannot_offer_a_past_hearing() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    let mut input = example();
+    input["mode"] = json!("mail_only");
+    let opened = run(root, &input);
+    let mut mail = inbox();
+    mail["as_of"] = json!("2030-01-31T10:00:00Z");
+    let accepted = run(root, &mail);
+    let mut first = with_move("2030-01-30T10:00:00");
+    first["action"] = json!("monitor");
+    first["query"] = opened["link"].clone();
+    first["as_of"] = json!("2030-01-29T10:00:00Z");
+    let early = run(root, &first);
+    assert_eq!(early["received"], json!([]));
+    assert_eq!(early["confirmed"], accepted["cases"][0]["confirmed"]);
+    assert!(early["warning"].as_str().unwrap().contains("более новые"));
+    first["as_of"] = json!("2030-01-31T11:00:00Z");
+    let current = run(root, &first);
+    assert_eq!(current["plan"], json!([]));
+    assert_eq!(current["received"][0]["files"], json!([]));
+}
+
+#[test]
 fn same_time_keeps_quote_without_another_invitation() {
     let tmp = setup();
     let root = tmp.path();

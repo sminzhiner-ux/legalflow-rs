@@ -2,7 +2,7 @@
 use super::{Archive, Case, Request, Result};
 use crate::cases::Receipt;
 use legalflow_hearings::Source;
-use legalflow_matching::History;
+use legalflow_matching::{History, Link};
 use legalflow_matching::pdf::{Document, Row, Text};
 use legalflow_storage::CaseSession;
 use serde::{Deserialize, Serialize};
@@ -121,9 +121,15 @@ impl Archive {
     }
 
     pub(in crate::cases) fn awaiting_text(&self, history: &History) -> bool {
+        let order = history.hearing().current_order();
+        // Независимое подтверждённое назначение КАД доступно до получения PDF.
+        if history.records().any(|(r, link)| {
+            r.order == order && r.source == Source::Kad && matches!(link, Link::Confirmed { .. })
+        }) {
+            return false;
+        }
         history.records().any(|(r, _)| {
-            r.order == history.hearing().current_order()
-                && r.act_id.as_deref().is_some_and(|id| self.awaiting(id))
+            r.order == order && r.act_id.as_deref().is_some_and(|id| self.awaiting(id))
         })
     }
 }
@@ -134,8 +140,10 @@ impl Case {
     pub(in crate::cases) fn reconcile_pdfs(
         &mut self,
         tx: &CaseSession<'_>,
-        notify: bool,
+        request: &Request,
     ) -> Result<()> {
+        let notify = request.chat.permitted();
+        let at = request.as_of;
         let pending = |doc: &super::Document| {
             doc.error.is_none()
                 && doc.pdf.as_ref().is_some_and(|r| {
@@ -192,7 +200,8 @@ impl Case {
             .or(self.archive.current.as_deref());
         for (_, index) in queue {
             let doc = &mut self.archive.entries[index];
-            let (Some(file), Some(at), Some(reading)) = (&doc.file, doc.received_at, &mut doc.pdf)
+            let (Some(file), Some(received_at), Some(reading)) =
+                (&doc.file, doc.received_at, &mut doc.pdf)
             else {
                 continue;
             };
@@ -232,7 +241,7 @@ impl Case {
                 event: &doc.event,
                 digest: &file.sha256,
                 events: &owners[&file.sha256],
-                received_at: at,
+                received_at,
             };
             reading.affected.clear();
             match input.reconcile(&reading.text, &rows, &histories) {
@@ -241,7 +250,7 @@ impl Case {
                     let clarification = input.clarification(&matched);
                     for history in histories.iter().filter(|h| h.needs_review(&clarification)) {
                         let id = history.hearing().identity();
-                        tx.record_review(id, clarification.clone(), notify)?;
+                        Self::apply_review(tx, id, clarification.clone(), notify, at)?;
                     }
                     let id = matched.id().hearing_id.clone();
                     known.insert(pair, (id.clone(), matched.warning.clone()));
@@ -254,7 +263,7 @@ impl Case {
                     let mut changed = false;
                     for (id, review) in input.precautions(&reading.text, &rows, &histories) {
                         reading.affected.insert(id.hearing_id.clone());
-                        changed |= tx.record_review(id, review, notify)?;
+                        changed |= Self::apply_review(tx, id, review, notify, at)?;
                     }
                     if changed {
                         histories = load()?;
