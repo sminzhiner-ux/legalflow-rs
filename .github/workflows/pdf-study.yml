@@ -23,7 +23,15 @@ jobs:
           git rev-parse HEAD:tools/pdf_study
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g -v "$PWD/examples/pdf-study/romashka.pdf:/demo.pdf:ro" \
-            pdf-study -m unittest discover -v
+            -v "$PWD/examples/pdf-study/recess.pdf:/recess.pdf:ro" pdf-study -m unittest discover -v
+      - name: Read the original rules for experiment 23
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: e1072694019146787fd4bded963fdc993bd1b170
+          persist-credentials: false
+          path: original
+          sparse-checkout: tools/pdf_study
       - name: Read two pinned FrameBank dictionary tables
         if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -54,15 +62,17 @@ jobs:
             /manifest.csv
             /schedule.csv
             /pdf/
-      - name: Reproduce the published aggregate counts on both sets
+      - name: Reproduce experiment 23 with its frozen rules
         if: github.event_name == 'workflow_dispatch'
         run: |
+          test "$(git -C original rev-parse HEAD:tools/pdf_study)" = 6e79fbab3109a746b0e021db6b97f600bff0c7e2
+          docker build -t study-23 original/tools/pdf_study
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --pids-limit 64 --memory 1g --log-driver=none \
             -v "$PWD/published/pdf:/corpus/pdf:ro" \
             -v "$PWD/published/manifest.csv:/corpus/manifest.csv:ro" \
             -v "$PWD/published/schedule.csv:/corpus/schedule.csv:ro" \
-            pdf-study study.py --include-control > "$RUNNER_TEMP/summary.txt" 2>/dev/null
+            study-23 study.py --include-control > "$RUNNER_TEMP/summary.txt" 2>/dev/null
           if ! cmp -s examples/pdf-study/summary.txt "$RUNNER_TEMP/summary.txt"; then
             echo "Результат отличается от опубликованной сводки. Проверьте версии и состав выборки."
             exit 1

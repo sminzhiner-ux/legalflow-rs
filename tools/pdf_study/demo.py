@@ -8,7 +8,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 
-def demo():
+def demo(*, recess=False):
     data = BytesIO()
     for name, font in (("Body", "DejaVuSerif"), ("Label", "DejaVuSans"),
                        ("Heading", "DejaVuSans-Bold")):
@@ -29,7 +29,7 @@ def demo():
         c.drawRightString(420, 454, f"{number} / 2")
         c.setStrokeColor("#b6cbc7")
         c.line(40, 439, 420, 439)
-        line(391, "Определение", "Heading", 22)
+        line(391, "Определение о перерыве" if recess else "Определение", "Heading", 22)
         line(364, "Дело Д-011/2030     •     ООО «Ромашка»", "Label", 11, "#526578")
         if number == 1:
             line(293, "УСТАНОВИЛ:", "Heading", 12, "#15685e")
@@ -39,8 +39,13 @@ def demo():
             line(175, "2030 года в 15:00.")
         else:
             line(293, "ОПРЕДЕЛИЛ:", "Heading", 12, "#15685e")
-            line(255, "Перенести судебное заседание с 28 января 2030 года")
-            line(235, "на 30 января 2030 года, 11:00 по Москве, зал 7.")
+            if recess:
+                line(255, "Объявить перерыв в судебном заседании.")
+                line(225, "Судебное заседание будет продолжено 30 января")
+                line(205, "2030 года в 16:00 (МСК+1) в зале 3.02.")
+            else:
+                line(255, "Перенести судебное заседание с 28 января 2030 года")
+                line(235, "на 30 января 2030 года, 11:00 по Москве, зал 7.")
         c.line(40, 66, 420, 66)
         line(42, "Дело и все обстоятельства вымышлены.", "Label", 9, "#526578")
         c.showPage()
@@ -49,4 +54,4 @@ def demo():
 
 
 if __name__ == "__main__":
-    sys.stdout.buffer.write(demo())
+    sys.stdout.buffer.write(demo(recess="--break" in sys.argv))
