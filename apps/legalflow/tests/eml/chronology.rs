@@ -552,3 +552,52 @@ fn a_newer_appointment_in_the_same_case_gets_its_own_file_after_an_unlinked_noti
     assert!(messages.contains("DTSTART:20300131T080000Z"));
     assert!(calendar(root, "session").is_some());
 }
+
+#[test]
+fn the_next_transfer_can_name_the_time_only_the_pdf_confirmed() {
+    for disagreement in [false, true] {
+        let tmp = setup();
+        let root = tmp.path();
+        let mut input = first();
+        let rows = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
+        let mut event = rows.last().unwrap().clone();
+        event["id"] = json!("a41");
+        event["date"] = json!("2030-01-14");
+        event["hearing"]["order"] = json!(3);
+        event["hearing"]["decision"]["local"] = json!("2030-01-30T10:00:00");
+        rows.push(event);
+        run(root, &input);
+        only(root, 17);
+        if !disagreement {
+            edit(root, 17, |s| {
+                s.replace("30.01.2030 11:00", "30.01.2030 10:00")
+            });
+        }
+        let pdf = include_bytes!("../../../../examples/pdf-study/romashka.pdf");
+        fs::write(root.join("mail/romashka11/a41/move.pdf"), pdf).unwrap();
+        let read = run(root, &inbox());
+        let plan = &read["cases"][0]["plan"];
+        assert_eq!(plan[0]["start"], "2030-01-30T08:00:00Z", "{read}");
+        if disagreement {
+            let receipt = &read["review"][0];
+            assert!(receipt["clarification"].as_str().unwrap().contains("11:00"));
+            assert!(
+                !receipt["warning"]
+                    .as_str()
+                    .unwrap()
+                    .contains("приостановлена")
+            );
+            assert_eq!(run(root, &inbox())["review"], read["review"]);
+        }
+        pair(root, false, true, true);
+        let mut next = inbox();
+        next["as_of"] = json!("2030-01-15T11:00:00Z");
+        let last = run(root, &next);
+        assert_eq!(last["cases"][0]["plan"][0]["start"], "2030-01-31T08:00:00Z");
+        let messages = last["received"].to_string();
+        assert_eq!(messages.matches("BEGIN:VCALENDAR").count(), 1);
+        let file = calendar(root, "session").unwrap();
+        assert!(file.contains("DTSTART:20300131T080000Z"));
+        assert_eq!(run(root, &next)["received"], json!([]));
+    }
+}

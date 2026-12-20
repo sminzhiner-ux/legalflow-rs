@@ -78,7 +78,6 @@ fn run(dir: &Path, program: PathBuf, args: &[&str], input: &[u8]) -> io::Result<
 
 fn extract(data: &[u8]) -> io::Result<Text> {
     let poppler = program("LEGALFLOW_PDFTOTEXT", "/usr/bin/pdftotext")?;
-    let python = program("LEGALFLOW_PYTHON", "/usr/bin/python3")?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -89,6 +88,19 @@ fn extract(data: &[u8]) -> io::Result<Text> {
     let dir = work.path();
     let args = ["-layout", "-enc", "UTF-8", "-", "-"];
     let raw = run(dir, poppler, &args, data)?;
+    let pages = std::str::from_utf8(&raw).map_err(|_| io::ErrorKind::InvalidData)?;
+    if pages
+        .strip_suffix('\u{c}')
+        .unwrap_or(pages)
+        .split('\u{c}')
+        .any(|p| p.trim().is_empty())
+    {
+        return Ok(Text {
+            warning: Some("В PDF есть страница без текста. Откройте оригинал.".into()),
+            ..Text::default()
+        });
+    }
+    let python = program("LEGALFLOW_PYTHON", "/usr/bin/python3")?;
     for (file, source) in [
         ("__main__.py", include_str!("../reader/__main__.py")),
         ("recognition.py", include_str!("../reader/recognition.py")),

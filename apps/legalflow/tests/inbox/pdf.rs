@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
-const PDF: &[u8] = include_bytes!("../../../../examples/pdf-study/romashka.pdf");
+pub(super) const PDF: &[u8] = include_bytes!("../../../../examples/pdf-study/romashka.pdf");
 
 fn attachment(root: &Path) {
     for n in [1, 2] {
@@ -25,7 +25,7 @@ fn previous(root: &Path, time: &str) -> Value {
     run(root, &with_move(time))
 }
 
-fn with_move(time: &str) -> Value {
+pub(super) fn with_move(time: &str) -> Value {
     let mut input = example();
     let rows = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
     let mut moved = rows.last().unwrap().clone();

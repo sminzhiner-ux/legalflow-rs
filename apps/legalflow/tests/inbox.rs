@@ -3,6 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "inbox/links.rs"]
+mod links;
 #[path = "inbox/pdf.rs"]
 mod pdf;
 #[path = "common/sample.rs"]

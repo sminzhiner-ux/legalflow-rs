@@ -1,0 +1,153 @@
+//! Проверяем сопоставление на подготовленных вариантах сведений из Д-011.
+//! Для отмены и условия используем ситуации из проверки № 25.
+use super::pdf::{PDF, with_move};
+use super::{identity, run, setup};
+use legalflow_hearings::{Decision, Status, act_zone};
+use legalflow_matching::pdf::{Document, Kind, Row, Text};
+use legalflow_matching::{Entry, History};
+use legalflow_storage::Store;
+use serde_json::json;
+use std::collections::BTreeSet;
+
+fn basis(cancel: bool) -> History {
+    let tmp = setup();
+    let mut input = with_move("2030-01-30T10:00:00");
+    if cancel {
+        let act = &mut input["cards"][0]["kad"]["events"][40];
+        act["title"] = json!("Определение об отмене");
+        act["hearing"]["decision"] = json!({"kind":"cancelled"});
+    }
+    run(tmp.path(), &input);
+    Store::read_only(&tmp.path().join("db"))
+        .unwrap()
+        .load(&identity())
+        .unwrap()
+}
+
+fn document(events: &BTreeSet<String>) -> Document<'_> {
+    Document {
+        case_key: "romashka11.first.demo",
+        event: "a41",
+        stage: "Первая инстанция",
+        digest: "romashka",
+        section: None,
+        received_at: "2030-01-15T10:00:00Z".parse().unwrap(),
+        events,
+    }
+}
+
+fn row() -> Row<'static> {
+    Row {
+        date: "2030-01-14".parse().unwrap(),
+        section: None,
+        session: Some(("session", 3)),
+        disputed: false,
+    }
+}
+
+#[test]
+fn cross_references_and_another_proceeding_do_not_transfer_the_time() {
+    let histories = [basis(false)];
+    let text = legalflow_pdf::read(PDF).unwrap();
+    let shared = BTreeSet::from(["a41".into(), "a39".into()]);
+    let result = document(&shared).reconcile(&text, &[row()], &histories);
+    assert!(result.err().unwrap().contains("разных актов"));
+    let events = BTreeSet::from(["a41".into()]);
+    let mut doc = document(&events);
+    let mut different = row();
+    different.session = Some(("second", 3));
+    assert!(doc.reconcile(&text, &[different], &histories).is_err());
+    different = row();
+    different.section = Some(("again", "Учебный суд Москвы", "Первая инстанция"));
+    assert!(doc.reconcile(&text, &[different], &histories).is_err());
+    let mut ambiguous = text.clone();
+    ambiguous.separate = true;
+    assert!(doc.reconcile(&ambiguous, &[row()], &histories).is_err());
+    doc.case_key = "romashka11.other.demo";
+    assert!(doc.reconcile(&text, &[row()], &histories).is_err());
+    let now = "2030-01-15T12:00:00Z".parse().unwrap();
+    let original = histories[0].hearing().calendar(now).unwrap();
+    assert!(original.contains("DTSTART:20300130T070000Z"));
+}
+
+#[test]
+fn a_conditional_second_session_and_video_room_do_not_replace_the_first_time() {
+    let histories = [basis(false)];
+    let mut text = legalflow_pdf::read(PDF).unwrap();
+    let mut condition = text.findings[0].clone();
+    condition.conditional = true;
+    condition.reason = Some("Распоряжение зависит от условия".into());
+    condition.at = None;
+    condition.day = None;
+    text.findings.insert(0, condition);
+    text.findings[1].video = true;
+    text.findings[1].room = Some("3.02".into());
+    let events = BTreeSet::from(["a41".into()]);
+    let matched = document(&events)
+        .reconcile(&text, &[row()], &histories)
+        .unwrap();
+    assert!(matched.warning.as_ref().unwrap().contains("видеосвязи"));
+    let Some(Decision::Scheduled { local, room, .. }) = &matched.record().decision else {
+        panic!("Действует безусловное назначение");
+    };
+    assert_eq!(local.to_string(), "2030-01-30 11:00:00");
+    assert!(room.is_none());
+    text.findings.pop();
+    assert_review(&histories, &text);
+}
+
+fn assert_review(histories: &[History], text: &Text) {
+    let events = BTreeSet::from(["a41".into()]);
+    let read = document(&events)
+        .reconcile(text, &[row()], histories)
+        .unwrap();
+    assert!(read.warning.is_some());
+    assert_eq!(read.record().decision, Some(Decision::Unclear {}));
+}
+
+#[test]
+fn no_zone_no_time_and_two_different_hours_require_review() {
+    let histories = [basis(false)];
+    let text = legalflow_pdf::read(PDF).unwrap();
+    let mut missing = text.clone();
+    missing.findings[0].at = None;
+    assert_review(&histories, &missing);
+    let mut unknown = text.clone();
+    unknown.findings[0].zone = Some("МСК+".into());
+    assert_review(&histories, &unknown);
+    let mut more = text.clone();
+    more.findings.push(text.findings[0].clone());
+    more.findings[1].at = Some("10:00:00".parse().unwrap());
+    assert_review(&histories, &more);
+    let local = "2030-01-30T11:00:00".parse().unwrap();
+    for zone in [None, Some("Местное без уточнения пояса")] {
+        assert!(act_zone(local, zone, None).is_none());
+    }
+    assert!(act_zone(local, Some("МСК+1"), Some("Europe/Moscow")).is_none());
+    let samara = Some("Europe/Samara");
+    assert_eq!(act_zone(local, Some("МСК+1"), samara).as_deref(), samara);
+}
+
+#[test]
+fn cancellation_matches_the_previous_day_and_checks_any_explicit_time() {
+    let mut histories = [basis(true)];
+    let mut text = legalflow_pdf::read(PDF).unwrap();
+    let f = &mut text.findings[0];
+    f.kind = Kind::Cancel;
+    f.day = f.previous.take();
+    f.at = Some("10:00:00".parse().unwrap());
+    f.quote = "Отменить ранее назначенное на 28.01.2030 в 10:00 судебное заседание.".into();
+    assert_review(&histories, &text);
+    text.findings[0].at = None;
+    text.findings[0].quote = "Судебное заседание 28.01.2030 отменить.".into();
+    let events = BTreeSet::from(["a41".into()]);
+    let matched = document(&events)
+        .reconcile(&text, &[row()], &histories)
+        .unwrap();
+    let record = matched.record().clone();
+    assert_eq!(record.decision, Some(Decision::Cancelled {}));
+    histories[0].apply(Entry::Sourced(record)).unwrap();
+    let now = "2030-01-15T12:00:00Z".parse().unwrap();
+    assert_eq!(histories[0].hearing().status(), Status::Cancelled);
+    assert!(histories[0].hearing().calendar(now).is_none());
+}

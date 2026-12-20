@@ -65,7 +65,7 @@ jobs:
           "LEGALFLOW_PDFTOTEXT=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           "LEGALFLOW_PYTHON=$((Get-Command python.exe).Source)" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings --force-warn clippy::cognitive_complexity
-      - run: cargo +stable test --workspace --locked --quiet
+      - run: cargo +stable test --workspace --locked --quiet --no-fail-fast
       - run: cargo +stable test --locked -p legalflow-storage --test history measure_restore -- --ignored --nocapture
       - run: cargo +stable build --release --locked -p legalflow
       - if: runner.os == 'Windows'

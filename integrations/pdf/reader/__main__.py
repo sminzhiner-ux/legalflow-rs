@@ -4,20 +4,20 @@ from dataclasses import asdict
 import json
 import sys
 
-from recognition import VIDEO, recognize
+from recognition import CONDITIONAL, VIDEO, recognize
 from language import CASE_NUMBER, different_subjects, normalize
 
 
 def read(raw):
     pages = tuple(raw.removesuffix("\f").split("\f"))
-    if not all(p.strip() for p in pages):
-        return {"warning": "В PDF есть страница без текста. Откройте оригинал."}
     text = normalize(" ".join(pages))
     numbers = sorted(set(CASE_NUMBER.findall(text)))
+    video = bool(VIDEO.search(text))
     return {
         "numbers": numbers,
         "separate": different_subjects(text),
-        "findings": [dict(asdict(f), video=bool(VIDEO.search(text))) for f in recognize(pages)],
+        "findings": [dict(asdict(f), video=video, conditional=f.reason == CONDITIONAL)
+                     for f in recognize(pages)],
     }
 
 

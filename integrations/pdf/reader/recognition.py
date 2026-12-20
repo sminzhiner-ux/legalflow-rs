@@ -27,6 +27,7 @@ class Finding:
     note: tuple[int, str] | None = None
 
 
+CONDITIONAL = "Распоряжение зависит от условия"
 MOSCOW = re.compile(r"\b(?:мск|по москве|московск\w* врем\w*|время московское)\b")
 PLACES = {
     "Самара": r"\b(?:самарск\w* врем\w*|время самарское|время в (?:г\. )?самаре)\b",
@@ -73,7 +74,7 @@ def events(order, previous):
     if order.disputed_note:
         return check("Неясно, относится ли сноска к этому заседанию")
     if order.conditional:
-        return check("Распоряжение зависит от условия")
+        return check(CONDITIONAL)
     if not order.ordered:
         return check("Не найдена резолютивная часть")
     if kind == "conflict":
@@ -152,8 +153,14 @@ def video_notice(pages):
         text = normalize(page)
         if not VIDEO.search(text) or "заседани" not in text:
             continue
-        for clock in HOUR.finditer(text):
-            if not DAY.search(text, max(0, clock.start() - 360), clock.end() + 360):
+        try:
+            moments = [m for m, _ in clocks(text, dates(text))]
+        except ValueError:
+            # При повреждённых реквизитах также можно только попросить сверку.
+            moments = HOUR.finditer(text)
+        for clock in moments:
+            vicinity = text[max(0, clock.start() - 360):clock.end() + 360]
+            if not DAY.search(vicinity) or "заседани" not in vicinity:
                 continue
             # Цитата сохраняет исходный регистр, пробелы и переводы строк.
             for stamp in HOUR.finditer(page.lower()):

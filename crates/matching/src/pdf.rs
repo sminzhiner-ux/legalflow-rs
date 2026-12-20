@@ -44,6 +44,8 @@ pub struct Finding {
     pub note: Option<(u32, String)>,
     #[serde(default)]
     pub video: bool,
+    #[serde(default)]
+    pub conditional: bool,
 }
 
 pub struct Document<'a> {
@@ -82,7 +84,6 @@ impl Matched<'_> {
 const ACT: &str = "Сверьте акт, производство и связь с заседанием.";
 const CASE: &str = "Сверьте номер дела и предмет спора на первой странице оригинала.";
 const UNLINKED: &str = "Не установлена связь с заседанием и порядком актов.";
-const CONDITIONAL: &str = "Распоряжение зависит от условия";
 
 fn number(s: &str) -> String {
     s.to_lowercase().replace('a', "а")
@@ -186,7 +187,7 @@ impl Document<'_> {
         if rows.iter().any(|s| s.session.is_some()) {
             return None;
         }
-        let mut direct = text.findings.iter().filter(|f| !f.conditional());
+        let mut direct = text.findings.iter().filter(|f| !f.conditional);
         let f = direct.next()?;
         if direct.next().is_some() || f.reason.is_some() {
             return None;
@@ -252,7 +253,7 @@ impl Document<'_> {
         if number(&text.numbers[0]) != number(&id.number) {
             return Err(CASE);
         }
-        let mut direct = text.findings.iter().filter(|f| !f.conditional());
+        let mut direct = text.findings.iter().filter(|f| !f.conditional);
         let first = direct.next().or_else(|| text.findings.first());
         let Some(finding) = first else {
             return Err("В тексте не найдено распоряжение о заседании. Проверьте оригинал.");
@@ -297,11 +298,10 @@ impl Document<'_> {
 }
 
 impl Finding {
-    pub fn conditional(&self) -> bool {
-        self.reason.as_deref() == Some(CONDITIONAL)
-    }
-
     fn decision(&self, history: &History, basis: &Record) -> Result<Decision, &str> {
+        if self.conditional {
+            return Err("Назначение зависит от условия. Проверьте, выполнено ли оно.");
+        }
         if let Some(why) = self.reason.as_deref() {
             return Err(why);
         }

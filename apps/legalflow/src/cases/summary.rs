@@ -190,8 +190,13 @@ impl Case {
         req: &Request,
         received: &mut Vec<Receipt>,
     ) -> Result<()> {
-        if self.kad.attempted().max(self.mail.attempted()) > Some(req.as_of)
-            || self.confirmed.iter().any(|c| c.at > req.as_of)
+        let files = matches!(
+            req.action,
+            Action::Inbox | Action::MailFiles | Action::Documents
+        );
+        if files
+            && (self.kad.success().max(self.mail.success()) > Some(req.as_of)
+                || self.confirmed.iter().any(|c| c.at > req.as_of))
         {
             return Ok(());
         }
@@ -201,11 +206,7 @@ impl Case {
             };
             // Повтор файла или письма не выдаёт отдельное задание юриста.
             // При последующей доставке оно пройдёт обычную проверку заново.
-            if matches!(
-                req.action,
-                Action::Inbox | Action::MailFiles | Action::Documents
-            ) && matches!(tx.entry(&id, job)?, Entry::Edit(_))
-            {
+            if files && matches!(tx.entry(&id, job)?, Entry::Edit(_)) {
                 continue;
             }
             let (history, attempts) = tx.hearing(&id)?;
@@ -234,7 +235,10 @@ impl Case {
                 chat: req.chat.clone(),
             };
             let mut message = notifications::message(&context, hearing, &title);
-            if date.is_some() && !calendar_due(tx, hearing, &attempts, req.as_of)? {
+            if date.is_some()
+                && hearing.resolved_by_act()
+                && !calendar_due(tx, hearing, &attempts, req.as_of)?
+            {
                 message.ics = None;
                 date = None;
             }
