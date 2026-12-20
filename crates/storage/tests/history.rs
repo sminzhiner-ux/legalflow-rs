@@ -299,13 +299,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 12] {
+    for version in [0, 13] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=12"
+            "PRAGMA user_version=13"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();

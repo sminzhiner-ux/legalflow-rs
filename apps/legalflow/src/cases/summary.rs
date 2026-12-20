@@ -6,6 +6,7 @@ use legalflow_hearings::{Hearing, Identity, Slot, Source, Status};
 use legalflow_matching::{Entry, History, Link};
 use legalflow_storage::{Attempt, CaseSession, Outcome};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 // В журнале версии 6 сохранена подпись даты. Уточнение зала не меняет время.
@@ -189,17 +190,12 @@ impl Case {
         tx: &CaseSession<'_>,
         req: &Request,
         received: &mut Vec<Receipt>,
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<String>> {
+        let mut sent = BTreeSet::new();
         let files = matches!(
             req.action,
             Action::Inbox | Action::MailFiles | Action::Documents
         );
-        if files
-            && (self.kad.success().max(self.mail.success()) > Some(req.as_of)
-                || self.confirmed.iter().any(|c| c.at > req.as_of))
-        {
-            return Ok(());
-        }
         for id in self.hearings(tx)? {
             let Some(&job) = tx.pending(&id)?.last() else {
                 continue;
@@ -211,12 +207,13 @@ impl Case {
             }
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
-            if (req.action != Action::Inbox && self.archive.awaiting_text(&history))
-                || history.records().any(|(r, _)| r.received_at > req.as_of)
-                || hearing
-                    .revisions()
-                    .iter()
-                    .any(|r| r.edit.edited_at > req.as_of)
+            if (!files && self.archive.awaiting_text(&history))
+                || files
+                    && (history.records().any(|(r, _)| r.received_at > req.as_of)
+                        || hearing
+                            .revisions()
+                            .iter()
+                            .any(|r| r.edit.edited_at > req.as_of))
             {
                 continue;
             }
@@ -250,7 +247,8 @@ impl Case {
                 date.as_deref(),
             )?;
             received.push(req.receipt(message.text, message.ics.into_iter().collect()));
+            sent.insert(context.hearing.hearing_id);
         }
-        Ok(())
+        Ok(sent)
     }
 }

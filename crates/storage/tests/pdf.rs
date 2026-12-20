@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+const CARD: &str = r#"{"source":"КАД"}"#;
+const CHECKED: &str = r#"{"source":"PDF"}"#;
+
 fn version(path: &Path) -> u32 {
     Connection::open(path)
         .unwrap()
@@ -44,7 +47,7 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
         db.record(&id, 2, &entries[1]).unwrap();
         let tx = db.case_session().unwrap();
         tx.retire(&id).unwrap();
-        tx.save(&id.key(), "КАД").unwrap();
+        tx.save(&id.key(), CARD).unwrap();
     }
     {
         let sql = Connection::open(&path).unwrap();
@@ -86,7 +89,7 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
     {
         let mut db = Store::open(&path).unwrap();
         let tx = db.case_session().unwrap();
-        tx.put(&id.key(), "PDF").unwrap();
+        tx.put(&id.key(), CHECKED).unwrap();
         let failure = tx.record_text(&matched, true).unwrap_err();
         assert!(failure.to_string().contains("stop"));
     }
@@ -100,18 +103,18 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
         let mut db = Store::open(&path).unwrap();
         let tx = db.case_session().unwrap();
         if attempt == 0 {
-            assert_eq!(tx.load(&id.key()).unwrap().as_deref(), Some("КАД"));
+            assert_eq!(tx.load(&id.key()).unwrap().as_deref(), Some(CARD));
             assert!(tx.pending(&id).unwrap().is_empty());
             assert_eq!(tx.hearing(&id).unwrap().0.records().count(), 2);
         }
         tx.record_text(&matched, true).unwrap();
         assert_eq!(tx.pending(&id).unwrap().len(), 1);
         assert_eq!(tx.hearing(&id).unwrap().0.records().count(), 3);
-        tx.save(&id.key(), "PDF").unwrap();
+        tx.save(&id.key(), CHECKED).unwrap();
     }
     assert_eq!(time(&path, &id), "20300128T080000Z");
     let mut db = Store::open(&path).unwrap();
     let tx = db.case_session().unwrap();
-    assert_eq!(tx.load(&id.key()).unwrap().as_deref(), Some("PDF"));
+    assert_eq!(tx.load(&id.key()).unwrap().as_deref(), Some(CHECKED));
     assert_eq!(tx.pending(&id).unwrap().len(), 1);
 }

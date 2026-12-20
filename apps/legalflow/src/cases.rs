@@ -102,6 +102,8 @@ struct Case {
     filings: Vec<legalflow_mail::Filing>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mail_questions: Vec<inbox::questions::Question>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mail_updates: Vec<(String, String)>,
     confirmed: Vec<Confirmation>,
     profile: Profile,
     client: String,
@@ -122,6 +124,7 @@ impl Case {
             archive: documents::Archive::default(),
             filings: Vec::new(),
             mail_questions: Vec::new(),
+            mail_updates: Vec::new(),
             confirmed: Vec::new(),
             profile: profile.clone(),
             client,
@@ -509,6 +512,7 @@ impl Case {
         }
         self.reconcile_pdfs(tx, req.chat.permitted())?;
         if !req.chat.permitted() {
+            self.mail_updates.clear();
             for id in self.hearings(tx)? {
                 tx.retire(&id)?;
             }
@@ -524,14 +528,18 @@ impl Case {
             }
             let date = event.date.format("%d.%m.%Y");
             let text = format!("{}\n{name} · {date} · {}", event.heading(self), event.title);
-            received.push(req.receipt(text, Vec::new()));
+            if req.action == Action::Inbox {
+                self.mail_updates.push((event.id, text));
+            } else {
+                received.push(req.receipt(text, Vec::new()));
+            }
         }
         // Вложения этого же приёма могут уточнить часы. Задания уже в
         // транзакции. Перед выдачей перечитаем итог по всем источникам.
         if req.action == Action::Inbox {
             return Ok(());
         }
-        self.deliver(tx, req, received)
+        self.deliver(tx, req, received).map(|_| ())
     }
 }
 

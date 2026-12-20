@@ -262,11 +262,35 @@ impl Case {
         request: &Request,
         received: &mut Vec<Receipt>,
     ) -> Result<Value> {
-        let start = received.len();
-        if !request.background && request.chat.permitted() {
-            self.deliver(tx, request, received)?;
+        if request.background
+            || self.kad.success().max(self.mail.success()) > Some(request.as_of)
+            || self.confirmed.iter().any(|c| c.at > request.as_of)
+        {
+            return self.view(tx, request.as_of, false);
         }
-        if received.len() != start {
+        let start = received.len();
+        let updates = std::mem::take(&mut self.mail_updates);
+        if request.chat.permitted() {
+            let mut timing = Vec::new();
+            let sent = self.deliver(tx, request, &mut timing)?;
+            for (event, text) in &updates {
+                // Для того же акта уже будет адресное предупреждение
+                // вместо отдельной общей новости о его поступлении.
+                let included = self.archive.entries.iter().any(|doc| {
+                    &doc.event == event
+                        && doc
+                            .pdf
+                            .as_ref()
+                            .and_then(|p| p.affected.as_ref().or(p.hearing.as_ref()))
+                            .is_some_and(|id| sent.contains(id))
+                });
+                if !included {
+                    received.push(request.receipt(text.clone(), Vec::new()));
+                }
+            }
+            received.extend(timing);
+        }
+        if !updates.is_empty() || received.len() != start {
             self.put(tx, request, &received[start..])?;
         }
         self.view(tx, request.as_of, false)

@@ -230,6 +230,7 @@ fn no_order_until_the_saved_act_is_linked_to_a_hearing() {
     assert_eq!(case["plan"], json!([]));
     assert_eq!(case["hearing_review"][0]["calendar"], false);
     assert_eq!(case["hearing_review"][0]["evidence"][0]["index"], 1);
+    assert_eq!(unlinked["received"].as_array().unwrap().len(), 1);
     let warning = &unlinked["received"][0];
     assert_eq!(warning["files"], json!([]));
     assert!(warning["text"].as_str().unwrap().contains("28.01.2030"));
@@ -359,6 +360,10 @@ fn archived_attachment_is_recovered_and_read_without_mail_or_a_card_request() {
     let mut docs = inbox();
     docs["query"] = json!(key);
     docs["action"] = json!("documents");
+    docs["as_of"] = json!("2030-01-15T09:00:00Z");
+    let earlier = run(root, &docs);
+    assert_eq!(earlier["received"], json!([]));
+    assert_eq!(earlier["calls"], json!([]));
     docs["as_of"] = json!("2030-01-15T12:00:00Z");
     let result = run(root, &docs);
     assert_eq!(result["calls"], json!([]));

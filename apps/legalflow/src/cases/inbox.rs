@@ -3,6 +3,8 @@
 mod batch;
 pub(super) mod questions;
 mod resolve;
+#[cfg(test)]
+mod tests;
 
 use super::{Action, Case, Page, Receipt, Request, Result, Source, Store};
 use batch::{Item, Outcome};
