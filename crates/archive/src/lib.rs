@@ -21,6 +21,37 @@ impl Original {
     pub fn matches(&self, data: &[u8]) -> bool {
         self.size == data.len() as u64 && self.sha256 == checksum(data)
     }
+
+    /// Возвращаем именно проверенные байты. Не доверяем сохранённому имени,
+    /// размеру, переходам к родителю и ссылкам из папки дела.
+    pub fn read_verified(&self, root: &Path) -> io::Result<Vec<u8>> {
+        if self.size > 32 * 1024 * 1024 {
+            return Err(invalid());
+        }
+        directory(root)?;
+        let mut path = root.to_owned();
+        let mut parts = self.path.components().peekable();
+        while let Some(part) = parts.next() {
+            let Component::Normal(name) = part else {
+                return Err(invalid());
+            };
+            path.push(name);
+            if parts.peek().is_some() {
+                directory(&path)?;
+            }
+        }
+        if regular(&path)?.len() != self.size || path.canonicalize()? != path {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(self.size + 1)
+            .read_to_end(&mut bytes)?;
+        if !self.matches(&bytes) {
+            return Err(invalid());
+        }
+        Ok(bytes)
+    }
 }
 
 pub struct Plan {

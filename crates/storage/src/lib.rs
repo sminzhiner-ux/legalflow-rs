@@ -59,7 +59,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (id, 1..=11) if id == expected => {}
+            (id, 1..=12) if id == expected => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -105,10 +105,10 @@ impl Store {
         if writable && version < 10 {
             tx.execute_batch(include_str!("mail.sql"))?;
         }
-        if writable && version < 11 {
-            // Меняется содержимое карточек. Старый код при записи потерял бы
-            // статус подачи и не смог бы восстановить вложение целого письма.
-            tx.pragma_update(None, "user_version", 11)?;
+        if writable && version < 12 {
+            // В тех же карточках храним статусы подачи (11) и основания
+            // из PDF (12). Прежняя программа потеряла бы их при записи.
+            tx.pragma_update(None, "user_version", 12)?;
         }
         tx.commit()?;
         Ok(Self(db))

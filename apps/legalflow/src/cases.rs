@@ -424,11 +424,14 @@ impl Request {
             }
             return self.failed(tx, saved, reason);
         }
+        let mut view = case.view(self.as_of, false);
+        case.add_plan(&tx, self.as_of, &mut view)?;
         case.save(tx, self, received)?;
         if self.action == Action::Open && case.mode != Some(Mode::Monitor) {
             return Ok(self.preview(card, Some(case)));
         }
-        Ok(case.view(self.as_of, false))
+        view["confirmed"] = json!(case.confirmed);
+        Ok(view)
     }
 }
 
@@ -501,6 +504,7 @@ impl Case {
             }
             self.profile = profile;
         }
+        self.reconcile_pdfs(tx)?;
         if !req.chat.permitted() {
             for id in self.hearings(tx)? {
                 tx.retire(&id)?;
@@ -518,6 +522,11 @@ impl Case {
             let date = event.date.format("%d.%m.%Y");
             let text = format!("{}\n{name} · {date} · {}", event.heading(self), event.title);
             received.push(req.receipt(text, Vec::new()));
+        }
+        // Вложения этого же приёма могут уточнить часы. Задания уже в
+        // транзакции. Перед выдачей перечитаем итог по всем источникам.
+        if req.action == Action::Inbox {
+            return Ok(());
         }
         self.deliver(tx, req, received)
     }
@@ -556,7 +565,10 @@ pub fn run(
     if matches!(req.action, Action::Inbox | Action::MailFiles) {
         return Err("Укажите каталог учебного ящика.".into());
     }
-    if pages.is_some() == req.cards.is_some() || (pages.is_some() && req.action == Action::Mail) {
+    let saved = req.action == Action::Documents && pages.is_none() && req.cards.is_none();
+    if !saved
+        && (pages.is_some() == req.cards.is_some() || (pages.is_some() && req.action == Action::Mail))
+    {
         return Err("Укажите один источник. Для почты нужен учебный JSON.".into());
     }
     req.pages = pages;

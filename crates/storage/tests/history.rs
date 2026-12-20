@@ -530,7 +530,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 11)] {
+    for (file, expected) in [(&copy, 2), (&path, 12)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))

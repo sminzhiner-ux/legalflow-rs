@@ -3,10 +3,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-#[path = "common/sample.rs"]
-mod sample;
 #[path = "inbox/pdf.rs"]
 mod pdf;
+#[path = "common/sample.rs"]
+mod sample;
 
 fn example() -> Value {
     serde_json::from_str(include_str!("../../../examples/case.json")).unwrap()

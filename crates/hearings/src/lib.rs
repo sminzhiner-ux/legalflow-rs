@@ -2,8 +2,10 @@
 //! Сопоставление актов разных источников выполняется до передачи сюда.
 mod calendar;
 mod review;
+mod zone;
 
 pub use review::{Action, Edit, Revision};
+pub use zone::act_zone;
 
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;

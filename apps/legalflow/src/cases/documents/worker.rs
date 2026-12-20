@@ -70,7 +70,6 @@ impl Request {
         let (expected, limit) = self.batch.unwrap_or((generation, count));
         if generation != expected
             || limit > count
-            || (self.pages.is_none() && mailbox.is_none())
             || lock.is_none()
         {
             return Ok(case.view(self.as_of, false));
@@ -113,6 +112,9 @@ impl Request {
                     }
                 }
             }
+            if self.pages.is_none() && mailbox.is_none() {
+                continue;
+            }
             let attachment = doc
                 .mail
                 .as_ref()
@@ -152,12 +154,28 @@ impl Request {
             }
         }
         let tx = store.case_session()?;
-        let current = Case::read(&tx, &self.query)?.ok_or(DISK)?;
-        let mut view = current.view(self.as_of, false);
+        let Some(snapshot) = batch.current(&tx, &self.query)? else {
+            return Ok(json!({"superseded": true}));
+        };
+        tx.finish()?;
+        let results = snapshot.archive.read_saved(&batch.root, batch.count);
+        let tx = store.case_session()?;
+        let Some(mut current) = batch.current(&tx, &self.query)? else {
+            return Ok(json!({"superseded": true}));
+        };
+        current.archive.attach(results, batch.count);
+        current.reconcile_pdfs(&tx)?;
+        current.put(&tx, self, &[])?;
+        if mailbox.is_some() {
+            tx.finish()?;
+            return Ok(Value::Null);
+        }
+        let mut view = current.finish_files(&tx, self, received)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
             view["pause"] = json!(PAUSED);
         }
+        tx.finish()?;
         Ok(view)
     }
 
@@ -276,6 +294,7 @@ mod tests {
         let folder = "01 Первая инстанция";
         for id in ["a40", "a41"] {
             case.archive.entries.push(Document {
+                pdf: None,
                 mail: None,
                 title: title.into(),
                 event: id.into(),

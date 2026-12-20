@@ -1,0 +1,13 @@
+[package]
+name = "legalflow-pdf"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+legalflow-matching = { path = "../../crates/matching" }
+serde_json = "1"
+tempfile.workspace = true

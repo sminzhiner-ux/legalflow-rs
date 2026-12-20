@@ -55,6 +55,24 @@ impl CaseSession<'_> {
         Ok(apply_check(&self.0, id, check)?.0)
     }
 
+    /// Одна запись о тексте на акт и отпечаток. Не занимает позиции
+    /// в независимых потоках КАД, почты и ручных решений.
+    pub fn record_text(&self, matched: &legalflow_matching::pdf::Matched<'_>) -> Result<()> {
+        let id = matched.id;
+        let record = &matched.record;
+        let (mut history, total) = restore(&self.0, id, &id.key())?;
+        if history.records().any(|(r, _)| {
+            r.source == Source::ActText && r.record_id == record.record_id
+        }) {
+            return Ok(());
+        }
+        let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
+        let entry = Entry::Sourced(record.clone());
+        let payload = serde_json::to_string(&entry)?;
+        super::save(&self.0, id, &mut history, next, &entry, &payload)?;
+        Ok(())
+    }
+
     /// Сохраняем причину сверки в том же журнале, что и акты. Позиции
     /// записей источника и ручных правок при этом не сдвигаются.
     /// Возвращаем признак появления новой записи в журнале.

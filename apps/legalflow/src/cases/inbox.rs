@@ -120,7 +120,7 @@ impl Request {
                 &mut results,
             )?;
         }
-        // Приём зафиксирован. Повтор файла не меняет историю или уведомления.
+        // Приём зафиксирован. Теперь можно прочитать оригиналы вне транзакции.
         let tx = store.case_session()?;
         let cases = active(&tx)?;
         tx.finish()?;
@@ -135,11 +135,17 @@ impl Request {
                 &mut received,
                 Some(&mut mailbox),
             );
-            let view = result.unwrap_or_else(|_| {
-                let mut view = case.view(self.as_of, false);
+            let tx = store.case_session()?;
+            let mut current = Case::read(&tx, &self.query)?.ok_or("Не найдено дело")?;
+            let mut view = current.finish_files(&tx, self, &mut received)?;
+            if result.is_err() {
                 view["archive_error"] = json!("Не удалось завершить получение оригиналов.");
-                view
-            });
+            }
+            if let Some(since) = tx.paused_since()? {
+                view["paused_since"] = json!(since);
+                view["pause"] = json!(super::schedule::PAUSED);
+            }
+            tx.finish()?;
             views.push(view);
         }
         received.extend(self.alerts(&mut store)?);

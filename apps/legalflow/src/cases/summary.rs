@@ -2,9 +2,10 @@
 use super::{Case, Receipt, Request, Result};
 use crate::notifications::{self, Context};
 use chrono::{DateTime, Utc};
-use legalflow_hearings::{Hearing, Identity, Slot, Status};
+use legalflow_hearings::{Hearing, Identity, Slot, Source, Status};
 use legalflow_matching::{History, Link};
 use legalflow_storage::{Attempt, CaseSession, Outcome};
+use serde_json::{Value, json};
 use std::fmt::Write;
 
 // В журнале версии 6 сохранена подпись даты. Уточнение зала не меняет время.
@@ -49,6 +50,46 @@ pub(super) fn calendar_due(
 }
 
 impl Case {
+    pub(super) fn add_plan(
+        &self,
+        tx: &CaseSession<'_>,
+        now: DateTime<Utc>,
+        view: &mut Value,
+    ) -> Result<()> {
+        let mut plan = Vec::new();
+        let mut review = Vec::new();
+        for id in self.hearings(tx)? {
+            let (history, _) = tx.hearing(&id)?;
+            let hearing = history.hearing();
+            let mut details = String::new();
+            notifications::explain(&mut details, hearing, now);
+            if hearing.order_warning().is_some() || hearing.status() == Status::Review {
+                review.push(json!({
+                    "hearing": id.hearing_id, "reason": hearing.order_warning(),
+                    "details": details, "calendar": false,
+                }));
+            } else if let Some(slot) = hearing.upcoming(now) {
+                let basis = if hearing.selected().is_some() {
+                    "Время подтверждено юристом"
+                } else if hearing.current_facts().any(|(_, _, s)| s == Source::ActText) {
+                    "Время по тексту определения"
+                } else if hearing.current_facts().any(|(_, _, s)| s == Source::Kad) {
+                    "По данным КАД"
+                } else {
+                    "По данным почты"
+                };
+                plan.push(json!({
+                    "hearing": id.hearing_id, "time": slot.label(), "start": slot.start,
+                    "basis": basis, "details": details, "calendar": hearing.calendar_slot(now).is_some(),
+                }));
+            }
+        }
+        plan.sort_by(|a, b| a["start"].as_str().cmp(&b["start"].as_str()));
+        view["plan"] = json!(plan);
+        view["hearing_review"] = json!(review);
+        Ok(())
+    }
+
     pub fn deadlines(&self) -> Vec<String> {
         self.profile
             .deadlines

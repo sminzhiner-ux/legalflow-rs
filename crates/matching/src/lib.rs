@@ -1,5 +1,6 @@
 //! Сопоставление подготовленных записей в пределах одного заседания.
 mod checks;
+pub mod pdf;
 pub use checks::{Check, Progress};
 
 use chrono::{DateTime, NaiveDate, Utc};

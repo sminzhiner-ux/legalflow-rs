@@ -147,6 +147,7 @@ impl Request {
                 && case.mode == Some(Mode::Monitor)
             {
                 let mut view = case.view(self.as_of, case.behind(round));
+                case.add_plan(&tx, self.as_of, &mut view)?;
                 if view["gap"].is_object() && paused.is_some() {
                     view["pause"] = json!(PAUSED);
                 }
