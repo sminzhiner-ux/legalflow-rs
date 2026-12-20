@@ -3,6 +3,7 @@
 from datetime import time
 import unittest
 
+from extract import recognize
 from measure import assess
 from test_notices import AT, NEW, OLD, ORDER, SET, PageExamples
 
@@ -33,6 +34,25 @@ class ArchiveForms(PageExamples, unittest.TestCase):
                      "Известить о времени рассмотрения. Представить документы до 30.01.2030 в 16:00."):
             for found, _ in self.results(ORDER + line):
                 self.assertEqual(found, [])
+
+    def test_incomplete_service_repeats_the_same_appointment(self):
+        order = ORDER + "1. " + SET + " (время московское) в зале 7.\n2. "
+        for notice in (NOTICE, NOTICE.replace(" (время московское)", "")):
+            found = recognize((order + notice,))
+            self.assertEqual(len(found), 1)
+            event = found[0]
+            self.assertEqual((event.kind, event.day, event.at, event.zone, event.room),
+                             ("set", NEW, AT, "Москва", "7"))
+            self.assertIn(SET, event.quote)
+
+    def test_same_clock_does_not_identify_an_appointment(self):
+        direct = "1. " + SET + " (время московское)."
+        for other in (FIRST, DEFER, direct.replace("время московское", "МСК+1"),
+                      direct.replace("30.01.2030", "28.01.2030")):
+            found = recognize((ORDER + other + "\n2. " + NOTICE,))
+            self.assertEqual(len(found), 2)
+        separate = recognize((ORDER + direct + "\n2. " + SET + ".",))
+        self.assertEqual(len(separate), 2)
 
     def test_service_is_not_a_new_date_without_an_order(self):
         for found, _ in self.results("Ранее суд поручил " + NOTICE):

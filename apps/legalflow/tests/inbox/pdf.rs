@@ -189,7 +189,14 @@ fn continuation_comes_from_page_two_with_an_explicit_offset() {
     assert_eq!(finding.at.unwrap().to_string(), "16:00:00");
     assert_eq!(finding.zone.as_deref(), Some("МСК+1"));
     assert_eq!(finding.room.as_deref(), Some("3.02"));
-    assert!(finding.quote.contains("будет продолжено"));
+    let quote = finding.quote.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        quote,
+        concat!(
+            "Объявить перерыв в судебном заседании. ",
+            "Судебное заседание будет продолжено 30 января 2030 года в 16:00 (МСК+1) в зале 3.02."
+        )
+    );
 
     let tmp = setup();
     let root = tmp.path();
@@ -201,14 +208,31 @@ fn continuation_comes_from_page_two_with_an_explicit_offset() {
     source["room"] = Value::Null;
     run(root, &card);
     let result = run(root, &inbox());
+    assert_eq!(result["cases"][0]["plan"].as_array().unwrap().len(), 1);
     let plan = &result["cases"][0]["plan"][0];
     assert_eq!(plan["start"], "2030-01-30T12:00:00Z");
-    assert!(plan["time"].as_str().unwrap().contains("16:00"));
-    assert!(plan["time"].as_str().unwrap().contains("зал 3.02"));
-    assert_eq!(plan["evidence"][0]["findings"][0]["kind"], "break");
-    let file = result["received"][0]["files"][0].as_str().unwrap();
+    let facts = &plan["evidence"][0]["findings"];
+    assert_eq!(facts.as_array().unwrap().len(), 1);
+    assert_eq!(facts[0]["kind"], "break");
+    assert_eq!(facts[0]["page"], 2);
+    assert_eq!(facts[0]["quote"], finding.quote);
+    assert_eq!(facts[0]["zone"], "МСК+1");
+    assert_eq!(result["received"].as_array().unwrap().len(), 1);
+    let message = &result["received"][0];
+    let label = plan["time"].as_str().unwrap();
+    for part in ["30.01.2030 16:00", "UTC+04:00", "15:00 МСК", "зал 3.02"] {
+        assert!(label.contains(part), "{label}");
+    }
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains(label) && text.contains("стр. 2"), "{text}");
+    assert_eq!(message["files"].as_array().unwrap().len(), 1);
+    let file = message["files"][0].as_str().unwrap();
     assert_eq!(field(file, "DTSTART:"), "20300130T120000Z");
-    assert_eq!(field(&export(root).unwrap(), "UID:"), field(file, "UID:"));
+    assert!(field(file, "LOCATION:").contains("зал 3.02"));
+    let downloaded = export(root).unwrap();
+    for key in ["DTSTART:", "LOCATION:", "UID:", "SEQUENCE:"] {
+        assert_eq!(field(&downloaded, key), field(file, key));
+    }
     assert_eq!(run(root, &inbox())["received"], json!([]));
 }
 

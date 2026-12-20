@@ -106,6 +106,29 @@ fn assert_review(histories: &[History], text: &Text) {
 }
 
 #[test]
+fn one_linked_appointment_keeps_its_known_room_and_zone() {
+    let mut histories = [basis(false)];
+    let mut text = legalflow_pdf::read(PDF).unwrap();
+    let finding = &mut text.findings[0];
+    finding.at = Some("10:00:00".parse().unwrap());
+    finding.zone = None;
+    finding.room = None;
+    let events = BTreeSet::from(["a41".into()]);
+    let result = document(&events)
+        .reconcile(&text, &[row()], &histories)
+        .unwrap();
+    assert!(result.warning.is_none());
+    let record = result.record().clone();
+    histories[0].apply(Entry::Sourced(record)).unwrap();
+    let now = "2030-01-15T12:00:00Z".parse().unwrap();
+    let file = histories[0].hearing().calendar(now).unwrap();
+    assert_eq!(file.matches("BEGIN:VEVENT").count(), 1);
+    assert!(file.contains("DTSTART:20300130T070000Z"));
+    assert!(file.contains("SEQUENCE:3\r\n"));
+    assert!(file.contains("зал 7"));
+}
+
+#[test]
 fn no_zone_no_time_and_two_different_hours_require_review() {
     let histories = [basis(false)];
     let text = legalflow_pdf::read(PDF).unwrap();
@@ -117,6 +140,9 @@ fn no_zone_no_time_and_two_different_hours_require_review() {
     assert_review(&histories, &unknown);
     let mut more = text.clone();
     more.findings.push(text.findings[0].clone());
+    more.findings[1].room = None;
+    more.findings[1].zone = None;
+    assert_review(&histories, &more);
     more.findings[1].at = Some("10:00:00".parse().unwrap());
     assert_review(&histories, &more);
     let local = "2030-01-30T11:00:00".parse().unwrap();
