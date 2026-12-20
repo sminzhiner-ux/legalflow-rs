@@ -189,7 +189,11 @@ fn continuation_comes_from_page_two_with_an_explicit_offset() {
     assert_eq!(finding.at.unwrap().to_string(), "16:00:00");
     assert_eq!(finding.zone.as_deref(), Some("МСК+1"));
     assert_eq!(finding.room.as_deref(), Some("3.02"));
-    let quote = finding.quote.split_whitespace().collect::<Vec<_>>().join(" ");
+    let quote = finding
+        .quote
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert_eq!(
         quote,
         concat!(

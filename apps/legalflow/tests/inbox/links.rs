@@ -108,23 +108,27 @@ fn assert_review(histories: &[History], text: &Text) {
 #[test]
 fn one_linked_appointment_keeps_its_known_room_and_zone() {
     let mut histories = [basis(false)];
-    let mut text = legalflow_pdf::read(PDF).unwrap();
-    let finding = &mut text.findings[0];
-    finding.at = Some("10:00:00".parse().unwrap());
+    let text = legalflow_pdf::read(PDF).unwrap();
+    let mut partial = text.clone();
+    let finding = &mut partial.findings[0];
     finding.zone = None;
     finding.room = None;
+    finding.quote = finding.quote.replace(" по Москве, зал 7", "");
     let events = BTreeSet::from(["a41".into()]);
-    let result = document(&events)
-        .reconcile(&text, &[row()], &histories)
-        .unwrap();
-    assert!(result.warning.is_none());
-    let record = result.record().clone();
-    histories[0].apply(Entry::Sourced(record)).unwrap();
+    let mut doc = document(&events);
+    for (digest, reading) in [("romashka", &text), ("partial", &partial)] {
+        doc.digest = digest;
+        let result = doc.reconcile(reading, &[row()], &histories).unwrap();
+        assert!(result.warning.is_none());
+        let record = result.record().clone();
+        let change = histories[0].apply(Entry::Sourced(record)).unwrap();
+        assert_eq!(change.is_some(), digest == "romashka");
+    }
     let now = "2030-01-15T12:00:00Z".parse().unwrap();
     let file = histories[0].hearing().calendar(now).unwrap();
     assert_eq!(file.matches("BEGIN:VEVENT").count(), 1);
-    assert!(file.contains("DTSTART:20300130T070000Z"));
-    assert!(file.contains("SEQUENCE:3\r\n"));
+    assert!(file.contains("DTSTART:20300130T080000Z"));
+    assert!(file.contains("SEQUENCE:4\r\n"));
     assert!(file.contains("зал 7"));
 }
 

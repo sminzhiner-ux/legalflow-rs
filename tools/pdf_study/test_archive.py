@@ -47,12 +47,22 @@ class ArchiveForms(PageExamples, unittest.TestCase):
 
     def test_same_clock_does_not_identify_an_appointment(self):
         direct = "1. " + SET + " (время московское)."
-        for other in (FIRST, DEFER, direct.replace("время московское", "МСК+1"),
+        preliminary = FIRST[:-1] + " (время московское)."
+        for other in (preliminary, DEFER, direct.replace("время московское", "МСК+1"),
                       direct.replace("30.01.2030", "28.01.2030")):
             found = recognize((ORDER + other + "\n2. " + NOTICE,))
             self.assertEqual(len(found), 2)
         separate = recognize((ORDER + direct + "\n2. " + SET + ".",))
         self.assertEqual(len(separate), 2)
+
+    def test_service_cannot_resolve_competing_orders_or_conflicting_rooms(self):
+        direct = "1. " + SET + " (время московское) в зале 7."
+        other = direct.replace("1. ", "2. ").replace("зале 7", "зале 8")
+        room = NOTICE[:-1] + " в зале 8."
+        self.assertEqual(len(recognize((ORDER + direct + "\n2. " + room,))), 2)
+        competing = ORDER + direct + "\n" + other + "\n3. " + NOTICE
+        self.assertEqual(len(recognize((competing,))), 3)
+        self.assertEqual(len(recognize((ORDER + SET + ".\n2. " + NOTICE,))), 2)
 
     def test_service_is_not_a_new_date_without_an_order(self):
         for found, _ in self.results("Ранее суд поручил " + NOTICE):

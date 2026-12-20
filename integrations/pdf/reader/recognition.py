@@ -123,6 +123,35 @@ def events(order, previous):
             for _, moment in times or [(None, None)]]
 
 
+PRELIMINARY = re.compile(r"\bпредварительн\w* (?:судебн\w* )?заседани\w*\b")
+
+
+def without_repeated_service(found, pages):
+    """Поручение известить лиц может сокращённо повторять одно назначение суда."""
+    direct, notices = {}, {}
+    for i, f in enumerate(found):
+        if f.kind != "set" or f.reason or f.day is None or f.at is None:
+            continue
+        text = normalize(f.quote)
+        key = f.day, f.at, bool(PRELIMINARY.search(text))
+        if SERVICE.match(text):
+            notices[i] = key
+        else:
+            direct.setdefault(key, []).append(f)
+    if not notices or not direct or different_subjects(normalize(" ".join(pages))):
+        return found
+    repeats = set()
+    for i, key in notices.items():
+        matches = direct.get(key, [])
+        if len(matches) != 1:
+            continue
+        # Не теряем дополнительные или противоречивые сведения из извещения.
+        notice, order = found[i], matches[0]
+        if notice.zone in (None, order.zone) and notice.room in (None, order.room):
+            repeats.add(i)
+    return [f for i, f in enumerate(found) if i not in repeats]
+
+
 def recognize(pages: tuple[str, ...], *, dictionary=True) -> list[Finding]:
     orders = list(instructions(pages, dictionary))
     previous = None
@@ -131,17 +160,7 @@ def recognize(pages: tuple[str, ...], *, dictionary=True) -> list[Finding]:
     found = [event for order in orders for event in events(order, previous)]
     if not found:
         found = list(video_notice(pages))
-    # Поручение о вручении того же извещения не удваивает назначение.
-    if len(found) > 1 and any(SERVICE.match(normalize(f.quote)) for f in found):
-        if not different_subjects(normalize(" ".join(pages))):
-            def appointment(f):
-                return f.kind, f.day, f.at, f.zone, f.room
-
-            scheduled = {appointment(f) for f in found
-                         if not f.reason and not SERVICE.match(normalize(f.quote))}
-            return [f for f in found if not SERVICE.match(normalize(f.quote))
-                    or appointment(f) not in scheduled]
-    return found
+    return without_repeated_service(found, pages) if len(found) > 1 else found
 
 
 VIDEO = re.compile(r"\b(?:вкс|видео[\s-]*(?:конференц|связ)\w*)")
