@@ -61,9 +61,10 @@ impl CaseSession<'_> {
         let id = matched.id;
         let record = &matched.record;
         let (mut history, total) = restore(&self.0, id, &id.key())?;
-        if history.records().any(|(r, _)| {
-            r.source == Source::ActText && r.record_id == record.record_id
-        }) {
+        if history
+            .records()
+            .any(|(r, _)| r.source == Source::ActText && r.record_id == record.record_id)
+        {
             return Ok(());
         }
         let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
@@ -110,6 +111,15 @@ impl CaseSession<'_> {
 
     pub fn pending(&self, id: &Identity) -> Result<Vec<i64>> {
         delivery::pending(&self.0, &id.key())
+    }
+
+    pub fn entry(&self, id: &Identity, job: i64) -> Result<Entry> {
+        let payload: String = self.0.query_row(
+            "SELECT payload FROM reports WHERE hearing=?1 AND id=?2",
+            params![id.key(), job],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_str(&payload)?)
     }
 
     pub fn history_at(&self, id: &Identity, job: i64) -> Result<History> {

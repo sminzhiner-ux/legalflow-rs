@@ -167,9 +167,10 @@ impl Document<'_> {
             finding.page
         );
         let (decision, warning) = match result {
-            Ok(decision) if finding.video && finding.room.is_some() => {
-                (decision, Some("Сверьте зал суда и место участия по видеосвязи."))
-            }
+            Ok(decision) if finding.video && finding.room.is_some() => (
+                decision,
+                Some("Сверьте зал суда и место участия по видеосвязи."),
+            ),
             Ok(decision) => (decision, None),
             Err(reason) => (Decision::Unclear {}, Some(reason)),
         };

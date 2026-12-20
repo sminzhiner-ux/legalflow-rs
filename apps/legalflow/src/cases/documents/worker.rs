@@ -58,7 +58,9 @@ impl Request {
             return Ok(json!({"warning": "Сначала выберите дело."}));
         };
         let Some(root) = case.archive.directory.clone() else {
-            return Ok(case.view(self.as_of, false));
+            let mut view = case.view(self.as_of, false);
+            case.add_plan(&tx, self.as_of, &mut view)?;
+            return Ok(view);
         };
         if let Some(server) = &mailbox
             && case.archive.overlaps(server.directory())
@@ -77,6 +79,7 @@ impl Request {
             count: limit,
         };
         tx.finish()?;
+        let offline = self.pages.is_none() && mailbox.is_none();
         for index in (0..batch.count).rev() {
             let tx = store.case_session()?;
             let Some(current) = batch.current(&tx, &self.query)? else {
@@ -84,7 +87,7 @@ impl Request {
             };
             let doc = current.archive.entries[index].clone();
             tx.finish()?;
-            if doc.folder.is_none() || doc.mail.is_some() != mailbox.is_some() {
+            if doc.folder.is_none() || (!offline && doc.mail.is_some() != mailbox.is_some()) {
                 continue;
             }
             if let Some(file) = &doc.file {
@@ -109,7 +112,7 @@ impl Request {
                     }
                 }
             }
-            if self.pages.is_none() && mailbox.is_none() {
+            if offline {
                 continue;
             }
             let attachment = doc

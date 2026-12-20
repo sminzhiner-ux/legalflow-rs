@@ -1,9 +1,9 @@
 //! Одна сводка по всем заседаниям дела. Доступность файла определяет Hearing.
-use super::{Case, Receipt, Request, Result};
+use super::{Action, Case, Receipt, Request, Result};
 use crate::notifications::{self, Context};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Hearing, Identity, Slot, Source, Status};
-use legalflow_matching::{History, Link};
+use legalflow_matching::{Entry, History, Link};
 use legalflow_storage::{Attempt, CaseSession, Outcome};
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -71,7 +71,10 @@ impl Case {
             } else if let Some(slot) = hearing.upcoming(now) {
                 let basis = if hearing.selected().is_some() {
                     "Время подтверждено юристом"
-                } else if hearing.current_facts().any(|(_, _, s)| s == Source::ActText) {
+                } else if hearing
+                    .current_facts()
+                    .any(|(_, _, s)| s == Source::ActText)
+                {
                     "Время по тексту определения"
                 } else if hearing.current_facts().any(|(_, _, s)| s == Source::Kad) {
                     "По данным КАД"
@@ -185,6 +188,15 @@ impl Case {
             let Some(&job) = tx.pending(&id)?.last() else {
                 continue;
             };
+            // Повтор файла или письма не выдаёт отдельное задание юриста.
+            // При последующей доставке оно пройдёт обычную проверку заново.
+            if matches!(
+                req.action,
+                Action::Inbox | Action::MailFiles | Action::Documents
+            ) && matches!(tx.entry(&id, job)?, Entry::Edit(_))
+            {
+                continue;
+            }
             let (history, attempts) = tx.hearing(&id)?;
             let hearing = history.hearing();
             let Some((title, date)) =

@@ -1,5 +1,7 @@
 //! Те же дело, письмо и определение. В уведомлениях оставляем только реквизиты.
-use super::{example, inbox, run, setup};
+use super::{example, identity, inbox, run, setup};
+use legalflow_hearings::{Source, Status};
+use legalflow_storage::Store;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -20,6 +22,10 @@ fn attachment(root: &Path) {
 }
 
 fn previous(root: &Path, time: &str) -> Value {
+    run(root, &with_move(time))
+}
+
+fn with_move(time: &str) -> Value {
     let mut input = example();
     let rows = input["cards"][0]["kad"]["events"].as_array_mut().unwrap();
     let mut moved = rows.last().unwrap().clone();
@@ -28,7 +34,7 @@ fn previous(root: &Path, time: &str) -> Value {
     moved["hearing"]["order"] = json!(3);
     moved["hearing"]["decision"]["local"] = json!(time);
     rows.push(moved);
-    run(root, &input)
+    input
 }
 
 fn field<'a>(ics: &'a str, name: &str) -> &'a str {
@@ -136,12 +142,121 @@ fn delayed_pdf_cannot_revive_the_old_time() {
     let case = &report["cases"][0];
     assert_eq!(case["plan"], json!([]));
     assert_eq!(case["documents"][1]["pdf"]["hearing"], "session");
-    let mut db = legalflow_storage::Store::read_only(&root.join("db")).unwrap();
-    let history = db.load(&super::identity()).unwrap();
+    let mut db = Store::read_only(&root.join("db")).unwrap();
+    let history = db.load(&identity()).unwrap();
     let now = "2030-01-15T12:00:00Z".parse().unwrap();
     assert!(history.hearing().calendar(now).is_none());
-    assert_eq!(
-        history.hearing().status(),
-        legalflow_hearings::Status::Cancelled
-    );
+    assert_eq!(history.hearing().status(), Status::Cancelled);
+}
+
+#[test]
+fn second_session_on_the_same_day_is_not_moved_by_the_pdf() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    let mut input = with_move("2030-01-30T10:00:00");
+    let other = &mut input["cards"][0]["kad"]["events"][38]["hearing"];
+    other["id"] = json!("second");
+    other["decision"]["local"] = json!("2030-01-30T10:00:00");
+    let start = run(root, &input);
+    assert_eq!(start["received"][0]["files"].as_array().unwrap().len(), 2);
+    let result = run(root, &inbox());
+    assert_eq!(result["received"].as_array().unwrap().len(), 1);
+    let plan = result["cases"][0]["plan"].as_array().unwrap();
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0]["hearing"], "second");
+    assert_eq!(plan[0]["start"], "2030-01-30T07:00:00Z");
+    assert_eq!(plan[1]["hearing"], "session");
+    assert_eq!(plan[1]["start"], "2030-01-30T08:00:00Z");
+}
+
+#[test]
+fn a_repeated_file_after_a_manual_edit_is_not_another_source_of_time() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    previous(root, "2030-01-30T10:00:00");
+    let first = run(root, &inbox());
+    assert_eq!(first["received"].as_array().unwrap().len(), 1);
+    let db = root.join("db");
+    let edit = serde_json::from_value(json!({
+        "act_id":"a41", "edited_at":"2030-01-15T10:30:00Z", "author":"Юрист",
+        "action":{"kind":"manual", "local":"2030-01-30T12:30:00"}
+    }))
+    .unwrap();
+    Store::open(&db)
+        .unwrap()
+        .record(&identity(), 1, &edit)
+        .unwrap();
+    let link = root.join("mail/romashka11/a41");
+    fs::create_dir_all(&link).unwrap();
+    fs::write(link.join("move.pdf"), PDF).unwrap();
+    let mut retry = inbox();
+    retry["action"] = json!("mail_files");
+    retry["as_of"] = json!("2030-01-15T11:00:00Z");
+    let repeat = run(root, &retry);
+    assert_eq!(repeat["received"], json!([]));
+    let case = &repeat["cases"][0];
+    let docs = &case["documents"];
+    assert_eq!(docs[0]["path"], docs[1]["path"]);
+    assert_eq!(docs[0]["pdf"]["hearing"], "session");
+    assert_eq!(case["plan"][0]["start"], "2030-01-30T09:30:00Z");
+    let mut db = Store::read_only(&db).unwrap();
+    let history = db.load(&identity()).unwrap();
+    let texts = history.records().filter(|(r, _)| r.source == Source::ActText);
+    assert_eq!(texts.count(), 1);
+    assert_eq!(history.hearing().revisions().len(), 1);
+    let now = "2030-01-15T12:00:00Z".parse().unwrap();
+    let file = history.hearing().calendar(now).unwrap();
+    assert_eq!(field(&file, "DTSTART:"), "20300130T093000Z");
+}
+
+#[test]
+fn no_order_until_the_saved_act_is_linked_to_a_hearing() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    run(root, &example());
+    let unlinked = run(root, &inbox());
+    let case = &unlinked["cases"][0];
+    assert!(case["documents"][1]["pdf"]["review"].is_string());
+    assert_eq!(case["plan"][0]["start"], "2030-01-28T08:00:00Z");
+    let mut next = with_move("2030-01-30T10:00:00");
+    next["action"] = json!("poll");
+    next["query"] = case["link"].clone();
+    next["as_of"] = json!("2030-01-15T11:00:00Z");
+    let kad = run(root, &next);
+    assert_eq!(kad["received"].as_array().unwrap().len(), 1);
+    let file = kad["received"][0]["files"][0].as_str().unwrap();
+    assert_eq!(field(file, "DTSTART:"), "20300130T080000Z");
+    assert_eq!(kad["documents"][1]["pdf"]["hearing"], "session");
+    assert!(kad["documents"][1]["pdf"]["review"].is_null());
+    assert_eq!(run(root, &next)["received"], json!([]));
+}
+
+#[test]
+fn inconsistent_texts_do_not_issue_even_a_temporary_file() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    previous(root, "2030-01-30T10:00:00");
+    let link = root.join("mail/romashka11/a41");
+    fs::create_dir_all(&link).unwrap();
+    let other = include_bytes!("../../../../examples/pdf-study/recess.pdf");
+    fs::write(link.join("move.pdf"), other).unwrap();
+    let result = run(root, &inbox());
+    assert_eq!(result["received"].as_array().unwrap().len(), 1);
+    let warning = &result["received"][0];
+    assert_eq!(warning["files"], json!([]));
+    assert!(warning["text"].as_str().unwrap().contains("часовой пояс"));
+    let case = &result["cases"][0];
+    assert_eq!(case["plan"], json!([]));
+    assert_eq!(case["hearing_review"][0]["calendar"], false);
+    assert_eq!(run(root, &inbox())["received"], json!([]));
+    let history = Store::read_only(&root.join("db"))
+        .unwrap()
+        .load(&identity())
+        .unwrap();
+    let now = "2030-01-15T12:00:00Z".parse().unwrap();
+    assert!(history.hearing().calendar(now).is_none());
 }

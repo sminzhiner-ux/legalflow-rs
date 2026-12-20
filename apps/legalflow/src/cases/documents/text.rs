@@ -115,9 +115,10 @@ impl Case {
                     let e = &s.event;
                     Row {
                         date: e.date,
-                        section: e.instance.as_ref().map(|i| {
-                            (i.id.as_str(), i.court.as_str(), i.stage.as_str())
-                        }),
+                        section: e
+                            .instance
+                            .as_ref()
+                            .map(|i| (i.id.as_str(), i.court.as_str(), i.stage.as_str())),
                         session: e.hearing.as_ref().map(|h| (h.id.as_str(), h.order)),
                         disputed: s.review.is_some(),
                     }

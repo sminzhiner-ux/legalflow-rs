@@ -137,10 +137,15 @@ impl Request {
             );
             let tx = store.case_session()?;
             let mut current = Case::read(&tx, &self.query)?.ok_or("Не найдено дело")?;
-            let mut view = current.finish_files(&tx, self, &mut received)?;
-            if result.is_err() {
+            let mut view = if result.is_err() {
+                // Оставляем задание в очереди до успешной сверки.
+                let mut view = current.view(self.as_of, false);
+                current.add_plan(&tx, self.as_of, &mut view)?;
                 view["archive_error"] = json!("Не удалось завершить получение оригиналов.");
-            }
+                view
+            } else {
+                current.finish_files(&tx, self, &mut received)?
+            };
             if let Some(since) = tx.paused_since()? {
                 view["paused_since"] = json!(since);
                 view["pause"] = json!(super::schedule::PAUSED);
