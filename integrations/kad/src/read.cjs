@@ -134,6 +134,13 @@ async function card(page) {
         const cards = await load(page);
         return {status: "ok", cards};
     } catch (cause) {
+        // Статус виден до того, как fetch отдаст приложению тело. Пока
+        // запросы уже запрещены, даём странице показать задание поверх истории.
+        if (active.block && active.stage === "history") {
+            const end = Date.now() + 2000;
+            while (active.loading && Date.now() < end) await delay(50);
+            await delay(350);
+        }
         observe(await page.evaluate(inspect, {}).catch(() => null));
         const {block, checkedCard, network} = active;
         if (block) return {status: "blocked", block, cards: checkedCard ? [checkedCard] : []};

@@ -485,6 +485,15 @@ fn thirteen_cards_share_the_session_and_cache_but_not_history() {
     assert_eq!(paused["recovery"]["stage"], "история");
     let text = only(&paused)["text"].as_str().unwrap();
     assert!(text.contains("18:00:00 МСК") && text.contains("11"));
+    let path = saved["documents"][0]["path"].as_str().unwrap();
+    let path = root.join("Дело").join(path);
+    fs::remove_file(&path).unwrap();
+    third["as_of"] = evening["as_of"].clone();
+    let waiting = read(root, &third, "rounds");
+    assert_eq!(waiting["calls"], json!([]));
+    assert!(!path.exists());
+    fs::copy(root.join("original.pdf"), &path).unwrap();
+    assert_eq!(read(root, &third, "rounds")["calls"], json!([]));
     assert_eq!(counts()[4], 1);
     assert_eq!(read(root, &evening, "rounds")["calls"], json!([]));
 
@@ -520,7 +529,7 @@ fn broken_image_is_not_a_captcha() {
 #[test]
 #[ignore = "Отдельный шаг GitHub Actions с Chromium"]
 fn retry_deadline_is_global_but_only_temporary_outage_expires() {
-    for mode in ["temporary", "rate"] {
+    for mode in ["temporary", "rate", "temporary_prompt"] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let initial = read(root, &selected(), "first");
@@ -531,7 +540,10 @@ fn retry_deadline_is_global_but_only_temporary_outage_expires() {
         early["restore"] = paused["paused_since"].clone();
         assert_eq!(read(root, &early, "first")["calls"], json!([]));
         let mut next = schedule("2030-01-15T09:10:00Z");
-        if mode == "rate" {
+        if mode == "temporary_prompt" {
+            assert!(text.contains("подтверждение"));
+        }
+        if mode != "temporary" {
             let wait = read(root, &next, "first");
             assert_eq!(wait["calls"], json!([]));
             assert_eq!(wait["cases"][0]["kad_success"], initial["kad_success"]);
@@ -577,4 +589,43 @@ fn restart_keeps_fresh_assets_and_observes_cookie_expiry() {
         (count("browser"), count("asset"), count("retained")),
         (3, 2, 1)
     );
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn failed_history_page_is_a_local_gap_and_does_not_replace_the_last_success() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut open = selected();
+    let link = open["query"].as_str().unwrap().to_owned();
+    open["query"] = json!(link.replace("015.", "103."));
+    let initial = read(root, &open, "rounds_gap");
+    open["query"] = json!(link.replace("015.", "104."));
+    read(root, &open, "rounds_gap");
+    fs::write(root.join("step"), "missing").unwrap();
+    let noon = read(root, &schedule("2030-01-15T09:00:00Z"), "rounds_gap");
+    assert_eq!(noon["calls"].as_array().unwrap().len(), 2);
+    assert!(noon["paused_since"].is_null());
+    let gap = &noon["cases"][0];
+    assert!(gap["gap"].is_object());
+    assert_eq!(gap["kad_success"], initial["kad_success"]);
+    assert_eq!(gap["kad_history"], initial["kad_history"]);
+    assert_eq!(noon["cases"][1]["kad_success"], "2030-01-15T09:00:00Z");
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn stale_asset_is_replaced_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut open = selected();
+    let link = open["query"].as_str().unwrap().replace("015.", "101.");
+    open["query"] = json!(link);
+    for (step, expected) in [("short", 2), ("new", 4), ("fresh", 4)] {
+        fs::write(root.join("step"), step).unwrap();
+        let report = read(root, &open, "rounds_cache");
+        assert_eq!(report["kad_count"], 3);
+        let log = fs::read_to_string(root.join("counts")).unwrap();
+        assert_eq!(log.lines().filter(|&s| s == "asset").count(), expected);
+    }
 }

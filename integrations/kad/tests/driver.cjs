@@ -174,11 +174,14 @@ module.exports = (mode, root) => {
                 if (path === "image") return reply("", 403);
                 if (path === "style.css" || path === "pravocaptcha.js") {
                     count("asset");
-                    return reply("/* asset */", 200, {"cache-control": "public, max-age=86400",
+                    const ttl = step() === "short" ? 1 : 86400;
+                    return reply("/* asset */", 200, {"cache-control": "public, max-age=" + ttl,
                         "content-type": path.endsWith(".css") ? "text/css" : "application/javascript"});
                 }
                 if (path === "history") {
                     count("history");
+                    if (n === "2" && mode === "temporary_prompt")
+                        return reply("<form id='captcha'>Подтвердите, что вы не робот</form>", 503, {"retry-after": "600"});
                     if (n === "2" && mode === "temporary") return reply("", 503, {"retry-after": "600"});
                     if (n === "2" && mode === "rate") return reply("", 429, {
                         "date": "Tue, 15 Jan 2030 09:00:00 GMT", "retry-after": "Tue, 15 Jan 2030 09:10:00 GMT"
@@ -214,7 +217,11 @@ module.exports = (mode, root) => {
                 const extra = rounds ? assets + '<script>document.cookie="' + cookie + '; Path=/";</script>' +
                     '<div style="opacity:0"><span>Пройдите капчу</span></div>' :
                     mode === "image" ? '<img src="/image">' : "";
-                return reply(page(mode).replace(id, current) + extra, 200, {"content-type": "text/html; charset=utf-8"});
+                let body = page(mode).replace(id, current);
+                if (mode === "temporary_prompt") {
+                    body = body.replace("container.innerHTML =", "await new Promise(r => setTimeout(r, 270)); container.innerHTML =");
+                }
+                return reply(body + extra, 200, {"content-type": "text/html; charset=utf-8"});
             }
         }));
         return context;

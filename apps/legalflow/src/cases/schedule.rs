@@ -26,12 +26,15 @@ pub(super) fn stamp(at: DateTime<Utc>) -> String {
 impl Request {
     pub(super) fn paused_view(&self, tx: CaseSession<'_>, saved: Option<Case>) -> Result<Value> {
         let since = tx.paused_since()?;
-        let mut view = json!({"warning": super::recovery::warning(&tx)?, "paused_since": since});
+        let warning = super::recovery::warning(&tx, self.as_of)?;
+        let mut view = json!({"warning": warning, "paused_since": since});
         if let Some(mut case) = self.selected(&tx, saved)? {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
             case.add_plan(&tx, self.as_of, &mut view)?;
-            case.save(tx, self, &[])?;
+            case.put(&tx, self, &[])?;
+            view["warning"] = json!(super::recovery::warning(&tx, self.as_of)?);
+            tx.finish()?;
             view["mode"] = json!(case.mode);
             view["link"] = json!(case.profile.link());
             view["client"] = json!(case.client);
@@ -133,7 +136,7 @@ impl Request {
         let paused = tx.paused_since()?;
         let mut cases = Vec::new();
         let mut remaining = 0;
-        let warning = super::recovery::warning(&tx)?;
+        let warning = super::recovery::warning(&tx, self.as_of)?;
         for link in &keys {
             if let Some(case) = Case::read(&tx, link)?
                 && case.mode == Some(Mode::Monitor)

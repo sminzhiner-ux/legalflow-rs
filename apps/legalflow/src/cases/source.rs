@@ -92,8 +92,9 @@ impl Request {
                 case.kad.start(self.as_of);
                 let mut view = case.view(&tx, self.as_of, true)?;
                 view["paused_since"] = json!(tx.paused_since()?);
-                view["warning"] = json!(super::recovery::warning(&tx)?);
-                case.save(tx, self, &[])?;
+                case.put(&tx, self, &[])?;
+                view["warning"] = json!(super::recovery::warning(&tx, self.as_of)?);
+                tx.finish()?;
                 return Ok(view);
             }
             return self.paused_view(tx, saved);

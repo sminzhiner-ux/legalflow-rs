@@ -83,7 +83,7 @@ impl Recovery {
     }
 }
 
-pub(super) fn warning(tx: &CaseSession<'_>) -> Result<String> {
+pub(super) fn warning(tx: &CaseSession<'_>, now: DateTime<Utc>) -> Result<String> {
     let Some(start) = tx.paused_since()? else {
         return Ok(String::new());
     };
@@ -91,7 +91,7 @@ pub(super) fn warning(tx: &CaseSession<'_>) -> Result<String> {
         return Ok("Пауза прежней версии. Укажите исходное дело для проверки доступа.".into());
     };
     let start = start.parse::<DateTime<Utc>>()?;
-    Ok(info.message(start, remaining(tx, start)?))
+    Ok(info.message(start, remaining(tx, now)?))
 }
 
 fn remaining(tx: &CaseSession<'_>, at: DateTime<Utc>) -> Result<usize> {
@@ -201,7 +201,16 @@ impl Request {
         if self.restore != Some(since) {
             return Ok(());
         }
-        tx.set_recovery(&start, &serde_json::to_string(&target)?)?;
+        if tx.recovery()?.is_none() {
+            let Some(case) = Case::read(&tx, &target.query)? else {
+                return Ok(());
+            };
+            let count = case.archive.documents().len();
+            if target.pdf.is_some_and(|i| i >= count) {
+                return Ok(());
+            }
+            tx.set_recovery(&start, &serde_json::to_string(&target)?)?;
+        }
         tx.finish()?;
         if let Some(index) = target.pdf {
             if self.check_pdf(db, store, &start, &mut target, index, received)? {

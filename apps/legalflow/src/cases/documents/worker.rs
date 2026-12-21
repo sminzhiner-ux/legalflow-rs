@@ -81,7 +81,7 @@ impl Request {
             }
             if let Some(since) = tx.paused_since()? {
                 view["paused_since"] = json!(since);
-                view["pause"] = json!(recovery::warning(&tx)?);
+                view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
             }
             tx.finish()?;
             received.extend(ready);
@@ -180,7 +180,8 @@ impl Request {
                         if self.background {
                             tx.defer_alert()?;
                         }
-                        case.archive.entries[index].error = Some(recovery::warning(&tx)?);
+                        let warning = recovery::warning(&tx, self.as_of)?;
+                        case.archive.entries[index].error = Some(warning);
                         case.save(tx, self, &[])?;
                         received.extend(alerts);
                     }
@@ -224,7 +225,7 @@ impl Request {
         let mut view = current.finish_files(&tx, self, &mut ready)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
-            view["pause"] = json!(recovery::warning(&tx)?);
+            view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
         }
         tx.finish()?;
         received.extend(ready);

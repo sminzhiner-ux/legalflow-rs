@@ -418,3 +418,37 @@ fn only_the_order_for_the_selected_repeated_instance_corrects_its_card() {
     assert_eq!(run(dir, &docs)["received"], json!([]));
     assert_eq!(control(dir, PUBLIC)["plan"], result["plan"]);
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn a_returned_archive_copy_cannot_prove_access_to_kad() {
+    let tmp = pages();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("Дело")).unwrap();
+    let html = linked(SOURCE, "a40", "one.pdf");
+    fs::write(dir.join(SNAPSHOT), html).unwrap();
+    let source = source(dir, "a40", "one.pdf");
+    fs::write(&source, pdf("one")).unwrap();
+    let link = &control(dir, PUBLIC)["link"];
+    let docs = task(link, "documents");
+    let saved = run(dir, &docs);
+    let path = saved["documents"][0]["path"].as_str().unwrap();
+    let path = dir.join("Дело").join(path);
+    fs::remove_file(&path).unwrap();
+    fs::write(&source, "<form id='captcha'>Проверка</form>").unwrap();
+    let pause = run(dir, &docs);
+    assert!(pause["paused_since"].is_string());
+    fs::write(&path, pdf("one")).unwrap();
+    assert_eq!(run(dir, &docs)["calls"], json!([]));
+    let mut check = schedule("2030-01-15T15:06:00Z");
+    check["restore"] = pause["paused_since"].clone();
+    let denied = run(dir, &check);
+    assert_eq!(denied["calls"], json!(["PDF"]));
+    assert_eq!(denied["paused_since"], pause["paused_since"]);
+    fs::write(&source, pdf("one")).unwrap();
+    check["as_of"] = json!("2030-01-15T15:07:00Z");
+    let done = run(dir, &check);
+    assert_eq!(done["calls"], json!(["PDF", link]));
+    assert!(done["paused_since"].is_null());
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}

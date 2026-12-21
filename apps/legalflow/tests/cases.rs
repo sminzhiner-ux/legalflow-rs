@@ -991,3 +991,26 @@ fn unsuccessful_access_check_keeps_the_original_pause() {
     assert_eq!(incomplete["paused_since"], paused["paused_since"]);
     assert_eq!(incomplete["cases"][0]["kad_success"], input["as_of"]);
 }
+
+#[test]
+fn initial_alert_keeps_the_count_but_the_case_shows_the_current_round() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let input = example();
+    run(root, &input);
+    let second = second_case(&input, "second");
+    run(root, &second);
+    let mut noon = sweep(&input, "2030-01-15T09:00:00Z");
+    noon["cards"] = json!([input["cards"][0], second["cards"][0]]);
+    noon["cards"][1]["kad"] = json!({"confirmation_required": true});
+    let pause = run(root, &noon);
+    assert_eq!(pause["recovery"]["remaining"], 1);
+    assert!(only(&pause)["text"].as_str().unwrap().contains("дел - 1"));
+    let later = run(root, &sweep(&input, "2030-01-15T15:00:00Z"));
+    assert_eq!(later["recovery"]["remaining"], 2);
+    assert_eq!(later["alerts"], pause["alerts"]);
+    assert_eq!(later["received"], json!([]));
+    for case in later["cases"].as_array().unwrap() {
+        assert!(case["pause"].as_str().unwrap().contains("дел - 2"));
+    }
+}
