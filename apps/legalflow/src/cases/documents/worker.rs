@@ -233,7 +233,7 @@ impl Request {
     }
 
     // Уже держим очередь КАД. Не ждём занятой записи PDF под этой
-    // блокировкой. Успешная проверка сразу публикует полученный оригинал.
+    // блокировкой. После снятия с контроля проверяем только доступ к акту.
     pub(in crate::cases) fn check_pdf(
         &self,
         db: &Path,
@@ -255,7 +255,7 @@ impl Request {
         };
         if self.pages.is_none()
             || case.mode.is_none()
-            || (doc.mail.is_none() && case.mode != Some(Mode::Monitor))
+            || tx.paused_since()?.as_deref() != Some(start)
             || doc.mail.as_ref().is_some_and(|mail| {
                 !matches!(mail.original, Original::Link(_))
                     || !matches!(self.pages, Some(Pages::Local(_)))
@@ -263,14 +263,31 @@ impl Request {
         {
             return Ok(false);
         }
+        tx.finish()?;
+        let mut request = self.clone();
+        request.query.clone_from(&target.query);
+        if doc.mail.is_none() && case.mode == Some(Mode::MailOnly) {
+            // Команда владельца относится к этому перерыву. Не готовим
+            // запись в архив и не применяем текст акта к делу.
+            let reply = request.read_original(doc, None).map(drop);
+            let tx = store.case_session()?;
+            if tx.paused_since()?.as_deref() == Some(start) {
+                match reply {
+                    Ok(()) => tx.resume(start, &schedule::stamp(self.as_of))?,
+                    Err(Failure::Confirmation(block)) => {
+                        target.repeat(&tx, start, self.as_of, &block)?;
+                    }
+                    Err(Failure::Unavailable(_)) => return Ok(true),
+                }
+                tx.finish()?;
+            }
+            return Ok(true);
+        }
         let batch = Batch {
             root: case.archive.directory.ok_or(DISK)?,
             generation: case.archive.generation,
             count: case.archive.entries.len(),
         };
-        tx.finish()?;
-        let mut request = self.clone();
-        request.query.clone_from(&target.query);
         let saved = doc.file.as_ref().and_then(|file| {
             if target.verified.as_ref() == Some(&file.sha256) {
                 recover(&batch.root, file).ok().flatten()
@@ -310,6 +327,16 @@ impl Request {
         doc: &Document,
         mailbox: Option<&mut Mailbox>,
     ) -> std::result::Result<Plan, Failure> {
+        let data = self.read_original(doc, mailbox)?;
+        let folder = doc.folder.as_deref().ok_or(Failure::Unavailable(DISK))?;
+        prepare(root, folder, &doc.title, &data).map_err(|_| Failure::Unavailable(DISK))
+    }
+
+    fn read_original(
+        &self,
+        doc: &Document,
+        mailbox: Option<&mut Mailbox>,
+    ) -> std::result::Result<Vec<u8>, Failure> {
         let data = match (&doc.mail, mailbox) {
             (Some(notice), Some(server)) if !matches!(notice.original, Original::Link(_)) => {
                 let data = server.attachment(notice).map_err(Failure::Unavailable)?;
@@ -329,7 +356,6 @@ impl Request {
                 pdf::fetch(&link, dir, &self.home)?
             }
         };
-        let folder = doc.folder.as_deref().ok_or(Failure::Unavailable(DISK))?;
         if let Some(file) = &doc.file
             && !file.matches(&data)
         {
@@ -337,7 +363,7 @@ impl Request {
                 "Получен другой файл. Сверьте его с прежним оригиналом.",
             ));
         }
-        prepare(root, folder, &doc.title, &data).map_err(|_| Failure::Unavailable(DISK))
+        Ok(data)
     }
 
     fn update(

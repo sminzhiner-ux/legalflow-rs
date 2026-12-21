@@ -452,3 +452,56 @@ fn a_returned_archive_copy_cannot_prove_access_to_kad() {
     assert!(done["paused_since"].is_null());
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn stopped_case_allows_one_manual_pdf_probe_without_archiving_or_resuming_control() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let other = &control(dir, super::super::FIRST)["link"];
+    fs::create_dir(dir.join("Дело")).unwrap();
+    fs::write(dir.join(SNAPSHOT), linked(SOURCE, "a40", "one.pdf")).unwrap();
+    let reply = source(dir, "a40", "one.pdf");
+    fs::write(&reply, "<form id='captcha'>Проверка</form>").unwrap();
+    let link = &control(dir, PUBLIC)["link"];
+    let docs = task(link, "documents");
+    let pause = run(dir, &docs);
+    assert!(pause["paused_since"].is_string());
+    let stopped = run(dir, &task(link, "stop"));
+    assert_eq!(stopped["mode"], "mail_only");
+
+    let mut check = schedule("2030-01-15T15:06:00Z");
+    assert_eq!(run(dir, &check)["calls"], json!([]));
+    check["restore"] = json!("2030-01-15T03:29:00Z");
+    assert_eq!(run(dir, &check)["calls"], json!([]));
+    check["restore"] = pause["paused_since"].clone();
+    check["query"] = other.clone();
+    let denied = run(dir, &check);
+    assert_eq!(denied["calls"], json!(["PDF"]));
+    assert_eq!(denied["paused_since"], pause["paused_since"]);
+    assert_eq!(denied["received"], json!([]));
+
+    fs::write(&reply, b"%PDF-1.4\n").unwrap();
+    check["as_of"] = json!("2030-01-15T15:06:30Z");
+    let incomplete = run(dir, &check);
+    assert_eq!(incomplete["calls"], json!(["PDF"]));
+    assert_eq!(incomplete["paused_since"], pause["paused_since"]);
+    fs::write(&reply, pdf("one")).unwrap();
+    let next = schedule("2030-01-15T15:07:00Z");
+    assert_eq!(run(dir, &next)["calls"], json!([]));
+    check["as_of"] = next["as_of"].clone();
+    let done = run(dir, &check);
+    assert_eq!(done["calls"], json!(["PDF", other]));
+    assert!(done["paused_since"].is_null());
+    assert_eq!(done["received"], json!([]));
+    assert_eq!(run(dir, &check)["calls"], json!([]));
+    let mut inspect = docs;
+    inspect["as_of"] = json!("2030-01-15T15:08:00Z");
+    let after = run(dir, &inspect);
+    assert_eq!(after["mode"], "mail_only");
+    assert_eq!(after["calls"], json!([]));
+    assert_eq!(after["documents"], stopped["documents"]);
+    assert_eq!(after["kad_success"], stopped["kad_success"]);
+    assert_eq!(after["confirmed"], stopped["confirmed"]);
+    assert!(!dir.join("Дело/03 Суд").exists());
+}
