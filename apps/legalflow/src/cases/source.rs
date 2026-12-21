@@ -1,7 +1,7 @@
 //! До запуска Chromium и перед записью сценарий заново проверяет состояние дела.
 use super::{Action, Card, Case, Mode, Page, Receipt, Request, Result, card, valid_link};
 use legalflow_hearings::Source;
-use legalflow_kad::Failure;
+use legalflow_kad::{Failure, Restriction};
 use legalflow_storage::{CaseSession, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ pub(super) type Reply = std::result::Result<Vec<Value>, Failure>;
 impl Request {
     pub(super) fn lookup(&self, store: &mut Store, query: &str) -> Result<Reply> {
         let dir = match &self.pages {
-            Some(super::Pages::Live) => return Ok(legalflow_kad::live::read(query)),
+            Some(super::Pages::Live) => return Ok(legalflow_kad::live::read(query, &self.home)),
             Some(super::Pages::Local(dir)) => dir,
             None => return Err("Не указан источник КАД".into()),
         };
@@ -30,8 +30,12 @@ impl Request {
             return Ok(Err(mismatch));
         };
         let tx = store.case_session()?;
-        if tx.paused_since()?.is_some() {
-            return Ok(Err(Failure::Confirmation(None)));
+        if let Some(start) = tx.paused_since()?
+            && self.restore.map(super::schedule::stamp) != Some(start)
+        {
+            return Ok(Err(Failure::Confirmation(Restriction::challenge(
+                "карточка",
+            ))));
         }
         tx.finish()?;
         let card = match legalflow_kad::read_card(dir, &found.profile.link()) {
@@ -57,7 +61,7 @@ impl Request {
                 .iter()
                 .any(|raw| raw["kad"]["confirmation_required"] == true)
         {
-            return Err(Failure::Confirmation(None));
+            return Err(Failure::Confirmation(Restriction::challenge("карточка")));
         }
         Ok(matches)
     }
@@ -66,10 +70,15 @@ impl Request {
         &self,
         tx: CaseSession<'_>,
         saved: Option<Case>,
-        checked: Option<&Value>,
+        block: &Restriction,
         received: &mut Vec<Receipt>,
     ) -> Result<Value> {
-        if tx.paused_since()?.is_some() || self.pause(&tx, received)? {
+        let checked = block.profile.as_deref();
+        let key = checked
+            .and_then(|raw| Card::deserialize(raw).ok())
+            .map(|c| c.profile.link());
+        let query = key.as_deref().unwrap_or(&self.query);
+        if tx.paused_since()?.is_some() || self.pause(&tx, received, query, None, block)? {
             if self.action == Action::Open
                 && self.mode == Some(Mode::Monitor)
                 && let Some(client) = &self.client
@@ -83,8 +92,9 @@ impl Request {
                 case.kad.start(self.as_of);
                 let mut view = case.view(&tx, self.as_of, true)?;
                 view["paused_since"] = json!(tx.paused_since()?);
-                view["warning"] = json!(super::schedule::PAUSED);
-                case.save(tx, self, &[])?;
+                case.put(&tx, self, &[])?;
+                view["warning"] = json!(super::recovery::warning(&tx, self.as_of)?);
+                tx.finish()?;
                 return Ok(view);
             }
             return self.paused_view(tx, saved);
@@ -247,7 +257,9 @@ mod tests {
             let mut summary = Vec::new();
             input.process(&mut other, &mut vec![], &mut summary, |_| unreachable!())?;
             assert_eq!(summary.len(), 1);
-            Ok(Err(Failure::Confirmation(None)))
+            Ok(Err(Failure::Confirmation(Restriction::challenge(
+                "карточка",
+            ))))
         })?;
         assert!(result["paused_since"].is_string());
         assert_eq!(messages.len(), 1);

@@ -363,13 +363,29 @@ fn mail_only_uses_the_selected_instance_and_rejects_wrong_session_keys() {
         fs::write(server.join("2.pdf"), pdf("move")).unwrap();
         let form: Value =
             serde_json::from_str(include_str!("../../../../../examples/inbox.json")).unwrap();
+        if valid {
+            let reply = source(&server, "a41", "move.pdf");
+            fs::write(reply, "<form id='captcha'>Проверка</form>").unwrap();
+        }
         let report = run(dir, &form);
         if valid {
-            assert!(file(&report).contains("DTSTART:20300130T080000Z"));
+            let mut mail = report.clone();
+            let messages = mail["received"].as_array_mut().unwrap();
+            assert_eq!(messages.len(), 2);
+            messages.retain(|m| m["files"] != json!([]));
+            assert!(file(&mail).contains("DTSTART:20300130T080000Z"));
             let doc = &report["cases"][0]["documents"][1];
             assert_eq!(doc["folder"], "03 Первая инстанция повторно");
             assert_eq!(saved(dir, doc), pdf("move"));
             assert_eq!(report["calls"], json!(["Почта", "PDF"]));
+            let mut retry = schedule("2030-01-15T16:00:00Z");
+            retry["restore"] = report["cases"][0]["paused_since"].clone();
+            fs::write(source(dir, "a41", "move.pdf"), pdf("move")).unwrap();
+            let done = run(dir, &retry);
+            assert_eq!(done["calls"], json!(["PDF"]));
+            assert!(done["paused_since"].is_null());
+            assert_eq!(done["cases"], json!([]));
+            assert_eq!(done["received"], json!([]));
         } else {
             assert_eq!(report["received"], json!([]));
             assert_eq!(report["review"].as_array().unwrap().len(), 2);
@@ -401,4 +417,91 @@ fn only_the_order_for_the_selected_repeated_instance_corrects_its_card() {
     assert!(file(&result).contains("DTSTART:20300130T080000Z"));
     assert_eq!(run(dir, &docs)["received"], json!([]));
     assert_eq!(control(dir, PUBLIC)["plan"], result["plan"]);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn a_returned_archive_copy_cannot_prove_access_to_kad() {
+    let tmp = pages();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("Дело")).unwrap();
+    let html = linked(SOURCE, "a40", "one.pdf");
+    fs::write(dir.join(SNAPSHOT), html).unwrap();
+    let source = source(dir, "a40", "one.pdf");
+    fs::write(&source, pdf("one")).unwrap();
+    let link = &control(dir, PUBLIC)["link"];
+    let docs = task(link, "documents");
+    let saved = run(dir, &docs);
+    let path = saved["documents"][0]["path"].as_str().unwrap();
+    let path = dir.join("Дело").join(path);
+    fs::remove_file(&path).unwrap();
+    fs::write(&source, "<form id='captcha'>Проверка</form>").unwrap();
+    let pause = run(dir, &docs);
+    assert!(pause["paused_since"].is_string());
+    fs::write(&path, pdf("one")).unwrap();
+    assert_eq!(run(dir, &docs)["calls"], json!([]));
+    let mut check = schedule("2030-01-15T15:06:00Z");
+    check["restore"] = pause["paused_since"].clone();
+    let denied = run(dir, &check);
+    assert_eq!(denied["calls"], json!(["PDF"]));
+    assert_eq!(denied["paused_since"], pause["paused_since"]);
+    fs::write(&source, pdf("one")).unwrap();
+    check["as_of"] = json!("2030-01-15T15:07:00Z");
+    let done = run(dir, &check);
+    assert_eq!(done["calls"], json!(["PDF", link]));
+    assert!(done["paused_since"].is_null());
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn stopped_case_allows_one_manual_pdf_probe_without_archiving_or_resuming_control() {
+    let tmp = pages();
+    let dir = tmp.path();
+    let other = &control(dir, super::super::FIRST)["link"];
+    fs::create_dir(dir.join("Дело")).unwrap();
+    fs::write(dir.join(SNAPSHOT), linked(SOURCE, "a40", "one.pdf")).unwrap();
+    let reply = source(dir, "a40", "one.pdf");
+    fs::write(&reply, "<form id='captcha'>Проверка</form>").unwrap();
+    let link = &control(dir, PUBLIC)["link"];
+    let docs = task(link, "documents");
+    let pause = run(dir, &docs);
+    assert!(pause["paused_since"].is_string());
+    let stopped = run(dir, &task(link, "stop"));
+    assert_eq!(stopped["mode"], "mail_only");
+
+    let mut check = schedule("2030-01-15T15:06:00Z");
+    assert_eq!(run(dir, &check)["calls"], json!([]));
+    check["restore"] = json!("2030-01-15T03:29:00Z");
+    assert_eq!(run(dir, &check)["calls"], json!([]));
+    check["restore"] = pause["paused_since"].clone();
+    check["query"] = other.clone();
+    let denied = run(dir, &check);
+    assert_eq!(denied["calls"], json!(["PDF"]));
+    assert_eq!(denied["paused_since"], pause["paused_since"]);
+    assert_eq!(denied["received"], json!([]));
+
+    fs::write(&reply, b"%PDF-1.4\n").unwrap();
+    check["as_of"] = json!("2030-01-15T15:06:30Z");
+    let incomplete = run(dir, &check);
+    assert_eq!(incomplete["calls"], json!(["PDF"]));
+    assert_eq!(incomplete["paused_since"], pause["paused_since"]);
+    fs::write(&reply, pdf("one")).unwrap();
+    let next = schedule("2030-01-15T15:07:00Z");
+    assert_eq!(run(dir, &next)["calls"], json!([]));
+    check["as_of"] = next["as_of"].clone();
+    let done = run(dir, &check);
+    assert_eq!(done["calls"], json!(["PDF", other]));
+    assert!(done["paused_since"].is_null());
+    assert_eq!(done["received"], json!([]));
+    assert_eq!(run(dir, &check)["calls"], json!([]));
+    let mut inspect = docs;
+    inspect["as_of"] = json!("2030-01-15T15:08:00Z");
+    let after = run(dir, &inspect);
+    assert_eq!(after["mode"], "mail_only");
+    assert_eq!(after["calls"], json!([]));
+    assert_eq!(after["documents"], stopped["documents"]);
+    assert_eq!(after["kad_success"], stopped["kad_success"]);
+    assert_eq!(after["confirmed"], stopped["confirmed"]);
+    assert!(!dir.join("Дело/03 Суд").exists());
 }

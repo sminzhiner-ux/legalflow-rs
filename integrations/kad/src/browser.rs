@@ -56,6 +56,8 @@ fn render(html: &str, challenge_only: bool) -> std::io::Result<String> {
     let script = if challenge_only {
         concat!(
             "const module = {};\n",
+            include_str!("prompt.cjs"),
+            "const copyPrompt = module.exports;\n",
             include_str!("page.cjs"),
             include_str!("challenge.js")
         )

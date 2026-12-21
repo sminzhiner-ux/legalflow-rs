@@ -12,7 +12,7 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/kad/tests/driver.cjs");
     let package = serde_json::to_string(&fixture).unwrap();
     let driver = dir.join(format!("driver-{mode}.cjs"));
-    let script = format!("module.exports = require({package})('{mode}');");
+    let script = format!("module.exports = require({package})('{mode}', __dirname);");
     if !driver.exists() {
         fs::write(&driver, script).unwrap();
     }
@@ -29,10 +29,13 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
         .arg("--db")
         .arg(dir.join("db"));
     command.arg("--kad-live");
-    if mode == "pdf" && input["action"] == "open" {
+    let query = input["query"].as_str().unwrap_or_default();
+    let bind = mode == "pdf" || (mode == "rounds" && query.contains("103.kad-"));
+    if bind && input["action"] == "open" {
         fs::create_dir_all(dir.join("Дело")).unwrap();
         command.arg("--case-dir").arg(dir.join("Дело"));
     }
+    command.env("LEGALFLOW_KAD_HOME", dir.join("session"));
     let output = command
         .env("LEGALFLOW_PLAYWRIGHT", driver)
         .output()
@@ -70,6 +73,25 @@ fn pdf_limit_pauses_all_kad_checks_and_alerts_once() {
     let alerts = |view: &Value| view["received"].as_array().unwrap().len();
     assert_eq!(alerts(&retry) + alerts(&noon), 1);
     assert_eq!(alerts(&read(dir, &open, "pdf")), 0);
+    assert_eq!(noon["recovery"]["reason"], "КАД ограничил частоту запросов");
+    assert_eq!(noon["recovery"]["stage"], "PDF");
+    let mut check = schedule("2030-01-15T09:03:00Z");
+    check["restore"] = noon["paused_since"].clone();
+    fs::write(dir.join("step"), "pdf-fail").unwrap();
+    let denied = read(dir, &check, "pdf");
+    assert_eq!(denied["calls"], json!(["PDF"]));
+    assert_eq!(denied["received"], json!([]));
+    assert_eq!(denied["paused_since"], noon["paused_since"]);
+    assert_eq!(denied["recovery"]["reason"], "КАД запросил подтверждение");
+    fs::write(dir.join("original.pdf"), crate::sample::pdf("32")).unwrap();
+    fs::write(dir.join("step"), "pdf-ok").unwrap();
+    check["as_of"] = json!("2030-01-15T09:05:00Z");
+    let done = read(dir, &check, "pdf");
+    assert_eq!(done["calls"], json!(["PDF", open["query"]]));
+    assert!(done["paused_since"].is_null());
+    assert!(done["cases"][0]["documents"][0]["path"].is_string());
+    assert!(!dir.join("unsafe").exists());
+    assert_eq!(read(dir, &open, "pdf")["calls"], json!([]));
 }
 
 #[test]
@@ -416,4 +438,198 @@ fn visible_picture_prompt_takes_priority_over_navigation_failure() {
     assert!(paused["paused_since"].is_string(), "{paused}");
     assert_eq!(only(&paused)["files"], json!([]));
     assert_eq!(read(tmp.path(), &selected(), "first")["calls"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn thirteen_cards_share_the_session_and_cache_but_not_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("original.pdf"), crate::sample::pdf("32")).unwrap();
+    let mut third = selected();
+    for i in 101..=113 {
+        let mut open = selected();
+        let link = open["query"]
+            .as_str()
+            .unwrap()
+            .replace("015.", &format!("{i}."));
+        open["query"] = json!(link);
+        let first = read(root, &open, "rounds");
+        assert_eq!(first["kad_count"], 3, "{i}");
+        if i == 103 {
+            third = open;
+        }
+    }
+    third["action"] = json!("documents");
+    let saved = read(root, &third, "rounds");
+    assert!(saved["documents"][0]["path"].is_string(), "{saved}");
+    let counts = || {
+        let log = fs::read_to_string(root.join("counts")).unwrap();
+        ["browser", "card", "history", "asset", "pdf"]
+            .map(|name| log.lines().filter(|&line| line == name).count())
+    };
+    let morning = counts();
+    fs::write(root.join("step"), "moved").unwrap();
+    let noon = read(root, &schedule("2030-01-15T09:00:00Z"), "rounds");
+    assert_eq!(noon["calls"].as_array().unwrap().len(), 13);
+    assert!(file(&noon).contains("20300130T080000Z"));
+    assert_eq!(noon["cases"][2]["kad_count"], 4);
+    assert_eq!(read(root, &third, "rounds")["calls"], json!([]));
+    assert_eq!((morning, counts()), ([1, 13, 39, 2, 1], [1, 26, 78, 2, 1]));
+
+    fs::write(root.join("step"), "overlay").unwrap();
+    let evening = schedule("2030-01-15T15:00:00Z");
+    let paused = read(root, &evening, "rounds");
+    assert_eq!(paused["calls"].as_array().unwrap().len(), 3);
+    assert_eq!(paused["recovery"]["remaining"], 11);
+    assert_eq!(paused["recovery"]["stage"], "история");
+    let text = only(&paused)["text"].as_str().unwrap();
+    assert!(text.contains("18:00:00 МСК") && text.contains("11"));
+    let path = saved["documents"][0]["path"].as_str().unwrap();
+    let path = root.join("Дело").join(path);
+    fs::remove_file(&path).unwrap();
+    third["as_of"] = evening["as_of"].clone();
+    let waiting = read(root, &third, "rounds");
+    assert_eq!(waiting["calls"], json!([]));
+    assert!(!path.exists());
+    fs::copy(root.join("original.pdf"), &path).unwrap();
+    assert_eq!(read(root, &third, "rounds")["calls"], json!([]));
+    assert_eq!(counts()[4], 1);
+    assert_eq!(read(root, &evening, "rounds")["calls"], json!([]));
+
+    let mut retry = schedule("2030-01-15T15:05:00Z");
+    retry["restore"] = paused["paused_since"].clone();
+    fs::write(root.join("step"), "denied").unwrap();
+    let denied = read(root, &retry, "rounds");
+    assert_eq!(denied["calls"], json!([third["query"]]));
+    assert_eq!(denied["paused_since"], paused["paused_since"]);
+    assert_eq!(denied["received"], json!([]));
+    assert_eq!(denied["recovery"]["reason"], "КАД ограничил доступ");
+
+    fs::write(root.join("step"), "moved").unwrap();
+    retry["as_of"] = json!("2030-01-15T15:06:00Z");
+    let recovered = read(root, &retry, "rounds");
+    assert_eq!(recovered["calls"].as_array().unwrap().len(), 11);
+    assert_eq!(recovered["calls"][0], third["query"]);
+    assert!(recovered["paused_since"].is_null());
+    assert_eq!(recovered["received"], json!([]));
+    assert_eq!(counts(), [1, 41, 119, 2, 1]);
+    assert_eq!(read(root, &retry, "rounds")["calls"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn broken_image_is_not_a_captcha() {
+    let tmp = tempfile::tempdir().unwrap();
+    let result = read(tmp.path(), &selected(), "image");
+    assert!(result["paused_since"].is_null());
+    assert_eq!(result["kad_count"], 3);
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn retry_deadline_is_global_but_only_temporary_outage_expires() {
+    for mode in ["temporary", "rate", "temporary_prompt", "card_prompt"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let initial = read(root, &selected(), "first");
+        let paused = read(root, &schedule("2030-01-15T09:00:00Z"), mode);
+        let text = only(&paused)["text"].as_str().unwrap();
+        assert!(text.contains("12:10:00 МСК"), "{text}");
+        let mut early = schedule("2030-01-15T09:09:59Z");
+        early["restore"] = paused["paused_since"].clone();
+        assert_eq!(read(root, &early, "first")["calls"], json!([]));
+        let mut next = schedule("2030-01-15T09:10:00Z");
+        if mode.ends_with("_prompt") {
+            assert!(text.contains("подтверждение"));
+            assert_eq!(paused["recovery"]["temporary"], false);
+        }
+        if mode == "card_prompt" {
+            assert_eq!(paused["recovery"]["stage"], "карточка");
+        }
+        if mode != "temporary" {
+            let wait = read(root, &next, "first");
+            assert_eq!(wait["calls"], json!([]));
+            assert_eq!(wait["cases"][0]["kad_success"], initial["kad_success"]);
+            next["restore"] = paused["paused_since"].clone();
+        }
+        let done = read(root, &next, "moved");
+        assert!(done["paused_since"].is_null());
+        assert!(file(&done).contains("20300130T080000Z"));
+    }
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn restoring_search_does_not_choose_a_proceeding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut open = request();
+    open["query"] = json!("А00-001/2030");
+    let paused = read(tmp.path(), &open, "picture_timeout");
+    let mut retry = schedule("2030-01-15T09:00:00Z");
+    retry["restore"] = paused["paused_since"].clone();
+    let done = read(tmp.path(), &retry, "first");
+    assert_eq!(done["calls"], json!([open["query"]]));
+    assert!(done["paused_since"].is_null());
+    assert_eq!(done["cases"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn restart_keeps_fresh_assets_and_observes_cookie_expiry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut open = selected();
+    let link = open["query"].as_str().unwrap().replace("015.", "101.");
+    open["query"] = json!(link);
+    for mode in ["rounds", "rounds_restart", "rounds_expired"] {
+        let result = read(root, &open, mode);
+        assert!(result["paused_since"].is_null(), "{mode}");
+        assert_eq!(result["kad_count"], 3, "{mode}");
+    }
+    let log = fs::read_to_string(root.join("counts")).unwrap();
+    let count = |name: &str| log.lines().filter(|&line| line == name).count();
+    assert_eq!(
+        (count("browser"), count("asset"), count("retained")),
+        (3, 2, 1)
+    );
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn failed_history_page_is_a_local_gap_and_does_not_replace_the_last_success() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut open = selected();
+    let link = open["query"].as_str().unwrap().to_owned();
+    open["query"] = json!(link.replace("015.", "103."));
+    let initial = read(root, &open, "rounds_gap");
+    open["query"] = json!(link.replace("015.", "104."));
+    read(root, &open, "rounds_gap");
+    fs::write(root.join("step"), "missing").unwrap();
+    let noon = read(root, &schedule("2030-01-15T09:00:00Z"), "rounds_gap");
+    assert_eq!(noon["calls"].as_array().unwrap().len(), 2);
+    assert!(noon["paused_since"].is_null());
+    let gap = &noon["cases"][0];
+    assert!(gap["gap"].is_object());
+    assert_eq!(gap["kad_success"], initial["kad_success"]);
+    assert_eq!(gap["kad_history"], initial["kad_history"]);
+    assert_eq!(noon["cases"][1]["kad_success"], "2030-01-15T09:00:00Z");
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn stale_asset_is_replaced_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut open = selected();
+    let link = open["query"].as_str().unwrap().replace("015.", "101.");
+    open["query"] = json!(link);
+    for (step, expected) in [("short", 2), ("new", 4), ("fresh", 4)] {
+        fs::write(root.join("step"), step).unwrap();
+        let report = read(root, &open, "rounds_cache");
+        assert_eq!(report["kad_count"], 3);
+        let log = fs::read_to_string(root.join("counts")).unwrap();
+        assert_eq!(log.lines().filter(|&s| s == "asset").count(), expected);
+    }
 }

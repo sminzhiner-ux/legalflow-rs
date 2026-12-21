@@ -12,8 +12,29 @@ pub const BY_NUMBER: &str = "https://kad.arbitr.ru/Card?number=";
 
 #[derive(Clone, Debug)]
 pub enum Failure {
-    Confirmation(Option<Box<Value>>),
+    Confirmation(Restriction),
     Unavailable(&'static str),
+}
+
+#[derive(Clone, Debug)]
+pub struct Restriction {
+    pub profile: Option<Box<Value>>,
+    pub stage: &'static str,
+    pub reason: &'static str,
+    pub temporary: bool,
+    pub retry_seconds: Option<i64>,
+}
+
+impl Restriction {
+    pub fn challenge(stage: &'static str) -> Self {
+        Self {
+            profile: None,
+            stage,
+            reason: "КАД запросил подтверждение",
+            temporary: false,
+            retry_seconds: None,
+        }
+    }
 }
 
 const UNKNOWN: Failure = Failure::Unavailable("страница КАД не распознана");
@@ -43,7 +64,7 @@ pub fn key(link: &str) -> Option<&str> {
 fn page(dir: &Path, name: &str) -> Result<Value, Failure> {
     let result = browser::extract(dir, name)?;
     if result["challenge"] == true {
-        return Err(Failure::Confirmation(None));
+        return Err(Failure::Confirmation(Restriction::challenge("карточка")));
     }
     Ok(result)
 }

@@ -92,7 +92,7 @@ pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, Failure> {
     Ok(data)
 }
 
-pub fn fetch(link: &Link, pages: Option<&Path>) -> Result<Vec<u8>, Failure> {
+pub fn fetch(link: &Link, pages: Option<&Path>, home: &Path) -> Result<Vec<u8>, Failure> {
     let data = match pages {
         Some(dir) => {
             let mut path = dir.canonicalize().map_err(|_| MISSING)?;
@@ -106,10 +106,10 @@ pub fn fetch(link: &Link, pages: Option<&Path>) -> Result<Vec<u8>, Failure> {
             }
             read_file(&path.join(&link.name))?
         }
-        None => live::download(&link.url)?,
+        None => live::download(&link.url, home)?,
     };
-    if !data.starts_with(b"%PDF-") && super::browser::challenge(&data)? {
-        return Err(Failure::Confirmation(None));
+    if pages.is_some() && !data.starts_with(b"%PDF-") && super::browser::challenge(&data)? {
+        return Err(Failure::Confirmation(super::Restriction::challenge("PDF")));
     }
     if !complete(&data) {
         return Err(Failure::Unavailable(

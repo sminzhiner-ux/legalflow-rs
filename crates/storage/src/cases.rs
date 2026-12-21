@@ -273,6 +273,29 @@ impl CaseSession<'_> {
         Ok(())
     }
 
+    pub fn recovery(&self) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT recovery FROM kad_pauses WHERE resumed IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(Into::into)
+    }
+
+    pub fn set_recovery(&self, started: &str, data: &str) -> Result<()> {
+        let changed = self.0.execute(
+            "UPDATE kad_pauses SET recovery=?2 WHERE started=?1 AND resumed IS NULL",
+            params![started, data],
+        )?;
+        if changed != 1 {
+            return Err("Перерыв КАД уже изменился".into());
+        }
+        Ok(())
+    }
+
     pub fn resume(&self, started: &str, resumed: &str) -> Result<()> {
         self.0.execute(
             "UPDATE kad_pauses SET resumed=?2, pending=0 WHERE started=?1 AND resumed IS NULL",

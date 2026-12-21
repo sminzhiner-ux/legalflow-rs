@@ -1,6 +1,6 @@
 //! На время получения и сравнения файлов освобождаем базу и проверку карточек.
 use super::{Case, Document, Mode, Pages, Request, Result, pdf};
-use crate::cases::{Receipt, schedule::PAUSED};
+use crate::cases::{Receipt, recovery, schedule};
 use legalflow_archive::{Plan, prepare, recover};
 use legalflow_kad::Failure;
 use legalflow_mail::{Mailbox, Original};
@@ -81,7 +81,7 @@ impl Request {
             }
             if let Some(since) = tx.paused_since()? {
                 view["paused_since"] = json!(since);
-                view["pause"] = json!(PAUSED);
+                view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
             }
             tx.finish()?;
             received.extend(ready);
@@ -148,6 +148,7 @@ impl Request {
                 .mail
                 .as_ref()
                 .is_some_and(|m| !matches!(m.original, Original::Link(_)));
+            let _guard = self.document_guard(db)?;
             if !attachment {
                 if self.stale(store)? {
                     break;
@@ -165,25 +166,38 @@ impl Request {
                 calls.push("PDF");
             }
             match self.obtain(&batch.root, &doc, mailbox.as_deref_mut()) {
-                Ok(plan) => self.publish(store, &batch, index, plan)?,
+                Ok(plan) => self.publish(store, &batch, index, plan, None)?,
                 Err(Failure::Unavailable(reason)) => {
                     self.update(store, &batch, index, |d| d.error = Some(reason.into()))?;
                 }
-                Err(Failure::Confirmation(_)) => {
+                Err(Failure::Confirmation(block)) => {
                     let tx = store.case_session()?;
                     let mut alerts = Vec::new();
-                    if tx.paused_since()?.is_none() && self.pause(&tx, &mut alerts)? {
+                    if tx.paused_since()?.is_none()
+                        && self.pause(&tx, &mut alerts, &self.query, Some(index), &block)?
+                    {
                         let mut case = Case::read(&tx, &self.query)?.ok_or(DISK)?;
                         if self.background {
                             tx.defer_alert()?;
                         }
-                        case.archive.entries[index].error = Some(PAUSED.into());
+                        let warning = recovery::warning(&tx, self.as_of)?;
+                        case.archive.entries[index].error = Some(warning);
                         case.save(tx, self, &[])?;
                         received.extend(alerts);
                     }
                 }
             }
         }
+        self.complete_files(store, &batch, received, None)
+    }
+
+    fn complete_files(
+        &self,
+        store: &mut Store,
+        batch: &Batch,
+        received: &mut Vec<Receipt>,
+        recovery: Option<(&str, usize)>,
+    ) -> Result<Value> {
         let tx = store.case_session()?;
         let Some(snapshot) = batch.current(&tx, &self.query)? else {
             return Ok(json!({"superseded": true}));
@@ -194,6 +208,16 @@ impl Request {
         let Some(mut current) = batch.current(&tx, &self.query)? else {
             return Ok(json!({"superseded": true}));
         };
+        if let Some((start, index)) = recovery {
+            let doc = &current.archive.entries[index];
+            if tx.paused_since()?.as_deref() != Some(start)
+                || doc.file.is_none()
+                || doc.error.is_some()
+            {
+                return Ok(json!({"paused_since": tx.paused_since()?}));
+            }
+            tx.resume(start, &schedule::stamp(self.as_of))?;
+        }
         current.archive.attach(results, batch.count);
         current.reconcile_pdfs(&tx, self)?;
         current.put(&tx, self, &[])?;
@@ -201,11 +225,100 @@ impl Request {
         let mut view = current.finish_files(&tx, self, &mut ready)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
-            view["pause"] = json!(PAUSED);
+            view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
         }
         tx.finish()?;
         received.extend(ready);
         Ok(view)
+    }
+
+    // Уже держим очередь КАД. Не ждём занятой записи PDF под этой
+    // блокировкой. После снятия с контроля проверяем только доступ к акту.
+    pub(in crate::cases) fn check_pdf(
+        &self,
+        db: &Path,
+        store: &mut Store,
+        start: &str,
+        target: &mut recovery::Recovery,
+        index: usize,
+        received: &mut Vec<Receipt>,
+    ) -> Result<bool> {
+        let Some(_lock) = exclusive(db, false)? else {
+            return Ok(false);
+        };
+        let tx = store.case_session()?;
+        let Some(case) = Case::read(&tx, &target.query)? else {
+            return Ok(false);
+        };
+        let Some(doc) = case.archive.entries.get(index) else {
+            return Ok(false);
+        };
+        if self.pages.is_none()
+            || case.mode.is_none()
+            || tx.paused_since()?.as_deref() != Some(start)
+            || doc.mail.as_ref().is_some_and(|mail| {
+                !matches!(mail.original, Original::Link(_))
+                    || !matches!(self.pages, Some(Pages::Local(_)))
+            })
+        {
+            return Ok(false);
+        }
+        tx.finish()?;
+        let mut request = self.clone();
+        request.query.clone_from(&target.query);
+        if doc.mail.is_none() && case.mode == Some(Mode::MailOnly) {
+            // Команда владельца относится к этому перерыву. Не готовим
+            // запись в архив и не применяем текст акта к делу.
+            let reply = request.read_original(doc, None).map(drop);
+            let tx = store.case_session()?;
+            if tx.paused_since()?.as_deref() == Some(start) {
+                match reply {
+                    Ok(()) => tx.resume(start, &schedule::stamp(self.as_of))?,
+                    Err(Failure::Confirmation(block)) => {
+                        target.repeat(&tx, start, self.as_of, &block)?;
+                    }
+                    Err(Failure::Unavailable(_)) => return Ok(true),
+                }
+                tx.finish()?;
+            }
+            return Ok(true);
+        }
+        let batch = Batch {
+            root: case.archive.directory.ok_or(DISK)?,
+            generation: case.archive.generation,
+            count: case.archive.entries.len(),
+        };
+        let saved = doc.file.as_ref().and_then(|file| {
+            if target.verified.as_ref() == Some(&file.sha256) {
+                recover(&batch.root, file).ok().flatten()
+            } else {
+                None
+            }
+        });
+        let called = saved.is_none();
+        if let Some(path) = saved {
+            request.update(store, &batch, index, |d| {
+                if let Some(file) = &mut d.file {
+                    file.path = path;
+                    d.error = None;
+                }
+            })?;
+        } else {
+            match request.obtain(&batch.root, doc, None) {
+                Ok(plan) => request.publish(store, &batch, index, plan, Some(target))?,
+                Err(Failure::Confirmation(block)) => {
+                    let tx = store.case_session()?;
+                    if tx.paused_since()?.as_deref() == Some(start) {
+                        target.repeat(&tx, start, self.as_of, &block)?;
+                        tx.finish()?;
+                    }
+                    return Ok(true);
+                }
+                Err(Failure::Unavailable(_)) => return Ok(true),
+            }
+        }
+        request.complete_files(store, &batch, received, Some((start, index)))?;
+        Ok(called)
     }
 
     fn obtain(
@@ -214,6 +327,16 @@ impl Request {
         doc: &Document,
         mailbox: Option<&mut Mailbox>,
     ) -> std::result::Result<Plan, Failure> {
+        let data = self.read_original(doc, mailbox)?;
+        let folder = doc.folder.as_deref().ok_or(Failure::Unavailable(DISK))?;
+        prepare(root, folder, &doc.title, &data).map_err(|_| Failure::Unavailable(DISK))
+    }
+
+    fn read_original(
+        &self,
+        doc: &Document,
+        mailbox: Option<&mut Mailbox>,
+    ) -> std::result::Result<Vec<u8>, Failure> {
         let data = match (&doc.mail, mailbox) {
             (Some(notice), Some(server)) if !matches!(notice.original, Original::Link(_)) => {
                 let data = server.attachment(notice).map_err(Failure::Unavailable)?;
@@ -230,10 +353,9 @@ impl Request {
                     _ => return Err(Failure::Unavailable("Не указан источник КАД.")),
                 };
                 let link = pdf::link(&self.query, &doc.event, &doc.source, dir.is_none())?;
-                pdf::fetch(&link, dir)?
+                pdf::fetch(&link, dir, &self.home)?
             }
         };
-        let folder = doc.folder.as_deref().ok_or(Failure::Unavailable(DISK))?;
         if let Some(file) = &doc.file
             && !file.matches(&data)
         {
@@ -241,7 +363,7 @@ impl Request {
                 "Получен другой файл. Сверьте его с прежним оригиналом.",
             ));
         }
-        prepare(root, folder, &doc.title, &data).map_err(|_| Failure::Unavailable(DISK))
+        Ok(data)
     }
 
     fn update(
@@ -260,10 +382,17 @@ impl Request {
         Ok(true)
     }
 
-    fn publish(&self, store: &mut Store, batch: &Batch, index: usize, plan: Plan) -> Result<()> {
+    fn publish(
+        &self,
+        store: &mut Store,
+        batch: &Batch,
+        index: usize,
+        plan: Plan,
+        target: Option<&mut recovery::Recovery>,
+    ) -> Result<()> {
         // До публикации запоминаем путь и отпечаток. После аварии можно
         // подтвердить уже целый файл даже без доступа к КАД.
-        if !self.begin_publication(store, batch, index, &plan)? {
+        if !self.begin_publication(store, batch, index, &plan, target)? {
             return Ok(());
         }
         let error = plan.publish().err().map(|_| DISK.into());
@@ -277,12 +406,28 @@ impl Request {
         batch: &Batch,
         index: usize,
         plan: &Plan,
+        target: Option<&mut recovery::Recovery>,
     ) -> Result<bool> {
-        self.update(store, batch, index, |doc| {
-            doc.file = Some(plan.file.clone());
-            doc.received_at.get_or_insert(self.as_of);
-            doc.error = Some(PUBLISHING.into());
-        })
+        let tx = store.case_session()?;
+        let Some(mut current) = batch.current(&tx, &self.query)? else {
+            return Ok(false);
+        };
+        if let Some(target) = target {
+            let Some(start) = self.restore.map(schedule::stamp) else {
+                return Ok(false);
+            };
+            if target.query != self.query || target.pdf != Some(index) {
+                return Ok(false);
+            }
+            target.verified = Some(plan.file.sha256.clone());
+            tx.set_recovery(&start, &serde_json::to_string(target)?)?;
+        }
+        let doc = &mut current.archive.entries[index];
+        doc.file = Some(plan.file.clone());
+        doc.received_at.get_or_insert(self.as_of);
+        doc.error = Some(PUBLISHING.into());
+        current.save(tx, self, &[])?;
+        Ok(true)
     }
 
     // Фоновый процесс не пишет в поток уже отправленного ответа. Один раз
@@ -344,13 +489,13 @@ mod tests {
         };
         let data = b"original";
         let plan = prepare(&dir, folder, title, data)?;
-        assert!(req.begin_publication(&mut store, &batch, 0, &plan)?);
+        assert!(req.begin_publication(&mut store, &batch, 0, &plan, None)?);
         plan.publish()?;
         drop(store);
 
         let mut store = Store::open(&db)?;
         let tx = store.case_session()?;
-        tx.pause("2030-01-15T06:00:00Z", PAUSED)?;
+        tx.pause("2030-01-15T06:00:00Z", "Пауза")?;
         tx.finish()?;
         req.action = Action::Stop;
         req.process(&mut store, &mut vec![], &mut vec![], |_| unreachable!())?;
@@ -410,7 +555,7 @@ mod tests {
         let data = b"saved attachment";
         let dir = attachment.folder.as_deref().unwrap();
         let plan = prepare(&folder, dir, &attachment.title, data)?;
-        assert!(retry.begin_publication(&mut store, &batch, 1, &plan)?);
+        assert!(retry.begin_publication(&mut store, &batch, 1, &plan, None)?);
         plan.publish()?;
         drop(store);
 
@@ -418,7 +563,7 @@ mod tests {
         std::fs::create_dir(&missing)?;
         let mut store = Store::open(&db)?;
         let tx = store.case_session()?;
-        tx.pause("2030-01-15T10:00:00Z", PAUSED)?;
+        tx.pause("2030-01-15T10:00:00Z", "Пауза")?;
         tx.finish()?;
         drop(store);
         let result: Value = serde_json::from_str(&retry.inbox(&db, &missing)?)?;

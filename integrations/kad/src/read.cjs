@@ -1,84 +1,52 @@
-// Отдельный процесс с временным профилем. В stdout только результат протокола.
+const copyPrompt = require("./prompt.cjs");
+// Один изолированный профиль на базу. Вкладка с проверкой остаётся в этом процессе.
 const { chromium } = require(process.env.LEGALFLOW_PLAYWRIGHT);
-if (typeof chromium?.launch !== "function") throw Error("driver");
-const { readFileSync } = require("node:fs");
+const { install, restriction, pace, origin } = require("./network.cjs");
 const { createHash } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const inspect = require("./page.cjs");
 const { events, linkAppointments } = require("./events.cjs");
 const { unclearAppointment } = require("./cancellation.cjs");
-const input = JSON.parse(readFileSync(0, "utf8"));
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const hash = fields => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 const requireValid = ok => { if (!ok) throw Error("incomplete"); };
-const origin = "https://kad.arbitr.ru";
-let browser;
-let blocked = false;
-let network = false;
-let loading = 0;
-let checkedCard;
+let active;
+let retained;
 
 async function connect() {
-    browser = await chromium.launch({
+    const context = await chromium.launchPersistentContext("profile", {
         executablePath: process.env.LEGALFLOW_CHROMIUM, chromiumSandbox: true, headless: true,
+        acceptDownloads: false, serviceWorkers: "block", locale: "ru-RU",
         env: Object.fromEntries(["PATH", "HOME", "TEMP", "TMP", "TMPDIR", "SystemRoot", "WINDIR"]
             .filter(key => process.env[key]).map(key => [key, process.env[key]]))
     });
-    const context = await browser.newContext({
-        acceptDownloads: false, serviceWorkers: "block", locale: "ru-RU"
-    });
-    await context.routeWebSocket("**/*", socket => socket.close());
-    await context.route("**/*", async route => {
-        const request = route.request();
-        const url = new URL(request.url());
-        const type = request.resourceType();
-        const top = type === "document" && request.url() === input.address;
-        const read = ["xhr", "fetch"].includes(type);
-        const asset = ["stylesheet", "script", "image", "font"].includes(type);
-        if (blocked || url.origin !== origin || url.username || url.password ||
-            !(top || read || asset) || request.method() !== "GET" ||
-            /\/(?:PdfDocument|PrintCard|Download)\//i.test(url.pathname)) {
-            return route.abort().catch(() => {});
-        }
-        if (read) loading++;
-        let response;
-        try {
-            // Запрещаем следование редиректам ещё до запроса по новому адресу.
-            response = await route.fetch({maxRedirects: 0, timeout: 18000});
-            const status = response.status();
-            if ([401, 403, 429].includes(status)) blocked = true;
-            if (status >= 300 && !asset) network = true;
-            if (blocked || (status >= 300 && status < 400)) return await route.abort();
-            await route.fulfill({response});
-        } catch {
-            if (!asset) network = true;
-            await route.abort().catch(() => {});
-        } finally {
-            if (read) loading--;
-            if (response) await response.dispose().catch(() => {});
-        }
-    });
-    const page = await context.newPage();
-    page.on("popup", popup => { network = true; void popup.close().catch(() => {}); });
-    page.on("dialog", dialog => { blocked = true; void dialog.dismiss().catch(() => {}); });
-    return page;
+    await install(context, () => active);
+    return context;
+}
+
+function observe(check) {
+    if (check?.status === "denied" && active.block?.reason === "rate") return;
+    if (check?.status === "confirmation" || check?.status === "denied") {
+        active.block = {...active.block, stage: active.block?.stage || active.stage,
+            reason: check.status === "confirmation" ? "challenge" : "denied"};
+    }
 }
 
 async function snapshot(page, expected, section, target, action) {
     const end = Date.now() + 13000;
     do {
-        requireValid(!blocked && page.url() === input.address);
-        if (loading || network) {
+        requireValid(!active.block && page.url() === active.address);
+        if (active.loading || active.network) {
             const check = await page.evaluate(inspect, {});
-            if (check.status === "confirmation") blocked = true;
-            requireValid(!blocked && !network);
+            observe(check);
+            requireValid(!active.block && !active.network);
             await delay(220);
             continue;
         }
         const result = await page.evaluate(inspect, {section, target, action, expected});
-        if (result.status === "confirmation") blocked = true;
+        observe(result);
         if (result.status !== "pending") {
-            requireValid(result.status === "ok" && page.url() === input.address &&
+            requireValid(result.status === "ok" && page.url() === active.address &&
                 (!expected || JSON.stringify(result.profile) === expected));
             return result;
         }
@@ -90,7 +58,7 @@ async function snapshot(page, expected, section, target, action) {
 function profiles(profile) {
     const {card, groups, parties, number} = profile;
     requireValid(uuid.test(card) && groups.length > 0 && groups.length <= 100);
-    const query = new URL(input.address);
+    const query = new URL(active.address);
     if (query.search) {
         requireValid(number.replace(/^А/i, "A").toUpperCase() === query.searchParams.get("number"));
     } else {
@@ -119,14 +87,15 @@ async function load(page) {
     await snapshot(page, expected);
     const options = profiles(profile);
     const groups = profile.groups;
-    if (!input.selected && groups.length > 1) return options;
-    const selected = input.selected || groups[0].id;
+    if (!active.selected && groups.length > 1) return options;
+    const selected = active.selected || groups[0].id;
     const index = groups.findIndex(group => group.id === selected);
     requireValid(index >= 0);
     const card = options[index];
-    checkedCard = card;
+    active.checkedCard = card;
+    active.stage = "history";
     const history = [];
-    const zones = JSON.parse(process.env.LEGALFLOW_KAD_ZONES || "{}");
+    const zones = active.zones;
     for (const group of groups) {
         await delay(250);
         await snapshot(page, expected, group.id, 1, "expand");
@@ -149,67 +118,136 @@ async function load(page) {
         }
     }
     await snapshot(page, expected);
-    requireValid(!blocked && !network);
+    requireValid(!active.block && !active.network);
     linkAppointments(history);
     const sections = groups.map(({id, stage, court}) => ({id, stage, court})).reverse();
     card.kad = {complete: true, events: history, sections};
     return [card];
 }
 
-async function main() {
-    let response;
-    let page;
-    const timer = setTimeout(() => { if (browser) void browser.close().catch(() => {}); }, 100000);
+async function card(page) {
     try {
-        page = await connect();
-        // Сохраняем доступ к уже видимой странице даже при сбое навигации.
-        await page.goto(input.address, {waitUntil: "domcontentloaded", timeout: 20000}).catch(error => {
-            network = true;
+        await page.goto(active.address, {waitUntil: "domcontentloaded", timeout: 20000}).catch(error => {
+            active.network = true;
             throw error;
         });
         const cards = await load(page);
-        response = {status: "ok", cards};
+        return {status: "ok", cards};
     } catch (cause) {
-        if (!blocked && page) {
-            const last = await page.evaluate(inspect, {}).catch(() => null);
-            if (last?.status === "confirmation") blocked = true;
+        // Статус виден до того, как fetch отдаст приложению тело. Пока
+        // запросы уже запрещены, даём странице показать задание и при
+        // первой навигации, и поверх истории. У 503 ищем подтверждение
+        // дольше, поскольку только этот ответ разрешает продолжить без владельца.
+        if (active.block) {
+            const end = Date.now() + 2000;
+            while (active.loading && Date.now() < end) await delay(50);
         }
-        if (checkedCard && !blocked) {
+        const until = Date.now() + 2000;
+        if (active.block) await delay(350);
+        for (;;) {
+            observe(await page.evaluate(inspect, {}).catch(() => null));
+            if (active.block?.reason !== "temporary" || Date.now() >= until) break;
+            await delay(150);
+        }
+        const {block, checkedCard, network} = active;
+        if (block) return {status: "blocked", block, cards: checkedCard ? [checkedCard] : []};
+        if (checkedCard) {
             const error = cause === unclearAppointment ? unclearAppointment.message :
                 network ? "сайт КАД недоступен" : "не удалось проверить всю историю КАД";
             checkedCard.kad = {complete: false, events: [], error};
-            response = {status: "ok", cards: [checkedCard]};
-        } else {
-            response = blocked ? {status: "confirmation", cards: checkedCard ? [checkedCard] : []}
-                : {status: network ? "network" : "incomplete"};
+            return {status: "ok", cards: [checkedCard]};
         }
-    } finally {
-        clearTimeout(timer);
-        if (browser) await browser.close().catch(() => {});
+        return {status: network ? "network" : "incomplete"};
     }
-    process.stdout.write(JSON.stringify(response));
 }
 
-// Отдельный запрос из проверенной строки. Страница не управляет загрузкой.
-async function pdf() {
-    const url = new URL(input.pdf);
-    requireValid(url.origin === origin && !url.username && !url.password &&
-        !url.search && !url.hash && /^\/PdfDocument\/[^/]+\/[^/]+\/[^/]+\.pdf$/i.test(url.pathname));
-    const response = await fetch(url.href, {
-        method: "GET", redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(18000)
+// В пустой служебной вкладке получаем один поток через сам Chromium.
+// Cookies и их срок действия определяет браузер. Переход по Location запрещён.
+async function stream() {
+    const response = await fetch(location.href, {
+        redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(18000)
     });
-    if ([401, 403, 429].includes(response.status)) return "confirmation";
-    if (response.status !== 200) return "unavailable";
-    const chunks = [];
+    const status = response.status;
+    const headers = {"retry-after": response.headers.get("retry-after"), date: response.headers.get("date")};
+    if (!response.body) return {status, headers};
+    const reader = response.body.getReader();
     let size = 0;
-    for await (const piece of response.body) {
-        size += piece.length;
-        if (size > 32 * 1024 * 1024) return "large";
-        chunks.push(piece);
+    try {
+        for (;;) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            size += value.length;
+            if (size > 32 * 1024 * 1024) return {status, headers, large: true};
+            let binary = "";
+            for (let i = 0; i < value.length; i += 16384)
+                binary += String.fromCharCode(...value.subarray(i, i + 16384));
+            await window.receivePiece(btoa(binary));
+        }
+    } catch {
+        return {status, headers, broken: true};
+    } finally {
+        await reader.cancel().catch(() => {});
     }
-    require("node:fs").writeFileSync("original", Buffer.concat(chunks), {flag: "wx"});
-    return "ok";
+    return {status, headers};
 }
 
-const operation = input.pdf ? pdf().then(status => process.stdout.write(status)) : main();
-operation.catch(() => { process.exitCode = 1; });
+async function pdf(page, address, dir) {
+    const url = new URL(address);
+    requireValid(url.origin === origin && !url.username && !url.password && !url.search &&
+        !url.hash && /^\/PdfDocument\/[^/]+\/[^/]+\/[^/]+\.pdf$/i.test(url.pathname));
+    await pace();
+    const chunks = [];
+    await page.exposeFunction("receivePiece", data => { chunks.push(Buffer.from(data, "base64")); });
+    // Страница и её единственный fetch создаются программой. Ничего из ответа
+    // не исполняется. Из шаблона берём только видимый текст и признаки формы.
+    await page.route(url.href, route => route.fulfill({
+        body: "<!doctype html><body></body>", contentType: "text/html",
+        headers: {"content-security-policy": "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'"}
+    }), {times: 1});
+    await page.goto(url.href, {waitUntil: "domcontentloaded"});
+    await page.route(url.href, route => {
+        const req = route.request();
+        return req.method() === "GET" && req.resourceType() === "fetch" && req.url() === url.href
+            ? route.continue() : route.abort();
+    }, {times: 1});
+    const {status, headers, large, broken} = await page.evaluate(stream);
+    active.block = restriction(status, headers, "pdf");
+    const data = Buffer.concat(chunks);
+    if (data.length <= 1024 * 1024 && !data.subarray(0, 5).equals(Buffer.from("%PDF-"))) {
+        await page.evaluate(copyPrompt, data.toString("utf8"));
+        observe(await page.evaluate(inspect, {}));
+    }
+    if (active.block) return {status: "blocked", block: active.block};
+    if (status !== 200 || broken) return {status: "unavailable"};
+    if (large) return {status: "large"};
+    require("node:fs").writeFileSync(dir + "/original", data, {flag: "wx", mode: 0o600});
+    return {status: "ok"};
+}
+
+async function read(context, input, dir) {
+    const page = await context.newPage();
+    const state = active = {...input, page, stage: input.pdf ? "pdf" : "card", loading: 0};
+    page.on("popup", popup => { state.network = true; void popup.close().catch(() => {}); });
+    page.on("dialog", dialog => {
+        state.block ??= {stage: state.stage, reason: "unknown"};
+        void dialog.dismiss().catch(() => {});
+    });
+    try {
+        const answer = input.pdf ? await pdf(page, input.pdf, dir) : await card(page);
+        if (state.block?.reason === "challenge") {
+            if (retained) await retained.close().catch(() => {});
+            retained = page;
+        } else if (answer.status === "ok" && retained && !answer.cards?.some(c => c.kad?.complete === false)) {
+            await retained.close().catch(() => {});
+            retained = null;
+        }
+        return answer;
+    } catch {
+        return state.block ? {status: "blocked", block: state.block} : {status: "network"};
+    } finally {
+        active = null;
+        if (page !== retained) await page.close().catch(() => {});
+    }
+}
+
+module.exports = {connect, read};
