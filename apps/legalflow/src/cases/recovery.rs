@@ -1,7 +1,7 @@
 //! Пауза принадлежит КАД целиком. В журнале хранится адресат проверки,
 //! в сообщении владельцу - только причина, этап, время и число пропусков.
 use super::schedule::{latest_round, stamp};
-use super::{Case, Mode, Page, Receipt, Request, Result, valid_link, valid_number};
+use super::{Card, Case, Mode, Page, Receipt, Request, Result, valid_link, valid_number};
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use legalflow_hearings::Source;
 use legalflow_kad::{Failure, Restriction};
@@ -14,6 +14,7 @@ use std::path::Path;
 pub(super) struct Recovery {
     pub query: String,
     pub pdf: Option<usize>,
+    pub verified: Option<String>,
     stage: String,
     reason: String,
     retry_at: Option<DateTime<Utc>>,
@@ -28,6 +29,7 @@ fn moscow(at: DateTime<Utc>) -> String {
 
 impl Recovery {
     fn update(&mut self, at: DateTime<Utc>, block: &Restriction) {
+        self.verified = None;
         self.stage = block.stage.into();
         self.reason = block.reason.into();
         self.retry_at = block.retry_seconds.map(|seconds| {
@@ -82,12 +84,25 @@ impl Recovery {
 }
 
 pub(super) fn warning(tx: &CaseSession<'_>) -> Result<String> {
-    Ok(tx
-        .pauses()?
-        .pop()
-        .filter(|p| p.resumed.is_none())
-        .map(|p| p.text)
-        .unwrap_or_default())
+    let Some(start) = tx.paused_since()? else {
+        return Ok(String::new());
+    };
+    let Some(info) = Recovery::load(tx)? else {
+        return Ok("Пауза прежней версии. Укажите исходное дело для проверки доступа.".into());
+    };
+    let start = start.parse::<DateTime<Utc>>()?;
+    Ok(info.message(start, remaining(tx, start)?))
+}
+
+fn remaining(tx: &CaseSession<'_>, at: DateTime<Utc>) -> Result<usize> {
+    let round = latest_round(at)?;
+    let mut count = 0;
+    for key in tx.keys()? {
+        if Case::read(tx, &key)?.is_some_and(|c| c.behind(round)) {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 impl Request {
@@ -108,18 +123,16 @@ impl Request {
         let mut recovery = Recovery {
             query: query.into(),
             pdf,
+            verified: None,
             stage: String::new(),
             reason: String::new(),
             retry_at: None,
             temporary: true,
         };
         recovery.update(self.as_of, block);
-        let round = latest_round(self.as_of)?;
-        let mut count = 0;
-        for key in tx.keys()? {
-            if Case::read(tx, &key)?.is_some_and(|c| c.behind(round)) {
-                count += 1;
-            }
+        let mut count = remaining(tx, self.as_of)?;
+        if self.new_monitor(tx, query, block)? {
+            count += 1;
         }
         let message = recovery.message(self.as_of, count);
         let start = stamp(self.as_of);
@@ -127,6 +140,25 @@ impl Request {
         tx.set_recovery(&start, &serde_json::to_string(&recovery)?)?;
         received.push(self.receipt(message, Vec::new()));
         Ok(true)
+    }
+
+    // При первом включении контроля выбор и предупреждение записываются
+    // в одной транзакции. Нового дела ещё нет среди ключей снимка.
+    fn new_monitor(&self, tx: &CaseSession<'_>, query: &str, block: &Restriction) -> Result<bool> {
+        let known = Case::read(tx, query)?;
+        if known.is_some() {
+            return Ok(self
+                .selected(tx, known)?
+                .is_some_and(|c| c.mode != Some(Mode::Monitor)));
+        }
+        Ok(self.mode == Some(Mode::Monitor)
+            && self.client.as_ref().is_some_and(|id| {
+                block
+                    .profile
+                    .as_deref()
+                    .and_then(|raw| Card::deserialize(raw).ok())
+                    .is_some_and(|c| c.profile.parties.iter().any(|p| p.id == *id))
+            }))
     }
 
     pub(super) fn check_access(
@@ -141,23 +173,38 @@ impl Request {
             return Ok(());
         };
         let since = start.parse::<DateTime<Utc>>()?;
-        let Some(mut target) = Recovery::load(&tx)? else {
-            // До версии 13 вид прерванного запроса неизвестен.
-            return Ok(());
+        let mut target = match Recovery::load(&tx)? {
+            Some(data) => data,
+            // В старом журнале нет цели. Её должен указать владелец.
+            None if self.restore == Some(since) && valid_link(&self.query) => Recovery {
+                query: self.query.clone(),
+                pdf: self.restore_pdf,
+                verified: None,
+                stage: "карточка".into(),
+                reason: "причина неизвестна".into(),
+                retry_at: None,
+                temporary: false,
+            },
+            None => return Ok(()),
         };
         if self.as_of <= since || target.retry_at.is_some_and(|time| self.as_of < time) {
             return Ok(());
         }
         if target.temporary {
+            for text in tx.take_alerts()? {
+                let result = format!("{text} Срок ожидания уже истёк.");
+                received.push(self.receipt(result, Vec::new()));
+            }
             tx.resume(&start, &stamp(self.as_of))?;
             return tx.finish();
         }
         if self.restore != Some(since) {
             return Ok(());
         }
+        tx.set_recovery(&start, &serde_json::to_string(&target)?)?;
         tx.finish()?;
         if let Some(index) = target.pdf {
-            if self.check_pdf(db, store, &start, &mut target, index)? {
+            if self.check_pdf(db, store, &start, &mut target, index, received)? {
                 calls.push("PDF".into());
             }
             return Ok(());
@@ -186,6 +233,16 @@ impl Request {
             }
             Err(Failure::Unavailable(_)) => return Ok(()),
         };
+        if !valid_link(&target.query)
+            && target.stage == "карточка"
+            && rows.len() > 1
+            && rows
+                .iter()
+                .all(|row| Card::deserialize(row).is_ok_and(|c| c.profile.validate().is_ok()))
+        {
+            tx.resume(&start, &stamp(self.as_of))?;
+            return tx.finish();
+        }
         let [row] = rows.as_slice() else {
             return Ok(());
         };
@@ -213,6 +270,55 @@ impl Request {
         tx.resume(&start, &stamp(self.as_of))?;
         tx.finish()?;
         received.extend(messages);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cases::Action;
+
+    #[test]
+    fn legacy_pause_needs_its_original_target_and_temporary_alert_survives_expiry() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("demo");
+        let mut store = Store::open(&db)?;
+        let sample = include_str!("../../../../examples/case.json");
+        let mut req: Request = serde_json::from_str(sample)?;
+        let view = req.process(&mut store, &mut vec![], &mut vec![], |_| unreachable!())?;
+        req.action = Action::Schedule;
+        let start = "2030-01-15T09:00:00Z";
+        let tx = store.case_session()?;
+        tx.pause(start, "Пауза")?;
+        tx.finish()?;
+        req.restore = Some(start.parse()?);
+        req.as_of = "2030-01-15T09:01:00Z".parse()?;
+        let waiting = req.schedule(&db, &mut store)?;
+        assert_eq!(waiting["paused_since"], start);
+        req.query = view["link"].as_str().unwrap().into();
+        let done = req.schedule(&db, &mut store)?;
+        assert!(done["paused_since"].is_null());
+        assert_eq!(done["calls"], json!([req.query]));
+
+        req.as_of = "2030-01-15T10:00:00Z".parse()?;
+        req.restore = None;
+        let tx = store.case_session()?;
+        let block = Restriction {
+            stage: "PDF",
+            reason: "КАД временно недоступен",
+            temporary: true,
+            retry_seconds: Some(600),
+            profile: None,
+        };
+        req.pause(&tx, &mut vec![], &req.query, Some(0), &block)?;
+        tx.defer_alert()?;
+        tx.finish()?;
+        req.as_of = "2030-01-15T10:11:00Z".parse()?;
+        let done = req.schedule(&db, &mut store)?;
+        assert!(done["paused_since"].is_null());
+        assert_eq!(done["received"].as_array().unwrap().len(), 1);
+        assert!(req.alerts(&mut store)?.is_empty());
         Ok(())
     }
 }

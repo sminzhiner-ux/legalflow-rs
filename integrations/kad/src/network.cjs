@@ -15,6 +15,7 @@ function cached(file) {
         const item = JSON.parse(fs.readFileSync(file, "utf8"));
         if (item.from <= Date.now() && Date.now() < item.until)
             return {body: Buffer.from(item.data, "base64"), headers: item.headers};
+        fs.unlinkSync(file);
     } catch {}
 }
 
@@ -33,7 +34,15 @@ async function remember(file, response, from) {
     const data = await response.body();
     if (data.length > limit) return;
     if (!fs.existsSync(folder)) fs.mkdirSync(folder, {mode: 0o700});
-    if (!fs.lstatSync(folder).isDirectory() || fs.readdirSync(folder).length >= 128) return;
+    if (!fs.lstatSync(folder).isDirectory()) return;
+    const files = fs.readdirSync(folder);
+    if (files.length >= 128) {
+        const entries = files.filter(f => /^[a-f0-9]{64}$/.test(f))
+            .map(f => folder + "/" + f).filter(f => fs.lstatSync(f).isFile());
+        if (!entries.length) return;
+        entries.sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs);
+        fs.unlinkSync(entries[0]);
+    }
     const headers = {"content-type": h["content-type"]};
     for (const key of ["x-content-type-options", "cross-origin-resource-policy", "content-security-policy"])
         if (h[key]) headers[key] = h[key];

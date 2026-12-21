@@ -1,3 +1,4 @@
+const copyPrompt = require("./prompt.cjs");
 // Один изолированный профиль на базу. Вкладка с проверкой остаётся в этом процессе.
 const { chromium } = require(process.env.LEGALFLOW_PLAYWRIGHT);
 const { install, restriction, pace, origin } = require("./network.cjs");
@@ -24,6 +25,7 @@ async function connect() {
 }
 
 function observe(check) {
+    if (check?.status === "denied" && active.block?.reason === "rate") return;
     if (check?.status === "confirmation" || check?.status === "denied") {
         active.block = {...active.block, stage: active.block?.stage || active.stage,
             reason: check.status === "confirmation" ? "challenge" : "denied"};
@@ -145,34 +147,67 @@ async function card(page) {
     }
 }
 
-async function pdf(context, page, address, dir) {
+// В пустой служебной вкладке получаем один поток через сам Chromium.
+// Cookies и их срок действия определяет браузер. Переход по Location запрещён.
+async function stream() {
+    const response = await fetch(location.href, {
+        redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(18000)
+    });
+    const status = response.status;
+    const headers = {"retry-after": response.headers.get("retry-after"), date: response.headers.get("date")};
+    if (!response.body) return {status, headers};
+    const reader = response.body.getReader();
+    let size = 0;
+    try {
+        for (;;) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            size += value.length;
+            if (size > 32 * 1024 * 1024) return {status, headers, large: true};
+            let binary = "";
+            for (let i = 0; i < value.length; i += 16384)
+                binary += String.fromCharCode(...value.subarray(i, i + 16384));
+            await window.receivePiece(btoa(binary));
+        }
+    } catch {
+        return {status, headers, broken: true};
+    } finally {
+        await reader.cancel().catch(() => {});
+    }
+    return {status, headers};
+}
+
+async function pdf(page, address, dir) {
     const url = new URL(address);
     requireValid(url.origin === origin && !url.username && !url.password && !url.search &&
         !url.hash && /^\/PdfDocument\/[^/]+\/[^/]+\/[^/]+\.pdf$/i.test(url.pathname));
     await pace();
-    const response = await context.request.get(address, {maxRedirects: 0, timeout: 18000});
-    try {
-        const status = response.status();
-        const headers = response.headers();
-        active.block = restriction(status, headers, "pdf");
-        if (status >= 300 && status < 400) return {status: "unavailable"};
-        const data = await response.body();
-        if (data.length <= 1024 * 1024 && !data.subarray(0, 5).equals(Buffer.from("%PDF-"))) {
-            // Единственная уже проверенная ссылка. Не делаем повторный запрос за формой.
-            await page.route(address, route => route.fulfill({
-                status, body: data, contentType: "text/html; charset=utf-8"
-            }), {times: 1});
-            await page.goto(address, {waitUntil: "domcontentloaded", timeout: 5000}).catch(() => {});
-            observe(await page.evaluate(inspect, {}).catch(() => null));
-        }
-        if (active.block) return {status: "blocked", block: active.block};
-        if (status !== 200) return {status: "unavailable"};
-        if (data.length > 32 * 1024 * 1024) return {status: "large"};
-        require("node:fs").writeFileSync(dir + "/original", data, {flag: "wx", mode: 0o600});
-        return {status: "ok"};
-    } finally {
-        await response.dispose().catch(() => {});
+    const chunks = [];
+    await page.exposeFunction("receivePiece", data => { chunks.push(Buffer.from(data, "base64")); });
+    // Страница и её единственный fetch создаются программой. Ничего из ответа
+    // не исполняется. Из шаблона берём только видимый текст и признаки формы.
+    await page.route(url.href, route => route.fulfill({
+        body: "<!doctype html><body></body>", contentType: "text/html",
+        headers: {"content-security-policy": "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'"}
+    }), {times: 1});
+    await page.goto(url.href, {waitUntil: "domcontentloaded"});
+    await page.route(url.href, route => {
+        const req = route.request();
+        return req.method() === "GET" && req.resourceType() === "fetch" && req.url() === url.href
+            ? route.continue() : route.abort();
+    }, {times: 1});
+    const {status, headers, large, broken} = await page.evaluate(stream);
+    active.block = restriction(status, headers, "pdf");
+    const data = Buffer.concat(chunks);
+    if (data.length <= 1024 * 1024 && !data.subarray(0, 5).equals(Buffer.from("%PDF-"))) {
+        await page.evaluate(copyPrompt, data.toString("utf8"));
+        observe(await page.evaluate(inspect, {}));
     }
+    if (active.block) return {status: "blocked", block: active.block};
+    if (status !== 200 || broken) return {status: "unavailable"};
+    if (large) return {status: "large"};
+    require("node:fs").writeFileSync(dir + "/original", data, {flag: "wx", mode: 0o600});
+    return {status: "ok"};
 }
 
 async function read(context, input, dir) {
@@ -180,15 +215,15 @@ async function read(context, input, dir) {
     const state = active = {...input, page, stage: input.pdf ? "pdf" : "card", loading: 0};
     page.on("popup", popup => { state.network = true; void popup.close().catch(() => {}); });
     page.on("dialog", dialog => {
-        state.block = {stage: state.stage, reason: "unknown"};
+        state.block ??= {stage: state.stage, reason: "unknown"};
         void dialog.dismiss().catch(() => {});
     });
     try {
-        const answer = input.pdf ? await pdf(context, page, input.pdf, dir) : await card(page);
+        const answer = input.pdf ? await pdf(page, input.pdf, dir) : await card(page);
         if (state.block?.reason === "challenge") {
             if (retained) await retained.close().catch(() => {});
             retained = page;
-        } else if (answer.status === "ok" && retained) {
+        } else if (answer.status === "ok" && retained && !answer.cards?.some(c => c.kad?.complete === false)) {
             await retained.close().catch(() => {});
             retained = null;
         }

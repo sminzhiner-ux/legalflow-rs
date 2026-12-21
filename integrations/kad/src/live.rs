@@ -48,6 +48,7 @@ fn browse(request: &Value, path: &Path, home: &Path) -> std::io::Result<String> 
     std::fs::write(path.join("session.cjs"), include_str!("session.cjs"))?;
     std::fs::write(path.join("network.cjs"), include_str!("network.cjs"))?;
     std::fs::write(path.join("read.cjs"), include_str!("read.cjs"))?;
+    std::fs::write(path.join("prompt.cjs"), include_str!("prompt.cjs"))?;
     std::fs::write(path.join("page.cjs"), include_str!("page.cjs"))?;
     std::fs::write(path.join("events.cjs"), include_str!("events.cjs"))?;
     std::fs::write(

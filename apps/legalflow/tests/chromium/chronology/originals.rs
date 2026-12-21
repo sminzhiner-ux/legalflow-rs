@@ -363,13 +363,29 @@ fn mail_only_uses_the_selected_instance_and_rejects_wrong_session_keys() {
         fs::write(server.join("2.pdf"), pdf("move")).unwrap();
         let form: Value =
             serde_json::from_str(include_str!("../../../../../examples/inbox.json")).unwrap();
+        if valid {
+            let reply = source(&server, "a41", "move.pdf");
+            fs::write(reply, "<form id='captcha'>Проверка</form>").unwrap();
+        }
         let report = run(dir, &form);
         if valid {
-            assert!(file(&report).contains("DTSTART:20300130T080000Z"));
+            let mut mail = report.clone();
+            let messages = mail["received"].as_array_mut().unwrap();
+            assert_eq!(messages.len(), 2);
+            messages.retain(|m| m["files"] != json!([]));
+            assert!(file(&mail).contains("DTSTART:20300130T080000Z"));
             let doc = &report["cases"][0]["documents"][1];
             assert_eq!(doc["folder"], "03 Первая инстанция повторно");
             assert_eq!(saved(dir, doc), pdf("move"));
             assert_eq!(report["calls"], json!(["Почта", "PDF"]));
+            let mut retry = schedule("2030-01-15T16:00:00Z");
+            retry["restore"] = report["cases"][0]["paused_since"].clone();
+            fs::write(source(dir, "a41", "move.pdf"), pdf("move")).unwrap();
+            let done = run(dir, &retry);
+            assert_eq!(done["calls"], json!(["PDF"]));
+            assert!(done["paused_since"].is_null());
+            assert_eq!(done["cases"], json!([]));
+            assert_eq!(done["received"], json!([]));
         } else {
             assert_eq!(report["received"], json!([]));
             assert_eq!(report["review"].as_array().unwrap().len(), 2);

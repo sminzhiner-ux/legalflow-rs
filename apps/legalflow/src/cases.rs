@@ -58,6 +58,7 @@ struct Request {
     #[serde(default)]
     query: String,
     restore: Option<DateTime<Utc>>,
+    restore_pdf: Option<usize>,
     client: Option<String>,
     mode: Option<Mode>,
     as_of: DateTime<Utc>,

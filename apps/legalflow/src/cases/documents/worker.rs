@@ -187,6 +187,16 @@ impl Request {
                 }
             }
         }
+        self.complete_files(store, &batch, received, None)
+    }
+
+    fn complete_files(
+        &self,
+        store: &mut Store,
+        batch: &Batch,
+        received: &mut Vec<Receipt>,
+        recovery: Option<(&str, usize)>,
+    ) -> Result<Value> {
         let tx = store.case_session()?;
         let Some(snapshot) = batch.current(&tx, &self.query)? else {
             return Ok(json!({"superseded": true}));
@@ -197,6 +207,16 @@ impl Request {
         let Some(mut current) = batch.current(&tx, &self.query)? else {
             return Ok(json!({"superseded": true}));
         };
+        if let Some((start, index)) = recovery {
+            let doc = &current.archive.entries[index];
+            if tx.paused_since()?.as_deref() != Some(start)
+                || doc.file.is_none()
+                || doc.error.is_some()
+            {
+                return Ok(json!({"paused_since": tx.paused_since()?}));
+            }
+            tx.resume(start, &schedule::stamp(self.as_of))?;
+        }
         current.archive.attach(results, batch.count);
         current.reconcile_pdfs(&tx, self)?;
         current.put(&tx, self, &[])?;
@@ -220,6 +240,7 @@ impl Request {
         start: &str,
         target: &mut recovery::Recovery,
         index: usize,
+        received: &mut Vec<Receipt>,
     ) -> Result<bool> {
         let Some(_lock) = exclusive(db, false)? else {
             return Ok(false);
@@ -231,7 +252,14 @@ impl Request {
         let Some(doc) = case.archive.entries.get(index) else {
             return Ok(false);
         };
-        if case.mode != Some(Mode::Monitor) || doc.mail.is_some() || self.pages.is_none() {
+        if self.pages.is_none()
+            || case.mode.is_none()
+            || (doc.mail.is_none() && case.mode != Some(Mode::Monitor))
+            || doc.mail.as_ref().is_some_and(|mail| {
+                !matches!(mail.original, Original::Link(_))
+                    || !matches!(self.pages, Some(Pages::Local(_)))
+            })
+        {
             return Ok(false);
         }
         let batch = Batch {
@@ -242,11 +270,22 @@ impl Request {
         tx.finish()?;
         let mut request = self.clone();
         request.query.clone_from(&target.query);
-        let saved = doc.file.as_ref().is_some_and(|file| {
-            matches!(doc.error.as_deref(), None | Some(PUBLISHING))
-                && matches!(recover(&batch.root, file), Ok(Some(_)))
+        let saved = doc.file.as_ref().and_then(|file| {
+            if target.verified.as_ref() == Some(&file.sha256) {
+                recover(&batch.root, file).ok().flatten()
+            } else {
+                None
+            }
         });
-        if !saved {
+        let called = saved.is_none();
+        if let Some(path) = saved {
+            request.update(store, &batch, index, |d| {
+                if let Some(file) = &mut d.file {
+                    file.path = path;
+                    d.error = None;
+                }
+            })?;
+        } else {
             match request.obtain(&batch.root, doc, None) {
                 Ok(plan) => request.publish(store, &batch, index, plan)?,
                 Err(Failure::Confirmation(block)) => {
@@ -260,21 +299,8 @@ impl Request {
                 Err(Failure::Unavailable(_)) => return Ok(true),
             }
         }
-        let tx = store.case_session()?;
-        if tx.paused_since()?.as_deref() == Some(start)
-            && let Some(mut current) = batch.current(&tx, &target.query)?
-        {
-            let doc = &mut current.archive.entries[index];
-            if saved {
-                doc.error = None;
-            }
-            if doc.file.is_some() && doc.error.is_none() {
-                current.put(&tx, self, &[])?;
-                tx.resume(start, &schedule::stamp(self.as_of))?;
-                tx.finish()?;
-            }
-        }
-        Ok(!saved)
+        request.complete_files(store, &batch, received, Some((start, index)))?;
+        Ok(called)
     }
 
     fn obtain(
@@ -347,11 +373,29 @@ impl Request {
         index: usize,
         plan: &Plan,
     ) -> Result<bool> {
-        self.update(store, batch, index, |doc| {
-            doc.file = Some(plan.file.clone());
-            doc.received_at.get_or_insert(self.as_of);
-            doc.error = Some(PUBLISHING.into());
-        })
+        let tx = store.case_session()?;
+        let Some(mut current) = batch.current(&tx, &self.query)? else {
+            return Ok(false);
+        };
+        if self.action == super::Action::Schedule {
+            let Some(start) = self.restore.map(schedule::stamp) else {
+                return Ok(false);
+            };
+            let Some(mut target) = recovery::Recovery::load(&tx)? else {
+                return Ok(false);
+            };
+            if target.query != self.query || target.pdf != Some(index) {
+                return Ok(false);
+            }
+            target.verified = Some(plan.file.sha256.clone());
+            tx.set_recovery(&start, &serde_json::to_string(&target)?)?;
+        }
+        let doc = &mut current.archive.entries[index];
+        doc.file = Some(plan.file.clone());
+        doc.received_at.get_or_insert(self.as_of);
+        doc.error = Some(PUBLISHING.into());
+        current.save(tx, self, &[])?;
+        Ok(true)
     }
 
     // Фоновый процесс не пишет в поток уже отправленного ответа. Один раз

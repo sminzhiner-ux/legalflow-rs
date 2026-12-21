@@ -107,26 +107,44 @@ const fs = require("node:fs");
 const join = require("node:path").join;
 
 module.exports = (mode, root) => {
-    const rounds = mode === "rounds";
+    const rounds = mode.startsWith("rounds");
     const count = name => {
         if (rounds) fs.appendFileSync(join(root, "counts"), name + "\n");
     };
     const step = () => fs.existsSync(join(root, "step")) ? fs.readFileSync(join(root, "step"), "utf8") : "first";
     const assets = '<script src="/pravocaptcha.js"></script><link rel="stylesheet" href="/style.css">' +
         '<template><form id="captcha">Подтвердите, что вы не робот</form></template>';
-    function pdf(url) {
-        if (rounds && url.includes("103/")) {
+    async function pdf(route) {
+        const request = route.request();
+        const headers = await request.allHeaders();
+        if (request.method() !== "GET" || !request.url().startsWith("https://kad.arbitr.ru/PdfDocument/"))
+            throw Error();
+        if (rounds || mode === "pdf") {
             count("pdf");
-            return new Response(fs.readFileSync(join(root, "original.pdf")));
+            if (rounds && !headers.cookie?.includes("sample=active")) return route.fulfill({status: 401});
+            if (step() === "pdf-ok" || (rounds && step() !== "pdf-fail")) {
+                return route.fulfill({contentType: "application/pdf", body: fs.readFileSync(join(root, "original.pdf"))});
+            }
         }
-        return new Response("Доступ ограничен", {status: 429});
+        if (step() === "pdf-fail") {
+            return route.fulfill({status: 200, body: '<script>document.cookie="unsafe=yes"</script>' +
+                '<form action="/challenge">Проверка</form><img src="/foreign">'});
+        }
+        return route.fulfill({status: 429, body: "Доступ ограничен"});
     }
-    globalThis.fetch = async (url, options) => {
-        if (!url.startsWith("https://kad.arbitr.ru/PdfDocument/") ||
-            options.redirect !== "manual" || options.method !== "GET") throw Error();
-        return pdf(url);
-    };
     async function install(context) {
+        const open = context.newPage.bind(context);
+        context.newPage = async () => {
+            const tab = await open();
+            const register = tab.route.bind(tab);
+            tab.route = (url, handle, options) => register(url, route => handle({
+                request: () => route.request(),
+                abort: () => route.abort(),
+                fulfill: data => route.fulfill(data),
+                continue: () => pdf(route)
+            }), options);
+            return tab;
+        };
         if (mode === "picture_timeout") {
             const newPage = context.newPage.bind(context);
             context.newPage = async () => {
@@ -150,6 +168,7 @@ module.exports = (mode, root) => {
                     return {status: () => status, dispose: async () => {}, headers: () => headers,
                         body: async () => Buffer.from(body), payload: {status, body, headers}};
                 }
+                if (path === "foreign") fs.writeFileSync(join(root, "unsafe"), "request");
                 if (path === "wait") return new Promise(() => {});
                 if (path === "ok") return reply("x");
                 if (path === "image") return reply("", 403);
@@ -160,6 +179,10 @@ module.exports = (mode, root) => {
                 }
                 if (path === "history") {
                     count("history");
+                    if (n === "2" && mode === "temporary") return reply("", 503, {"retry-after": "600"});
+                    if (n === "2" && mode === "rate") return reply("", 429, {
+                        "date": "Tue, 15 Jan 2030 09:00:00 GMT", "retry-after": "Tue, 15 Jan 2030 09:10:00 GMT"
+                    });
                     const status = n === "2" && mode === "limit" ? 429 : 200;
                     const variant = rounds && current.endsWith("103") ? "pdf" : mode;
                     let body = history(variant, key, Number(n));
@@ -170,12 +193,27 @@ module.exports = (mode, root) => {
                             body = moved.slice(0, moved.indexOf(history("first", key, 2))) + body;
                         }
                     }
+                    if (rounds && current.endsWith("103") && n === "2") {
+                        if (step() === "overlay") body += '<div style="position:fixed;top:0">Введите текст с картинки</div>';
+                        if (step() === "missing") return reply("", 500);
+                    }
                     return reply(body, status);
                 }
                 if (path !== "Card" || (!rounds && key !== id && url.search !== "?number=A00-001/2030")) throw Error();
                 current = rounds ? key : id;
                 count("card");
-                const extra = rounds ? assets : mode === "image" ? '<img src="/image">' : "";
+                if (rounds && current.endsWith("103") && step() === "denied") return reply("", 403);
+                const cookies = (await route.request().allHeaders()).cookie || "";
+                if (cookies.includes("unsafe=")) fs.writeFileSync(join(root, "unsafe"), "cookie");
+                if (mode === "rounds_restart") {
+                    if (!cookies.includes("sample=active")) return reply("", 401);
+                    count("retained");
+                }
+                if (mode === "rounds_expired" && cookies.includes("sample=active")) return reply("", 403);
+                const cookie = mode === "rounds_restart" ? 'sample=; Max-Age=0' : 'sample=active; Max-Age=3600';
+                const extra = rounds ? assets + '<script>document.cookie="' + cookie + '; Path=/";</script>' +
+                    '<div style="opacity:0"><span>Пройдите капчу</span></div>' :
+                    mode === "image" ? '<img src="/image">' : "";
                 return reply(page(mode).replace(id, current) + extra, 200, {"content-type": "text/html; charset=utf-8"});
             }
         }));
@@ -187,12 +225,6 @@ module.exports = (mode, root) => {
             const context = await chromium.launchPersistentContext(dir, {
                 ...options, args: ["--host-resolver-rules=MAP * ~NOTFOUND"]
             });
-            context.request.get = async (url, options) => {
-                if (!url.startsWith("https://kad.arbitr.ru/PdfDocument/") || options.maxRedirects !== 0) throw Error();
-                const result = pdf(url);
-                return {status: () => result.status, headers: () => Object.fromEntries(result.headers),
-                    body: async () => Buffer.from(await result.arrayBuffer()), dispose: async () => {}};
-            };
             return install(context);
         }
     }};

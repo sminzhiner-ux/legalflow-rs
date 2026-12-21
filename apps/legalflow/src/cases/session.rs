@@ -58,8 +58,18 @@ fn directory(mut guard: &File) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if path.metadata()?.permissions().mode() & 0o077 != 0 {
+        if path.metadata()?.permissions().mode() & 0o077 != 0
+            || root.metadata()?.permissions().mode() & 0o077 != 0
+        {
             return Err("Ограничьте доступ к профилю КАД".into());
+        }
+    }
+    for child in ["profile", "assets"] {
+        let child = path.join(child);
+        match child.symlink_metadata() {
+            Ok(meta) if meta.is_dir() && child.canonicalize()? == child => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err("Недопустимый каталог сеанса КАД".into()),
         }
     }
     Ok(path)

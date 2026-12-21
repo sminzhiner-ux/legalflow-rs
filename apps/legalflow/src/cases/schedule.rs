@@ -133,6 +133,7 @@ impl Request {
         let paused = tx.paused_since()?;
         let mut cases = Vec::new();
         let mut remaining = 0;
+        let warning = super::recovery::warning(&tx)?;
         for link in &keys {
             if let Some(case) = Case::read(&tx, link)?
                 && case.mode == Some(Mode::Monitor)
@@ -140,7 +141,7 @@ impl Request {
                 remaining += usize::from(case.behind(round));
                 let mut view = case.view(&tx, self.as_of, case.behind(round))?;
                 if view["gap"].is_object() && paused.is_some() {
-                    view["pause"] = json!(super::recovery::warning(&tx)?);
+                    view["pause"] = json!(warning);
                 }
                 cases.push(view);
             }
