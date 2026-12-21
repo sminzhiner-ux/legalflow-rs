@@ -135,13 +135,20 @@ async function card(page) {
         return {status: "ok", cards};
     } catch (cause) {
         // Статус виден до того, как fetch отдаст приложению тело. Пока
-        // запросы уже запрещены, даём странице показать задание поверх истории.
-        if (active.block && active.stage === "history") {
+        // запросы уже запрещены, даём странице показать задание и при
+        // первой навигации, и поверх истории. У 503 ищем подтверждение
+        // дольше, поскольку только этот ответ разрешает продолжить без владельца.
+        if (active.block) {
             const end = Date.now() + 2000;
             while (active.loading && Date.now() < end) await delay(50);
-            await delay(350);
         }
-        observe(await page.evaluate(inspect, {}).catch(() => null));
+        const until = Date.now() + 2000;
+        if (active.block) await delay(350);
+        for (;;) {
+            observe(await page.evaluate(inspect, {}).catch(() => null));
+            if (active.block?.reason !== "temporary" || Date.now() >= until) break;
+            await delay(150);
+        }
         const {block, checkedCard, network} = active;
         if (block) return {status: "blocked", block, cards: checkedCard ? [checkedCard] : []};
         if (checkedCard) {

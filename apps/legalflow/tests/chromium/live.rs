@@ -529,7 +529,7 @@ fn broken_image_is_not_a_captcha() {
 #[test]
 #[ignore = "Отдельный шаг GitHub Actions с Chromium"]
 fn retry_deadline_is_global_but_only_temporary_outage_expires() {
-    for mode in ["temporary", "rate", "temporary_prompt"] {
+    for mode in ["temporary", "rate", "temporary_prompt", "card_prompt"] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let initial = read(root, &selected(), "first");
@@ -540,8 +540,12 @@ fn retry_deadline_is_global_but_only_temporary_outage_expires() {
         early["restore"] = paused["paused_since"].clone();
         assert_eq!(read(root, &early, "first")["calls"], json!([]));
         let mut next = schedule("2030-01-15T09:10:00Z");
-        if mode == "temporary_prompt" {
+        if mode.ends_with("_prompt") {
             assert!(text.contains("подтверждение"));
+            assert_eq!(paused["recovery"]["temporary"], false);
+        }
+        if mode == "card_prompt" {
+            assert_eq!(paused["recovery"]["stage"], "карточка");
         }
         if mode != "temporary" {
             let wait = read(root, &next, "first");

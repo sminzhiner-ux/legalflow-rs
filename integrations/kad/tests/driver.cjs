@@ -205,6 +205,11 @@ module.exports = (mode, root) => {
                 if (path !== "Card" || (!rounds && key !== id && url.search !== "?number=A00-001/2030")) throw Error();
                 current = rounds ? key : id;
                 count("card");
+                if (mode === "card_prompt") {
+                    return reply(`<!doctype html><body>Подождите<script>
+                        setTimeout(() => { document.body.textContent = "Введите текст с картинки"; }, 800);
+                    </script></body>`, 503, {"content-type": "text/html; charset=utf-8", "retry-after": "600"});
+                }
                 if (rounds && current.endsWith("103") && step() === "denied") return reply("", 403);
                 const cookies = (await route.request().allHeaders()).cookie || "";
                 if (cookies.includes("unsafe=")) fs.writeFileSync(join(root, "unsafe"), "cookie");
