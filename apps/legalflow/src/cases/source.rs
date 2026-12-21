@@ -33,7 +33,9 @@ impl Request {
         if let Some(start) = tx.paused_since()?
             && self.restore.map(super::schedule::stamp) != Some(start)
         {
-            return Ok(Err(Failure::Confirmation(Restriction::challenge("карточка"))));
+            return Ok(Err(Failure::Confirmation(Restriction::challenge(
+                "карточка",
+            ))));
         }
         tx.finish()?;
         let card = match legalflow_kad::read_card(dir, &found.profile.link()) {
@@ -254,7 +256,9 @@ mod tests {
             let mut summary = Vec::new();
             input.process(&mut other, &mut vec![], &mut summary, |_| unreachable!())?;
             assert_eq!(summary.len(), 1);
-            Ok(Err(Failure::Confirmation(Restriction::challenge("карточка"))))
+            Ok(Err(Failure::Confirmation(Restriction::challenge(
+                "карточка",
+            ))))
         })?;
         assert!(result["paused_since"].is_string());
         assert_eq!(messages.len(), 1);

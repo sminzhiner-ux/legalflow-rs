@@ -33,7 +33,7 @@ impl Recovery {
         self.retry_at = block.retry_seconds.map(|seconds| {
             TimeDelta::try_seconds(seconds)
                 .and_then(|delta| at.checked_add_signed(delta))
-                .unwrap_or(DateTime::MAX_UTC)
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
         });
         // Временный сбой на повторе не снимает прежнее требование владельцу.
         self.temporary &= block.temporary && self.retry_at.is_some();
@@ -69,7 +69,10 @@ impl Recovery {
     }
 
     pub(super) fn load(tx: &CaseSession<'_>) -> Result<Option<Self>> {
-        Ok(tx.recovery()?.map(|s| serde_json::from_str(&s)).transpose()?)
+        Ok(tx
+            .recovery()?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?)
     }
 
     pub(super) fn status(&self, count: usize) -> Value {

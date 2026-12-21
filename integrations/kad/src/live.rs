@@ -1,6 +1,6 @@
 //! Отдельное подключение к открытой части КАД. Адрес сайта нельзя задать файлом запроса.
-use super::{BY_NUMBER, CARD, Failure, UNKNOWN, browser, identify, key, public_id, uuid};
 use super::Restriction;
+use super::{BY_NUMBER, CARD, Failure, UNKNOWN, browser, identify, key, public_id, uuid};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{Seek, Write};

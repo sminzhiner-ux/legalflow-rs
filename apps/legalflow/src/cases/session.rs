@@ -39,16 +39,18 @@ fn directory(mut guard: &File) -> Result<PathBuf> {
     }
     let root = root.canonicalize()?;
     let mut name = String::new();
-    Read::by_ref(&mut guard).take(128).read_to_string(&mut name)?;
+    Read::by_ref(&mut guard)
+        .take(128)
+        .read_to_string(&mut name)?;
     if name.is_empty() {
         let profile = legalflow_kad::live::new_profile(&root)?;
         guard.write_all(profile.as_bytes())?;
         guard.sync_all()?;
         name = profile;
     }
-    let valid = name.strip_prefix("kad-").is_some_and(|s| {
-        s.len() == 24 && s.as_bytes().iter().all(u8::is_ascii_alphanumeric)
-    });
+    let valid = name
+        .strip_prefix("kad-")
+        .is_some_and(|s| s.len() == 24 && s.as_bytes().iter().all(u8::is_ascii_alphanumeric));
     let path = root.join(name);
     if !valid || !path.symlink_metadata()?.is_dir() || path.canonicalize()? != path {
         return Err("Проверьте каталог профиля КАД".into());
