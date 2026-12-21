@@ -12,7 +12,7 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/kad/tests/driver.cjs");
     let package = serde_json::to_string(&fixture).unwrap();
     let driver = dir.join(format!("driver-{mode}.cjs"));
-    let script = format!("module.exports = require({package})('{mode}');");
+    let script = format!("module.exports = require({package})('{mode}', __dirname);");
     if !driver.exists() {
         fs::write(&driver, script).unwrap();
     }
@@ -29,10 +29,13 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
         .arg("--db")
         .arg(dir.join("db"));
     command.arg("--kad-live");
-    if mode == "pdf" && input["action"] == "open" {
+    let query = input["query"].as_str().unwrap_or_default();
+    let bind = mode == "pdf" || (mode == "rounds" && query.contains("103.kad-"));
+    if bind && input["action"] == "open" {
         fs::create_dir_all(dir.join("Дело")).unwrap();
         command.arg("--case-dir").arg(dir.join("Дело"));
     }
+    command.env("LEGALFLOW_KAD_HOME", dir.join("session"));
     let output = command
         .env("LEGALFLOW_PLAYWRIGHT", driver)
         .output()
@@ -416,4 +419,51 @@ fn visible_picture_prompt_takes_priority_over_navigation_failure() {
     assert!(paused["paused_since"].is_string(), "{paused}");
     assert_eq!(only(&paused)["files"], json!([]));
     assert_eq!(read(tmp.path(), &selected(), "first")["calls"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn thirteen_cards_share_the_session_and_cache_but_not_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("original.pdf"), crate::sample::pdf("32")).unwrap();
+    let mut third = selected();
+    for i in 101..=113 {
+        let mut open = selected();
+        let link = open["query"]
+            .as_str()
+            .unwrap()
+            .replace("015.", &format!("{i}."));
+        open["query"] = json!(link);
+        let first = read(root, &open, "rounds");
+        assert_eq!(first["kad_count"], 3, "{i}");
+        if i == 103 {
+            third = open;
+        }
+    }
+    third["action"] = json!("documents");
+    let saved = read(root, &third, "rounds");
+    assert!(saved["documents"][0]["path"].is_string(), "{saved}");
+    let counts = || {
+        let log = fs::read_to_string(root.join("counts")).unwrap();
+        ["browser", "card", "history", "asset", "pdf"]
+            .map(|name| log.lines().filter(|&line| line == name).count())
+    };
+    let morning = counts();
+    fs::write(root.join("step"), "moved").unwrap();
+    let noon = read(root, &schedule("2030-01-15T09:00:00Z"), "rounds");
+    assert_eq!(noon["calls"].as_array().unwrap().len(), 13);
+    assert!(file(&noon).contains("20300130T080000Z"));
+    assert_eq!(noon["cases"][2]["kad_count"], 4);
+    assert_eq!(read(root, &third, "rounds")["calls"], json!([]));
+    assert_eq!((morning, counts()), ([1, 13, 39, 2, 1], [1, 26, 78, 2, 1]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn broken_image_is_not_a_captcha() {
+    let tmp = tempfile::tempdir().unwrap();
+    let result = read(tmp.path(), &selected(), "image");
+    assert!(result["paused_since"].is_null());
+    assert_eq!(result["kad_count"], 3);
 }

@@ -103,57 +103,91 @@ function history(mode, key, n) {
     return (mode === "moved" ? move : "") + initial + pager;
 }
 
-// Запросы PDF из Node.js тоже никогда не выходят в сеть.
-globalThis.fetch = async (url, options) => {
-    const target = "https://kad.arbitr.ru/PdfDocument/" + id +
-        "/00000000-0000-4000-8000-000000000040/order.pdf";
-    if (url !== target || options.redirect !== "manual" || options.method !== "GET") throw Error();
-    return new Response("Доступ ограничен", {status: 429});
-};
+const fs = require("node:fs");
+const join = require("node:path").join;
 
-module.exports = mode => ({
-    chromium: {
+module.exports = (mode, root) => {
+    const rounds = mode === "rounds";
+    const count = name => {
+        if (rounds) fs.appendFileSync(join(root, "counts"), name + "\n");
+    };
+    const step = () => fs.existsSync(join(root, "step")) ? fs.readFileSync(join(root, "step"), "utf8") : "first";
+    const assets = '<script src="/pravocaptcha.js"></script><link rel="stylesheet" href="/style.css">' +
+        '<template><form id="captcha">Подтвердите, что вы не робот</form></template>';
+    function pdf(url) {
+        if (rounds && url.includes("103/")) {
+            count("pdf");
+            return new Response(fs.readFileSync(join(root, "original.pdf")));
+        }
+        return new Response("Доступ ограничен", {status: 429});
+    }
+    globalThis.fetch = async (url, options) => {
+        if (!url.startsWith("https://kad.arbitr.ru/PdfDocument/") ||
+            options.redirect !== "manual" || options.method !== "GET") throw Error();
+        return pdf(url);
+    };
+    async function install(context) {
+        if (mode === "picture_timeout") {
+            const newPage = context.newPage.bind(context);
+            context.newPage = async () => {
+                const tab = await newPage();
+                const goto = tab.goto.bind(tab);
+                tab.goto = async (...args) => { await goto(...args); throw Error(); };
+                return tab;
+            };
+        }
+        const register = context.route.bind(context);
+        let current;
+        context.route = (glob, handle) => register(glob, route => handle({
+            request: () => route.request(),
+            abort: () => route.abort(),
+            fulfill: ({response}) => route.fulfill(response.payload),
+            fetch: async options => {
+                const url = new URL(route.request().url());
+                if (url.origin !== "https://kad.arbitr.ru" || options.maxRedirects !== 0) throw Error();
+                const [, path, key, n] = url.pathname.split("/");
+                function reply(body, status = 200, headers = {}) {
+                    return {status: () => status, dispose: async () => {}, headers: () => headers,
+                        body: async () => Buffer.from(body), payload: {status, body, headers}};
+                }
+                if (path === "wait") return new Promise(() => {});
+                if (path === "ok") return reply("x");
+                if (path === "image") return reply("", 403);
+                if (path === "style.css" || path === "pravocaptcha.js") {
+                    count("asset");
+                    return reply("/* asset */", 200, {"cache-control": "public, max-age=86400",
+                        "content-type": path.endsWith(".css") ? "text/css" : "application/javascript"});
+                }
+                if (path === "history") {
+                    count("history");
+                    const status = n === "2" && mode === "limit" ? 429 : 200;
+                    const variant = rounds && current.endsWith("103") ? "pdf" : mode;
+                    let body = history(variant, key, Number(n));
+                    if (variant === "pdf" && rounds) {
+                        body = body.replace(id, current);
+                        if (step() === "moved" && n === "2") {
+                            const moved = history("moved", key, 2);
+                            body = moved.slice(0, moved.indexOf(history("first", key, 2))) + body;
+                        }
+                    }
+                    return reply(body, status);
+                }
+                if (path !== "Card" || (!rounds && key !== id && url.search !== "?number=A00-001/2030")) throw Error();
+                current = rounds ? key : id;
+                count("card");
+                const extra = rounds ? assets : mode === "image" ? '<img src="/image">' : "";
+                return reply(page(mode).replace(id, current) + extra, 200, {"content-type": "text/html; charset=utf-8"});
+            }
+        }));
+        return context;
+    }
+    return {chromium: {
         async launch(options) {
+            count("browser");
             const browser = await chromium.launch({...options, args: ["--host-resolver-rules=MAP * ~NOTFOUND"]});
             const newContext = browser.newContext.bind(browser);
-            browser.newContext = async options => {
-                const context = await newContext(options);
-                if (mode === "picture_timeout") {
-                    // Подсказка уже видна, когда браузер сообщает о сбое навигации.
-                    const newPage = context.newPage.bind(context);
-                    context.newPage = async () => {
-                        const tab = await newPage();
-                        const goto = tab.goto.bind(tab);
-                        tab.goto = async (...args) => { await goto(...args); throw Error(); };
-                        return tab;
-                    };
-                }
-                // Оставляем настоящую проверку каждого запроса. Подменяем только обмен с сервером.
-                const register = context.route.bind(context);
-                context.route = (glob, handle) => register(glob, route => handle({
-                    request: () => route.request(),
-                    abort: () => route.abort(),
-                    fulfill: ({response}) => route.fulfill(response.payload),
-                    fetch: async options => {
-                        const url = new URL(route.request().url());
-                        if (url.origin !== "https://kad.arbitr.ru" || options.maxRedirects !== 0) throw Error();
-                        const [, path, key, n] = url.pathname.split("/");
-                        if (path === "wait") return new Promise(() => {});
-                        if (path === "ok") return {status: () => 200, dispose: async () => {}, payload: {body: "x"}};
-                        if (path === "history") {
-                            const status = n === "2" && mode === "limit" ? 429 : 200;
-                            return {status: () => status, dispose: async () => {},
-                                payload: {status, body: history(mode, key, Number(n))}};
-                        }
-                        if (url.href !== "https://kad.arbitr.ru/Card/" + id &&
-                            url.href !== "https://kad.arbitr.ru/Card?number=A00-001/2030") throw Error();
-                        return {status: () => 200, dispose: async () => {},
-                            payload: {contentType: "text/html", body: page(mode)}};
-                    }
-                }));
-                return context;
-            };
+            browser.newContext = async options => install(await newContext(options));
             return browser;
         }
-    }
-});
+    }};
+};

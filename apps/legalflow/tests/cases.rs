@@ -968,3 +968,26 @@ fn explicit_choice_on_a_saved_preview_survives_a_challenge() {
     assert!(only(&result)["text"].as_str().unwrap().contains("сводка"));
     assert_eq!(run(dir, &resume)["calls"], json!([]));
 }
+
+#[test]
+fn unsuccessful_access_check_keeps_the_original_pause() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let input = example();
+    run(root, &input);
+    let mut tick = sweep(&input, "2030-01-15T09:00:00Z");
+    tick["cards"][0]["kad"] = json!({"confirmation_required":true});
+    let paused = run(root, &tick);
+    tick["restore"] = paused["paused_since"].clone();
+    tick["as_of"] = json!("2030-01-15T09:01:00Z");
+    let denied = run(root, &tick);
+    assert_eq!(denied["paused_since"], paused["paused_since"]);
+    assert_eq!(denied["received"], json!([]));
+    assert_eq!(denied["alerts"].as_array().unwrap().len(), 1);
+    tick["as_of"] = json!("2030-01-15T09:02:00Z");
+    tick["cards"] = input["cards"].clone();
+    tick["cards"][0]["kad"]["complete"] = json!(false);
+    let incomplete = run(root, &tick);
+    assert_eq!(incomplete["paused_since"], paused["paused_since"]);
+    assert_eq!(incomplete["cases"][0]["kad_success"], input["as_of"]);
+}
