@@ -25,6 +25,8 @@ fn run(root: &Path, request: &Value) -> Value {
     cmd.arg("case").arg(path).arg("--db").arg(root.join("db"));
     if request["action"] == "open" {
         cmd.arg("--case-dir").arg(root.join("archive"));
+    } else if request["action"] == "schedule" && request["cards"].is_null() {
+        cmd.arg("--kad-pages").arg(root.join("mail"));
     } else if request["cards"].is_null() && request["action"] != "documents" {
         cmd.arg("--mail-dir").arg(root.join("mail"));
     }

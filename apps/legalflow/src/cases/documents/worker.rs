@@ -166,7 +166,7 @@ impl Request {
                 calls.push("PDF");
             }
             match self.obtain(&batch.root, &doc, mailbox.as_deref_mut()) {
-                Ok(plan) => self.publish(store, &batch, index, plan)?,
+                Ok(plan) => self.publish(store, &batch, index, plan, None)?,
                 Err(Failure::Unavailable(reason)) => {
                     self.update(store, &batch, index, |d| d.error = Some(reason.into()))?;
                 }
@@ -288,7 +288,7 @@ impl Request {
             })?;
         } else {
             match request.obtain(&batch.root, doc, None) {
-                Ok(plan) => request.publish(store, &batch, index, plan)?,
+                Ok(plan) => request.publish(store, &batch, index, plan, Some(target))?,
                 Err(Failure::Confirmation(block)) => {
                     let tx = store.case_session()?;
                     if tx.paused_since()?.as_deref() == Some(start) {
@@ -356,10 +356,17 @@ impl Request {
         Ok(true)
     }
 
-    fn publish(&self, store: &mut Store, batch: &Batch, index: usize, plan: Plan) -> Result<()> {
+    fn publish(
+        &self,
+        store: &mut Store,
+        batch: &Batch,
+        index: usize,
+        plan: Plan,
+        target: Option<&mut recovery::Recovery>,
+    ) -> Result<()> {
         // До публикации запоминаем путь и отпечаток. После аварии можно
         // подтвердить уже целый файл даже без доступа к КАД.
-        if !self.begin_publication(store, batch, index, &plan)? {
+        if !self.begin_publication(store, batch, index, &plan, target)? {
             return Ok(());
         }
         let error = plan.publish().err().map(|_| DISK.into());
@@ -373,23 +380,21 @@ impl Request {
         batch: &Batch,
         index: usize,
         plan: &Plan,
+        target: Option<&mut recovery::Recovery>,
     ) -> Result<bool> {
         let tx = store.case_session()?;
         let Some(mut current) = batch.current(&tx, &self.query)? else {
             return Ok(false);
         };
-        if self.action == super::Action::Schedule {
+        if let Some(target) = target {
             let Some(start) = self.restore.map(schedule::stamp) else {
-                return Ok(false);
-            };
-            let Some(mut target) = recovery::Recovery::load(&tx)? else {
                 return Ok(false);
             };
             if target.query != self.query || target.pdf != Some(index) {
                 return Ok(false);
             }
             target.verified = Some(plan.file.sha256.clone());
-            tx.set_recovery(&start, &serde_json::to_string(&target)?)?;
+            tx.set_recovery(&start, &serde_json::to_string(target)?)?;
         }
         let doc = &mut current.archive.entries[index];
         doc.file = Some(plan.file.clone());
@@ -458,7 +463,7 @@ mod tests {
         };
         let data = b"original";
         let plan = prepare(&dir, folder, title, data)?;
-        assert!(req.begin_publication(&mut store, &batch, 0, &plan)?);
+        assert!(req.begin_publication(&mut store, &batch, 0, &plan, None)?);
         plan.publish()?;
         drop(store);
 
@@ -524,7 +529,7 @@ mod tests {
         let data = b"saved attachment";
         let dir = attachment.folder.as_deref().unwrap();
         let plan = prepare(&folder, dir, &attachment.title, data)?;
-        assert!(retry.begin_publication(&mut store, &batch, 1, &plan)?);
+        assert!(retry.begin_publication(&mut store, &batch, 1, &plan, None)?);
         plan.publish()?;
         drop(store);
 

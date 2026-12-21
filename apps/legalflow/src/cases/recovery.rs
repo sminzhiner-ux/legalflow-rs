@@ -176,7 +176,7 @@ impl Request {
         let mut target = match Recovery::load(&tx)? {
             Some(data) => data,
             // В старом журнале нет цели. Её должен указать владелец.
-            None if self.restore == Some(since) && valid_link(&self.query) => Recovery {
+            None if self.restore == Some(since) => Recovery {
                 query: self.query.clone(),
                 pdf: self.restore_pdf,
                 verified: None,
@@ -201,19 +201,13 @@ impl Request {
         if self.restore != Some(since) {
             return Ok(());
         }
-        if tx.recovery()?.is_none() {
-            let Some(case) = Case::read(&tx, &target.query)? else {
-                return Ok(());
-            };
-            let count = case.archive.documents().len();
-            if target.pdf.is_some_and(|i| i >= count) {
-                return Ok(());
-            }
-            tx.set_recovery(&start, &serde_json::to_string(&target)?)?;
-        }
+        // Не закрепляем введённую для старой базы цель, пока источник
+        // её не подтвердил. В описи могут быть и вложения без ссылки КАД.
         tx.finish()?;
         if let Some(index) = target.pdf {
-            if self.check_pdf(db, store, &start, &mut target, index, received)? {
+            if valid_link(&target.query)
+                && self.check_pdf(db, store, &start, &mut target, index, received)?
+            {
                 calls.push("PDF".into());
             }
             return Ok(());
@@ -289,6 +283,26 @@ mod tests {
     use crate::cases::Action;
 
     #[test]
+    fn legacy_pause_on_the_first_lookup_can_resume_without_a_saved_card() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("demo");
+        let mut store = Store::open(&db)?;
+        let tx = store.case_session()?;
+        let start = "2030-01-15T03:30:00Z";
+        tx.pause(start, "Пауза")?;
+        tx.finish()?;
+        let sample = include_str!("../../../../examples/case.json");
+        let mut req: Request = serde_json::from_str(sample)?;
+        req.action = Action::Schedule;
+        req.restore = Some(start.parse()?);
+        let done = req.schedule(&db, &mut store)?;
+        assert_eq!(done["calls"], json!(["Д-011/2030"]));
+        assert!(done["paused_since"].is_null());
+        assert_eq!(done["cases"], json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn legacy_pause_needs_its_original_target_and_temporary_alert_survives_expiry() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let db = tmp.path().join("demo");
@@ -303,6 +317,7 @@ mod tests {
         tx.finish()?;
         req.restore = Some(start.parse()?);
         req.as_of = "2030-01-15T09:01:00Z".parse()?;
+        req.query.clear();
         let waiting = req.schedule(&db, &mut store)?;
         assert_eq!(waiting["paused_since"], start);
         req.query = view["link"].as_str().unwrap().into();

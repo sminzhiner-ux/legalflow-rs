@@ -532,3 +532,42 @@ fn archived_attachment_is_recovered_and_read_without_mail_or_a_card_request() {
     assert_eq!(fs::read(&renamed).unwrap(), PDF);
     assert_eq!(run(root, &docs)["received"], json!([]));
 }
+
+#[test]
+fn legacy_pause_accepts_the_link_after_an_attachment_was_selected_by_mistake() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut open = example();
+    open["as_of"] = json!("2030-01-15T09:00:00Z");
+    let case = run(root, &open);
+    let start = "2030-01-15T09:01:00Z";
+    {
+        let mut store = Store::open(&root.join("db")).unwrap();
+        let tx = store.case_session().unwrap();
+        tx.pause(start, "Пауза").unwrap();
+        tx.finish().unwrap();
+    }
+    let mail = run(root, &inbox());
+    let docs = &mail["cases"][0]["documents"];
+    assert_eq!(docs[1]["uid"], 2);
+    assert!(docs[0]["path"].is_null());
+    let dir = root.join("mail/romashka11/a41");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("move.pdf"), super::sample::pdf("move")).unwrap();
+    let mut tick = inbox();
+    tick["action"] = json!("schedule");
+    tick["query"] = case["link"].clone();
+    tick["restore"] = json!(start);
+    tick["restore_pdf"] = json!(1);
+    let waiting = run(root, &tick);
+    assert_eq!(waiting["paused_since"], start);
+    assert_eq!(waiting["calls"], json!([]));
+    assert!(waiting["recovery"].is_null());
+    tick["restore_pdf"] = json!(0);
+    tick["as_of"] = json!("2030-01-15T10:01:00Z");
+    let done = run(root, &tick);
+    assert_eq!(done["calls"], json!(["PDF"]));
+    assert!(done["paused_since"].is_null());
+    assert!(done["cases"][0]["documents"][0]["path"].is_string());
+    assert_eq!(done["received"], json!([]));
+}
