@@ -141,7 +141,7 @@ module.exports = (mode, root) => {
         context.route = (glob, handle) => register(glob, route => handle({
             request: () => route.request(),
             abort: () => route.abort(),
-            fulfill: ({response}) => route.fulfill(response.payload),
+            fulfill: data => route.fulfill(data.response?.payload || data),
             fetch: async options => {
                 const url = new URL(route.request().url());
                 if (url.origin !== "https://kad.arbitr.ru" || options.maxRedirects !== 0) throw Error();
@@ -182,12 +182,18 @@ module.exports = (mode, root) => {
         return context;
     }
     return {chromium: {
-        async launch(options) {
+        async launchPersistentContext(dir, options) {
             count("browser");
-            const browser = await chromium.launch({...options, args: ["--host-resolver-rules=MAP * ~NOTFOUND"]});
-            const newContext = browser.newContext.bind(browser);
-            browser.newContext = async options => install(await newContext(options));
-            return browser;
+            const context = await chromium.launchPersistentContext(dir, {
+                ...options, args: ["--host-resolver-rules=MAP * ~NOTFOUND"]
+            });
+            context.request.get = async (url, options) => {
+                if (!url.startsWith("https://kad.arbitr.ru/PdfDocument/") || options.maxRedirects !== 0) throw Error();
+                const result = pdf(url);
+                return {status: () => result.status, headers: () => Object.fromEntries(result.headers),
+                    body: async () => Buffer.from(await result.arrayBuffer()), dispose: async () => {}};
+            };
+            return install(context);
         }
     }};
 };

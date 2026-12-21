@@ -1,9 +1,10 @@
 //! Отдельное подключение к открытой части КАД. Адрес сайта нельзя задать файлом запроса.
 use super::{BY_NUMBER, CARD, Failure, UNKNOWN, browser, identify, key, public_id, uuid};
+use super::Restriction;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{Seek, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn number(input: &str) -> Option<String> {
@@ -43,7 +44,9 @@ fn program(name: &str) -> std::io::Result<PathBuf> {
         .ok_or(std::io::ErrorKind::NotFound.into())
 }
 
-fn browse(request: &Value, path: &std::path::Path) -> std::io::Result<String> {
+fn browse(request: &Value, path: &Path, home: &Path) -> std::io::Result<String> {
+    std::fs::write(path.join("session.cjs"), include_str!("session.cjs"))?;
+    std::fs::write(path.join("network.cjs"), include_str!("network.cjs"))?;
     std::fs::write(path.join("read.cjs"), include_str!("read.cjs"))?;
     std::fs::write(path.join("page.cjs"), include_str!("page.cjs"))?;
     std::fs::write(path.join("events.cjs"), include_str!("events.cjs"))?;
@@ -57,11 +60,11 @@ fn browse(request: &Value, path: &std::path::Path) -> std::io::Result<String> {
     let mut node = Command::new(program("LEGALFLOW_NODE")?);
     node.env_clear()
         .current_dir(path)
-        .arg("read.cjs")
-        .env("HOME", path)
-        .env("TMPDIR", path)
-        .env("TEMP", path)
-        .env("TMP", path)
+        .arg("session.cjs")
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .env("TEMP", home)
+        .env("TMP", home)
         .env("LEGALFLOW_CHROMIUM", program("LEGALFLOW_CHROMIUM")?)
         .env("LEGALFLOW_PLAYWRIGHT", program("LEGALFLOW_PLAYWRIGHT")?);
     for key in ["PATH", "SystemRoot", "WINDIR", "LEGALFLOW_KAD_ZONES"] {
@@ -72,7 +75,50 @@ fn browse(request: &Value, path: &std::path::Path) -> std::io::Result<String> {
     browser::run(&mut node, input.into(), 120)
 }
 
-pub fn read(query: &str) -> Result<Vec<Value>, Failure> {
+fn restriction(block: &Value) -> Restriction {
+    let stage = match block["stage"].as_str() {
+        Some("history") => "история",
+        Some("pdf") => "PDF",
+        _ => "карточка",
+    };
+    let reason = match block["reason"].as_str() {
+        Some("challenge") => "КАД запросил подтверждение",
+        Some("denied") => "КАД ограничил доступ",
+        Some("temporary") => "КАД временно недоступен",
+        Some("rate") => "КАД ограничил частоту запросов",
+        _ => "причина неизвестна",
+    };
+    Restriction {
+        profile: None,
+        stage,
+        reason,
+        temporary: block["reason"] == "temporary",
+        retry_seconds: block["retry"].as_i64().filter(|n| *n > 0),
+    }
+}
+
+pub fn new_profile(root: &Path) -> std::io::Result<String> {
+    let temp = tempfile::Builder::new()
+        .prefix("kad-")
+        .rand_bytes(24)
+        .tempdir_in(root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    let dir = temp.keep();
+    Ok(dir.file_name().unwrap().to_string_lossy().into_owned())
+}
+
+fn job(home: &Path) -> Result<tempfile::TempDir, Failure> {
+    tempfile::Builder::new()
+        .prefix("job-")
+        .tempdir_in(home)
+        .map_err(|_| Failure::Unavailable("проверьте папку сеанса КАД"))
+}
+
+pub fn read(query: &str, home: &Path) -> Result<Vec<Value>, Failure> {
     let choice = selected(query);
     let address = if let Some(id) = public_id(query).or(choice.map(|v| v.0)) {
         format!("{CARD}{}", id.to_ascii_lowercase())
@@ -80,8 +126,8 @@ pub fn read(query: &str) -> Result<Vec<Value>, Failure> {
         format!("{BY_NUMBER}{}", number(query).ok_or(UNKNOWN)?)
     };
     let request = json!({"address": address, "selected": choice.map(|v| v.1)});
-    let dir = tempfile::tempdir().map_err(|_| UNKNOWN)?;
-    let output = browse(&request, dir.path()).map_err(|e| match e.kind() {
+    let dir = job(home)?;
+    let output = browse(&request, dir.path(), home).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             Failure::Unavailable("проверьте пути к Node.js, Playwright и Chromium")
         }
@@ -90,13 +136,15 @@ pub fn read(query: &str) -> Result<Vec<Value>, Failure> {
     })?;
     let mut response: Value = serde_json::from_str(&output).map_err(|_| UNKNOWN)?;
     match response["status"].as_str() {
-        Some("confirmation") => {
+        Some("blocked") => {
+            let mut block = restriction(&response["block"]);
             // Даже если сверка реквизитов не удалась, источник на паузе.
             let card = verified(&mut response, query, &address)
                 .ok()
                 .filter(|cards| cards.len() == 1)
                 .and_then(|mut cards| cards.pop());
-            return Err(Failure::Confirmation(card.map(Box::new)));
+            block.profile = card.map(Box::new);
+            return Err(Failure::Confirmation(block));
         }
         Some("network") => return Err(Failure::Unavailable("сайт КАД недоступен")),
         Some("incomplete") => {
@@ -108,14 +156,15 @@ pub fn read(query: &str) -> Result<Vec<Value>, Failure> {
     verified(&mut response, query, &address)
 }
 
-pub(super) fn download(address: &str) -> Result<Vec<u8>, Failure> {
+pub(super) fn download(address: &str, home: &Path) -> Result<Vec<u8>, Failure> {
     let error = Failure::Unavailable("не удалось получить PDF из КАД");
-    let dir = tempfile::tempdir().map_err(|_| error.clone())?;
-    let output = browse(&json!({"pdf": address}), dir.path()).map_err(|_| error.clone())?;
-    match output.as_str() {
-        "confirmation" => Err(Failure::Confirmation(None)),
-        "large" => Err(Failure::Unavailable("размер PDF превышает 32 МиБ")),
-        "ok" => super::pdf::read_file(&dir.path().join("original")),
+    let dir = job(home)?;
+    let output = browse(&json!({"pdf": address}), dir.path(), home).map_err(|_| error.clone())?;
+    let reply: Value = serde_json::from_str(&output).map_err(|_| error.clone())?;
+    match reply["status"].as_str() {
+        Some("blocked") => Err(Failure::Confirmation(restriction(&reply["block"]))),
+        Some("large") => Err(Failure::Unavailable("размер PDF превышает 32 МиБ")),
+        Some("ok") => super::pdf::read_file(&dir.path().join("original")),
         _ => Err(error),
     }
 }

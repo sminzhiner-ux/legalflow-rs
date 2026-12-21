@@ -1,6 +1,6 @@
 //! На время получения и сравнения файлов освобождаем базу и проверку карточек.
 use super::{Case, Document, Mode, Pages, Request, Result, pdf};
-use crate::cases::{Receipt, schedule::PAUSED};
+use crate::cases::{Receipt, recovery, schedule};
 use legalflow_archive::{Plan, prepare, recover};
 use legalflow_kad::Failure;
 use legalflow_mail::{Mailbox, Original};
@@ -81,7 +81,7 @@ impl Request {
             }
             if let Some(since) = tx.paused_since()? {
                 view["paused_since"] = json!(since);
-                view["pause"] = json!(PAUSED);
+                view["pause"] = json!(recovery::warning(&tx)?);
             }
             tx.finish()?;
             received.extend(ready);
@@ -148,6 +148,7 @@ impl Request {
                 .mail
                 .as_ref()
                 .is_some_and(|m| !matches!(m.original, Original::Link(_)));
+            let _guard = self.document_guard(db)?;
             if !attachment {
                 if self.stale(store)? {
                     break;
@@ -169,15 +170,17 @@ impl Request {
                 Err(Failure::Unavailable(reason)) => {
                     self.update(store, &batch, index, |d| d.error = Some(reason.into()))?;
                 }
-                Err(Failure::Confirmation(_)) => {
+                Err(Failure::Confirmation(block)) => {
                     let tx = store.case_session()?;
                     let mut alerts = Vec::new();
-                    if tx.paused_since()?.is_none() && self.pause(&tx, &mut alerts)? {
+                    if tx.paused_since()?.is_none()
+                        && self.pause(&tx, &mut alerts, &self.query, Some(index), &block)?
+                    {
                         let mut case = Case::read(&tx, &self.query)?.ok_or(DISK)?;
                         if self.background {
                             tx.defer_alert()?;
                         }
-                        case.archive.entries[index].error = Some(PAUSED.into());
+                        case.archive.entries[index].error = Some(recovery::warning(&tx)?);
                         case.save(tx, self, &[])?;
                         received.extend(alerts);
                     }
@@ -201,11 +204,77 @@ impl Request {
         let mut view = current.finish_files(&tx, self, &mut ready)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
-            view["pause"] = json!(PAUSED);
+            view["pause"] = json!(recovery::warning(&tx)?);
         }
         tx.finish()?;
         received.extend(ready);
         Ok(view)
+    }
+
+    // Уже держим очередь КАД. Не ждём занятой записи PDF под этой
+    // блокировкой. Успешная проверка сразу публикует полученный оригинал.
+    pub(in crate::cases) fn check_pdf(
+        &self,
+        db: &Path,
+        store: &mut Store,
+        start: &str,
+        target: &mut recovery::Recovery,
+        index: usize,
+    ) -> Result<bool> {
+        let Some(_lock) = exclusive(db, false)? else {
+            return Ok(false);
+        };
+        let tx = store.case_session()?;
+        let Some(case) = Case::read(&tx, &target.query)? else {
+            return Ok(false);
+        };
+        let Some(doc) = case.archive.entries.get(index) else {
+            return Ok(false);
+        };
+        if case.mode != Some(Mode::Monitor) || doc.mail.is_some() || self.pages.is_none() {
+            return Ok(false);
+        }
+        let batch = Batch {
+            root: case.archive.directory.ok_or(DISK)?,
+            generation: case.archive.generation,
+            count: case.archive.entries.len(),
+        };
+        tx.finish()?;
+        let mut request = self.clone();
+        request.query.clone_from(&target.query);
+        let saved = doc.file.as_ref().is_some_and(|file| {
+            matches!(doc.error.as_deref(), None | Some(PUBLISHING))
+                && matches!(recover(&batch.root, file), Ok(Some(_)))
+        });
+        if !saved {
+            match request.obtain(&batch.root, doc, None) {
+                Ok(plan) => request.publish(store, &batch, index, plan)?,
+                Err(Failure::Confirmation(block)) => {
+                    let tx = store.case_session()?;
+                    if tx.paused_since()?.as_deref() == Some(start) {
+                        target.repeat(&tx, start, self.as_of, &block)?;
+                        tx.finish()?;
+                    }
+                    return Ok(true);
+                }
+                Err(Failure::Unavailable(_)) => return Ok(true),
+            }
+        }
+        let tx = store.case_session()?;
+        if tx.paused_since()?.as_deref() == Some(start)
+            && let Some(mut current) = batch.current(&tx, &target.query)?
+        {
+            let doc = &mut current.archive.entries[index];
+            if saved {
+                doc.error = None;
+            }
+            if doc.file.is_some() && doc.error.is_none() {
+                current.put(&tx, self, &[])?;
+                tx.resume(start, &schedule::stamp(self.as_of))?;
+                tx.finish()?;
+            }
+        }
+        Ok(!saved)
     }
 
     fn obtain(
@@ -230,7 +299,7 @@ impl Request {
                     _ => return Err(Failure::Unavailable("Не указан источник КАД.")),
                 };
                 let link = pdf::link(&self.query, &doc.event, &doc.source, dir.is_none())?;
-                pdf::fetch(&link, dir)?
+                pdf::fetch(&link, dir, &self.home)?
             }
         };
         let folder = doc.folder.as_deref().ok_or(Failure::Unavailable(DISK))?;
@@ -350,7 +419,7 @@ mod tests {
 
         let mut store = Store::open(&db)?;
         let tx = store.case_session()?;
-        tx.pause("2030-01-15T06:00:00Z", PAUSED)?;
+        tx.pause("2030-01-15T06:00:00Z", "Пауза")?;
         tx.finish()?;
         req.action = Action::Stop;
         req.process(&mut store, &mut vec![], &mut vec![], |_| unreachable!())?;
@@ -418,7 +487,7 @@ mod tests {
         std::fs::create_dir(&missing)?;
         let mut store = Store::open(&db)?;
         let tx = store.case_session()?;
-        tx.pause("2030-01-15T10:00:00Z", PAUSED)?;
+        tx.pause("2030-01-15T10:00:00Z", "Пауза")?;
         tx.finish()?;
         drop(store);
         let result: Value = serde_json::from_str(&retry.inbox(&db, &missing)?)?;

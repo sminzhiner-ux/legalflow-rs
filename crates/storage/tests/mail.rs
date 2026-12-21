@@ -27,14 +27,14 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     // Те же таблицы, до появления статусов подачи в карточках.
     Connection::open(&path)
         .unwrap()
-        .pragma_update(None, "user_version", 10)
+        .execute_batch("ALTER TABLE kad_pauses DROP COLUMN recovery; PRAGMA user_version=10")
         .unwrap();
     std::fs::copy(&path, &copy).unwrap();
     drop(Store::read_only(&path).unwrap());
     assert_eq!(version(&path), 10);
     {
         let mut db = Store::open(&path).unwrap();
-        assert_eq!(version(&path), 12);
+        assert_eq!(version(&path), 13);
         let tx = db.case_session().unwrap();
         tx.record_mail(11, None).unwrap();
         tx.record_mail(12, None).unwrap();

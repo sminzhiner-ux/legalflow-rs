@@ -6,10 +6,7 @@ use legalflow_storage::{CaseSession, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(super) const PAUSED: &str =
-    "КАД запросил подтверждение. Проверки КАД приостановлены. Восстановите доступ. Почта работает.";
-
-fn latest_round(now: DateTime<Utc>) -> Result<DateTime<Utc>> {
+pub(super) fn latest_round(now: DateTime<Utc>) -> Result<DateTime<Utc>> {
     // Москва в период пилота - UTC+03:00. Все три обхода в те же сутки UTC.
     let day = now.date_naive();
     for (hour, minute) in [(15, 0), (9, 0), (3, 30)] {
@@ -22,26 +19,14 @@ fn latest_round(now: DateTime<Utc>) -> Result<DateTime<Utc>> {
     Ok(yesterday.and_hms_opt(15, 0, 0).unwrap().and_utc())
 }
 
-fn stamp(at: DateTime<Utc>) -> String {
+pub(super) fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
 impl Request {
-    pub(super) fn pause(&self, tx: &CaseSession<'_>, received: &mut Vec<Receipt>) -> Result<bool> {
-        let last = tx.pauses()?.pop();
-        if let Some(end) = last.and_then(|p| p.resumed)
-            && self.as_of < end.parse::<DateTime<Utc>>()?
-        {
-            return Ok(false);
-        }
-        tx.pause(&stamp(self.as_of), PAUSED)?;
-        received.push(self.receipt(PAUSED.into(), Vec::new()));
-        Ok(true)
-    }
-
     pub(super) fn paused_view(&self, tx: CaseSession<'_>, saved: Option<Case>) -> Result<Value> {
         let since = tx.paused_since()?;
-        let mut view = json!({"warning": PAUSED, "paused_since": since});
+        let mut view = json!({"warning": super::recovery::warning(&tx)?, "paused_since": since});
         if let Some(mut case) = self.selected(&tx, saved)? {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
@@ -60,19 +45,14 @@ impl Request {
         Ok(view)
     }
 
-    pub(super) fn schedule(&self, store: &mut Store) -> Result<Value> {
+    pub(super) fn schedule(&self, db: &std::path::Path, store: &mut Store) -> Result<Value> {
         let round = latest_round(self.as_of)?;
-        let tx = store.case_session()?;
-        if let Some(start) = self.restore
-            && self.as_of > start
-            && tx.paused_since()? == Some(stamp(start))
-        {
-            tx.resume(&stamp(start), &stamp(self.as_of))?;
-        }
-        let keys = tx.keys()?;
-        tx.finish()?;
         let mut calls = Vec::new();
         let mut received = Vec::new();
+        self.check_access(db, store, &mut calls, &mut received)?;
+        let tx = store.case_session()?;
+        let keys = tx.keys()?;
+        tx.finish()?;
         for link in &keys {
             let mut tx = store.case_session()?;
             if tx.paused_since()?.is_some() {
@@ -87,7 +67,7 @@ impl Request {
             {
                 continue;
             }
-            calls.push(link);
+            calls.push(link.clone());
             let raw = if self.pages.is_some() {
                 tx.finish()?;
                 let reply = self.lookup(store, link)?;
@@ -99,8 +79,8 @@ impl Request {
             } else {
                 self.supplied(link, Source::Kad)
             };
-            if let Err(Failure::Confirmation(_)) = raw {
-                if self.pause(&tx, &mut received)? {
+            if let Err(Failure::Confirmation(block)) = raw {
+                if self.pause(&tx, &mut received, link, None, &block)? {
                     tx.finish()?;
                     break;
                 }
@@ -152,17 +132,20 @@ impl Request {
         let tx = store.case_session()?;
         let paused = tx.paused_since()?;
         let mut cases = Vec::new();
+        let mut remaining = 0;
         for link in &keys {
             if let Some(case) = Case::read(&tx, link)?
                 && case.mode == Some(Mode::Monitor)
             {
+                remaining += usize::from(case.behind(round));
                 let mut view = case.view(&tx, self.as_of, case.behind(round))?;
                 if view["gap"].is_object() && paused.is_some() {
-                    view["pause"] = json!(PAUSED);
+                    view["pause"] = json!(super::recovery::warning(&tx)?);
                 }
                 cases.push(view);
             }
         }
+        let recovery = super::recovery::Recovery::load(&tx)?.map(|r| r.status(remaining));
         let alerts: Vec<_> = tx
             .pauses()?
             .into_iter()
@@ -170,17 +153,17 @@ impl Request {
             .collect();
         Ok(json!({
             "round": round, "calls": calls, "received": received, "cases": cases,
-            "paused_since": paused, "alerts": alerts,
+            "paused_since": paused, "alerts": alerts, "recovery": recovery,
         }))
     }
 }
 
 impl Case {
-    fn behind(&self, round: DateTime<Utc>) -> bool {
+    pub(super) fn behind(&self, round: DateTime<Utc>) -> bool {
         self.mode == Some(Mode::Monitor) && self.kad.success() < Some(round)
     }
 
-    fn read_card(
+    pub(super) fn read_card(
         &mut self,
         tx: &CaseSession<'_>,
         req: &Request,

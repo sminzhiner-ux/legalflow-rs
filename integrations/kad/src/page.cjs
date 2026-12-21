@@ -10,27 +10,22 @@ module.exports = function inspect({ section, target, action, expected }) {
     const fail = {status: "incomplete"};
     const loading = {status: "pending"};
     if (!document.body) return loading;
-    const challenge = /captcha|капч[аи]|подтвердите,? что вы|не робот|провер[кя][а-я]* браузер|проверка безопасности|доступ ограничен/i;
-    const bodyText = document.body.innerText;
-    const picture = /введите\s+текст\s+с\s+картинки/i;
-    // В innerText остаются и прозрачные заготовки. Проверяем видимость
-    // узлов самой подсказки, включая текст, разбитый между элементами.
-    function picturePrompt() {
-        if (!picture.test(bodyText)) return false;
-        const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        const parts = [];
-        while (nodes.nextNode()) {
-            const node = nodes.currentNode;
-            if (node.data.trim() && visible(node.parentElement)) parts.push(node.data);
-        }
-        return picture.test(parts.join(" ")) || picture.test(parts.join(""));
+    const parts = [];
+    const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (nodes.nextNode()) {
+        const node = nodes.currentNode;
+        if (node.data.trim() && visible(node.parentElement) &&
+            !node.parentElement.closest("script,style,noscript,template,[hidden]")) parts.push(node.data);
     }
-    if (challenge.test(bodyText) || picturePrompt() ||
-        shown(document, "iframe, form, [id], [class]").some(el =>
-            /captcha|challenge|smartcaptcha|^confirm$/i.test([el.id, el.className,
+    const challenge = /captcha|капч[аиу]|подтвердите,?\s+что\s+вы|не\s+робот|провер[кя][а-я]*\s+браузер|проверка\s+безопасности|введите\s+текст\s+с\s+картинки/i;
+    const textParts = parts.join(" ");
+    if (challenge.test(textParts) || challenge.test(parts.join("")) ||
+        shown(document, "iframe, form, input, [role=dialog]").some(el =>
+            /captcha|challenge|^confirm$/i.test([el.id, el.className,
                 el.getAttribute("src"), el.getAttribute("action")].join(" ").trim()))) {
         return {status: "confirmation"};
     }
+    if (/доступ\s+(ограничен|запрещ[её]н)/i.test(textParts)) return {status: "denied"};
     if (document.readyState !== "complete") return loading;
     const headers = all(document, ".js-chrono-item-header");
     if (!headers.length) return loading;

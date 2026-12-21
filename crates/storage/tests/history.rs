@@ -299,13 +299,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 13] {
+    for version in [0, 14] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=13"
+            "PRAGMA user_version=14"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -530,7 +530,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 12)] {
+    for (file, expected) in [(&copy, 2), (&path, 13)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -922,6 +922,7 @@ fn version_eight_keeps_pauses_and_defers_only_new_background_alerts() {
         .unwrap()
         .execute_batch(
             "DROP TABLE mail_receipts;
+             ALTER TABLE kad_pauses DROP COLUMN recovery;
              ALTER TABLE kad_pauses DROP COLUMN pending;
              INSERT INTO kad_pauses(started, text, resumed) VALUES ('1','Прежняя пауза','2');
              PRAGMA user_version=8",
@@ -961,7 +962,7 @@ fn version_nine_and_interrupted_mail_intake_preserve_the_case() {
     drop(db);
     Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE mail_receipts; PRAGMA user_version=9")
+        .execute_batch("DROP TABLE mail_receipts; ALTER TABLE kad_pauses DROP COLUMN recovery; PRAGMA user_version=9")
         .unwrap();
     let mut db = Store::open(&path).unwrap();
     let tx = db.case_session().unwrap();
@@ -979,4 +980,34 @@ fn version_nine_and_interrupted_mail_intake_preserve_the_case() {
         db.case_session().unwrap().mail_receipts().unwrap(),
         vec![(1, Some("[]".into()))]
     );
+}
+
+#[test]
+fn version_twelve_pause_survives_interrupted_recovery_with_its_case() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("cases.db");
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    tx.pause("1", "Пауза").unwrap();
+    tx.save("demo", "[1]").unwrap();
+    drop(db);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("ALTER TABLE kad_pauses DROP COLUMN recovery; PRAGMA user_version=12")
+        .unwrap();
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    assert!(tx.recovery().unwrap().is_none());
+    tx.set_recovery("1", "demo").unwrap();
+    tx.finish().unwrap();
+    let tx = db.case_session().unwrap();
+    tx.put("demo", "[2]").unwrap();
+    tx.resume("1", "2").unwrap();
+    drop(tx);
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.paused_since().unwrap().as_deref(), Some("1"));
+    assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
+    assert_eq!(tx.recovery().unwrap().as_deref(), Some("demo"));
 }

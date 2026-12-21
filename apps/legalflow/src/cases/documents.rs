@@ -309,6 +309,9 @@ impl Request {
     }
 
     pub(super) fn start_downloads(&self, db: &Path, store: &mut Store, view: &mut Value) {
+        if view["paused_since"].is_string() && self.action == Action::Schedule {
+            return;
+        }
         if matches!(self.action, Action::Stop | Action::Mail) {
             return;
         }

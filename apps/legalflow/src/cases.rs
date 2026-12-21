@@ -4,7 +4,9 @@ mod documents;
 mod history;
 mod inbox;
 pub(crate) mod output;
+mod recovery;
 mod schedule;
+mod session;
 mod source;
 mod summary;
 
@@ -43,12 +45,13 @@ enum Mode {
     Monitor,
 }
 
+#[derive(Clone)]
 pub enum Pages {
     Local(PathBuf),
     Live,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     action: Action,
@@ -66,6 +69,8 @@ struct Request {
     pages: Option<Pages>,
     #[serde(skip)]
     folder: Option<PathBuf>,
+    #[serde(skip)]
+    home: PathBuf,
     #[serde(skip)]
     background: bool,
     batch: Option<(u64, usize)>,
@@ -180,27 +185,6 @@ impl Case {
 }
 
 impl Request {
-    fn open_source(&self, db: &Path) -> Result<(Store, Option<std::fs::File>)> {
-        if !matches!(self.pages, Some(Pages::Live)) {
-            return Ok((Store::open(db)?, None));
-        }
-        let store = Store::open_live(db)?;
-        if matches!(self.action, Action::Documents | Action::Stop) {
-            return Ok((store, None));
-        }
-        // Один сетевой обход на базу до фиксации паузы. В ожидании сайта
-        // SQLite свободна. Файл остаётся пустым, блокировку снимает ОС.
-        let mut path = db.canonicalize()?.into_os_string();
-        path.push(".kad-lock");
-        let guard = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path)?;
-        guard.lock()?;
-        Ok((store, Some(guard)))
-    }
-
     fn stale(&self, store: &mut Store) -> Result<bool> {
         if !matches!(self.pages, Some(Pages::Live)) {
             return Ok(false);
@@ -267,10 +251,10 @@ impl Request {
                 && let Some(case) = Case::read(&tx, &self.query)?
                 && start != case.archive.generation
             {
-                if matches!(reply, Some(Err(Failure::Confirmation(_))))
+                if let Some(Err(Failure::Confirmation(block))) = &reply
                     && tx.paused_since()?.is_none()
                 {
-                    self.pause(&tx, received)?;
+                    self.pause(&tx, received, &self.query, None, block)?;
                 }
                 let view = case.superseded(&tx, self.as_of)?;
                 tx.finish()?;
@@ -280,7 +264,7 @@ impl Request {
             // успешное включение контроля не отменяет уже полученную форму.
             if let Some(Err(Failure::Confirmation(profile))) = &reply {
                 let saved = Case::read(&tx, &self.query)?;
-                return self.confirmation(tx, saved, profile.as_deref(), received);
+                return self.confirmation(tx, saved, profile, received);
             }
             let (source, saved) = match self.action {
                 Action::Open => (Source::Kad, None),
@@ -329,7 +313,7 @@ impl Request {
         };
         let matches = match raw {
             Err(Failure::Confirmation(profile)) => {
-                return self.confirmation(tx, saved, profile.as_deref(), received);
+                return self.confirmation(tx, saved, &profile, received);
             }
             Err(Failure::Unavailable(reason)) => return self.failed(tx, saved, reason),
             Ok(rows) => rows
@@ -629,7 +613,7 @@ pub fn run(
                 .map_err(|_| "Не удалось завершить загрузку актов.")?
         } else {
             let mut view = if schedule {
-                req.schedule(&mut store)
+                req.schedule(db, &mut store)
                     .map_err(|e| format!("Не удалось завершить обход. {e}"))?
             } else {
                 req.process(&mut store, &mut calls, &mut received, |db| {
