@@ -9,6 +9,8 @@ mod links;
 mod pdf;
 #[path = "common/sample.rs"]
 mod sample;
+#[path = "inbox/service.rs"]
+mod service;
 
 fn example() -> Value {
     serde_json::from_str(include_str!("../../../examples/case.json")).unwrap()
@@ -237,6 +239,10 @@ fn kad_move(root: &Path, cancel: bool) -> Value {
 }
 
 fn kad_move_at(root: &Path, cancel: bool, at: &str) -> Value {
+    run(root, &movement(cancel, at))
+}
+
+fn movement(cancel: bool, at: &str) -> Value {
     let mut input = example();
     input["action"] = json!("poll");
     input["query"] = json!("https://kad.arbitr.ru/Card/romashka11.first.demo");
@@ -255,7 +261,7 @@ fn kad_move_at(root: &Path, cancel: bool, at: &str) -> Value {
         moved["hearing"]["decision"] = json!({"kind":"cancelled"});
         rows.push(moved);
     }
-    run(root, &input)
+    input
 }
 
 fn identity() -> legalflow_hearings::Identity {
