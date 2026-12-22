@@ -98,6 +98,9 @@ impl Request {
             return Ok(unsafe_path);
         }
         let mut store = Store::open(db)?;
+        if !self.can_view(&mut store) {
+            return Ok(super::denied());
+        }
         let tx = store.case_session()?;
         if active(&tx)?.iter().any(|c| c.archive.overlaps(&root)) {
             return Ok(unsafe_path);
@@ -145,6 +148,9 @@ impl Request {
         match self.alerts(&mut store) {
             Ok(alerts) => received.extend(alerts),
             Err(_) => review.push(json!({"warning":"Проверьте журнал предупреждений КАД."})),
+        }
+        if !self.can_view(&mut store) {
+            return Ok(super::denied());
         }
         Ok(json!({
             "cases":views, "calls":calls, "mail_log":mailbox.log, "review":review,

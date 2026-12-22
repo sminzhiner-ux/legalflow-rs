@@ -1,7 +1,7 @@
 //! Одно актуальное сообщение владельцу из очереди одного заседания.
 mod dispatch;
 pub mod invitations;
-pub use dispatch::{Part, Sender, attempt_view, authorized, result};
+pub use dispatch::{Part, Sender, attempt_view, authorized, owner, result};
 
 #[cfg(test)]
 mod recovery;

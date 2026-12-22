@@ -1,5 +1,5 @@
 //! До запуска Chromium и перед записью сценарий заново проверяет состояние дела.
-use super::{Action, Card, Case, Mode, Page, Receipt, Request, Result, card, valid_link};
+use super::{Action, Card, Case, Mode, Page, Request, Result, card, valid_link};
 use legalflow_hearings::Source;
 use legalflow_kad::{Failure, Restriction};
 use legalflow_storage::{CaseSession, Store};
@@ -71,14 +71,13 @@ impl Request {
         tx: CaseSession<'_>,
         saved: Option<Case>,
         block: &Restriction,
-        received: &mut Vec<Receipt>,
     ) -> Result<Value> {
         let checked = block.profile.as_deref();
         let key = checked
             .and_then(|raw| Card::deserialize(raw).ok())
             .map(|c| c.profile.link());
         let query = key.as_deref().unwrap_or(&self.query);
-        if tx.paused_since()?.is_some() || self.pause(&tx, received, query, None, block)? {
+        if tx.paused_since()?.is_some() || self.pause(&tx, query, None, block)? {
             if self.action == Action::Open
                 && self.mode == Some(Mode::Monitor)
                 && let Some(client) = &self.client

@@ -22,12 +22,16 @@ pub struct Sender<'a> {
 // Запрос может ограничить доступ, но не предоставить его. В учебном
 // пилоте одна привязка владельца на базу. Нет достоверной записи - нет отправки.
 pub fn authorized(tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
+    Ok(chat.permitted() && owner(tx, chat)?.is_some_and(|current| current.permitted()))
+}
+
+pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
     let Some(policy) = tx.demo_access()? else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(chat.permitted()
-        && serde_json::from_str::<Chat>(&policy)
-            .is_ok_and(|current| current.permitted() && current.recipient == chat.recipient))
+    Ok(serde_json::from_str::<Chat>(&policy).ok().filter(|current| {
+        chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient
+    }))
 }
 
 impl Sender<'_> {
@@ -92,12 +96,7 @@ impl Sender<'_> {
         Ok(())
     }
 
-    pub fn file(
-        &mut self,
-        store: &mut Store,
-        id: &Identity,
-        dispatch: Option<i64>,
-    ) -> Result<()> {
+    pub fn file(&mut self, store: &mut Store, id: &Identity, dispatch: Option<i64>) -> Result<()> {
         let tx = store.case_session()?;
         if !authorized(&tx, self.chat)? || !tx.pending(id)?.is_empty() {
             return Ok(());
@@ -116,13 +115,17 @@ impl Sender<'_> {
             return Ok(());
         }
         let hearing = history.hearing();
-        if hearing.calendar_slot(self.now).map(|s| s.label()) != attempt.planned {
+        let Some(slot) = hearing.calendar_slot(self.now) else {
+            return Ok(());
+        };
+        let original = tx.history_at(id, attempt.job)?;
+        if invitations::changed(hearing, original.hearing(), slot.start, self.now) {
             return Ok(());
         }
         let Some(file) = hearing.calendar(self.now) else {
             return Ok(());
         };
-        let call = tx.begin_file(attempt.id, &self.now.to_rfc3339())?;
+        let call = tx.begin_file(attempt.id, &self.now.to_rfc3339(), &slot.label())?;
         tx.finish()?;
         if let Some(reply) = (self.send)(Part::File(&file)) {
             store.case_session()?.file_reply(call, reply)?;

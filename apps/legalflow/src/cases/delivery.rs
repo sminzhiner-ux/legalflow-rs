@@ -1,7 +1,7 @@
 //! В транзакции приёма остаются только задания. Сводку и отдельные
 //! уведомления собираем по свежей карточке, в том числе после перезапуска.
 use super::{Action, Case, Receipt, Request, Result};
-use crate::notifications::{Chat, Context, Sender, attempt_view, authorized, result};
+use crate::notifications::{Chat, Context, Sender, attempt_view, authorized, owner, result};
 use crate::telegram::Telegram;
 use chrono::{DateTime, Utc};
 use legalflow_hearings::Identity;
@@ -50,6 +50,56 @@ impl Case {
 }
 
 impl Request {
+    pub(super) fn can_view(&self, store: &mut Store) -> bool {
+        store
+            .case_session()
+            .and_then(|tx| owner(&tx, &self.chat))
+            .is_ok_and(|grant| grant.is_some())
+    }
+
+    // Перерыв КАД касается владельца даже при отключённых новостях дела.
+    pub(super) fn alerts(&self, store: &mut Store) -> Result<Vec<Receipt>> {
+        let tx = store.case_session()?;
+        if owner(&tx, &self.chat)?.is_none() {
+            return Ok(Vec::new());
+        }
+        for message in tx.take_alerts()? {
+            tx.queue_notice("", Some(&message))?;
+        }
+        let jobs = tx.notices("")?;
+        tx.finish()?;
+        let mut received = Vec::new();
+        for job in jobs {
+            let tx = store.case_session()?;
+            if owner(&tx, &self.chat)?.is_none() {
+                break;
+            }
+            let Some(notice) = tx.notices("")?.into_iter().find(|n| n.id == job.id) else {
+                continue;
+            };
+            let body = notice.body.ok_or("Нет текста предупреждения")?;
+            let dispatch = tx.begin_text(
+                "",
+                Some(job.id),
+                &self.chat.recipient,
+                &self.as_of.to_rfc3339(),
+                &body,
+            )?;
+            tx.finish()?;
+            let mut telegram = Telegram::default();
+            let mut sender = Sender {
+                chat: &self.chat,
+                now: self.as_of,
+                send: &mut |part| telegram.send(self.reply, part),
+            };
+            sender.text(store, dispatch, &body, false)?;
+            if telegram.received() {
+                received.push(self.receipt(telegram.text, telegram.files));
+            }
+        }
+        Ok(received)
+    }
+
     // Вызывается после фиксации приёма. Не отправляем из разового
     // просмотра, фонового загрузчика или запроса с устаревшим временем.
     pub(super) fn dispatch(

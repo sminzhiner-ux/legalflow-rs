@@ -83,7 +83,7 @@ impl Request {
                 self.supplied(link, Source::Kad)
             };
             if let Err(Failure::Confirmation(block)) = raw {
-                if self.pause(&tx, &mut received, link, None, &block)? {
+                if self.pause(&tx, link, None, &block)? {
                     tx.finish()?;
                     break;
                 }
@@ -155,6 +155,7 @@ impl Request {
         for view in &mut cases {
             self.dispatch(store, view, &mut received)?;
         }
+        received.extend(self.alerts(store)?);
         Ok(json!({
             "round": round, "calls": calls, "received": received, "cases": cases,
             "paused_since": paused, "alerts": alerts, "recovery": recovery,

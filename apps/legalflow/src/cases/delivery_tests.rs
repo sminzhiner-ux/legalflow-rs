@@ -1,0 +1,200 @@
+use super::*;
+use crate::notifications::{Part, Sender};
+use crate::telegram::Reply;
+use legalflow_storage::Outcome;
+
+fn sample() -> Result<Request> {
+    let data = include_str!("../../../../examples/case.json");
+    Ok(serde_json::from_str(data)?)
+}
+
+fn moved() -> Result<Request> {
+    let mut req = sample()?;
+    let page = &mut req.cards.as_mut().unwrap()[0]["kad"]["events"];
+    let mut event = page[39].clone();
+    event["id"] = json!("a41");
+    event["date"] = json!("2030-01-14");
+    event["hearing"]["order"] = json!(3);
+    event["hearing"]["decision"]["local"] = json!("2030-01-30T11:00:00");
+    page.as_array_mut().unwrap().push(event);
+    Ok(req)
+}
+
+fn cancellation(link: &str) -> Result<Request> {
+    let mut req = sample()?;
+    req.query = link.into();
+    req.action = Action::Mail;
+    req.as_of = "2030-01-15T06:02:00Z".parse()?;
+    let page = &mut req.cards.as_mut().unwrap()[0]["mail"]["events"];
+    page.as_array_mut().unwrap().push(json!({
+        "id":"a42", "date":"2030-01-15", "title":"Определение об отмене",
+        "hearing":{"id":"session", "order":4, "decision":{"kind":"cancelled"}}
+    }));
+    Ok(req)
+}
+
+fn prepare(req: &Request, db: &mut Store) -> Result<Value> {
+    req.accept_source(db, &mut vec![], |_| unreachable!())
+}
+
+#[test]
+fn cancellation_during_first_summary_or_update_survives_restart() -> Result<()> {
+    for first in [true, false] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("case.sqlite");
+        let mut db = Store::open(&path)?;
+        let mut other = Store::open(&path)?;
+        let mut req = moved()?;
+        if !first {
+            let mut receipts = Vec::new();
+            let open = sample()?;
+            let initial = open.process(&mut db, &mut vec![], &mut receipts, |_| unreachable!())?;
+            assert!(receipts[0].files[0].contains("20300128T080000Z"));
+            req.query = initial["link"].as_str().unwrap().to_owned();
+            req.action = Action::Poll;
+            req.as_of = "2030-01-15T06:01:00Z".parse()?;
+        }
+        let snapshot = prepare(&req, &mut db)?;
+        let link = snapshot["link"].as_str().unwrap();
+        let count = snapshot["delivery"].as_array().unwrap().len();
+        assert_eq!(count, usize::from(!first));
+        let cancel = cancellation(link)?;
+        let tx = db.case_session()?;
+        let case = Case::read(&tx, link)?.unwrap();
+        let id = case.profile.identity("session");
+        let jobs = tx.notices(link)?;
+        tx.finish()?;
+        let mut captured = false;
+        let mut sender = Sender {
+            chat: &req.chat,
+            now: req.as_of,
+            send: &mut |part| match part {
+                Part::Text(text, true) => {
+                    assert!(text.contains("30.01.2030"));
+                    assert_eq!(text.contains("Первая сводка"), first);
+                    Some(Outcome::Accepted)
+                }
+                Part::File(file) => {
+                    assert!(file.contains("20300130T080000Z"));
+                    let saved = prepare(&cancel, &mut other).unwrap();
+                    assert_eq!(saved["plan"], json!([]));
+                    assert_eq!(saved["mail_success"], "2030-01-15T06:02:00Z");
+                    let h = other.load(&id).unwrap();
+                    assert!(h.hearing().calendar(cancel.as_of).is_none());
+                    captured = true;
+                    None
+                }
+                _ => panic!("ожидалось приглашение"),
+            },
+        };
+        if first {
+            req.notice(&mut db, &mut sender, link, jobs[0].id)?;
+        } else {
+            let context = case.context(id.clone(), req.as_of, &req.chat);
+            sender.deliver(&mut db, &context, false)?;
+        }
+        assert!(captured);
+        drop(other);
+        drop(db);
+
+        let mut db = Store::open(&path)?;
+        let mut received = Vec::new();
+        let view = cancel.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+        assert_eq!(received.len(), 1);
+        assert!(received[0].files.is_empty());
+        assert!(received[0].text.contains("Отменено заседание 30.01.2030"));
+        assert_eq!(received[0].text.contains("28.01.2030"), !first);
+        let move_index = usize::from(!first);
+        let attempt = &view["attempts"][move_index];
+        assert_eq!(attempt["text"], "Принято");
+        assert_eq!(attempt["file"], "Результат неизвестен");
+        assert!(attempt["check"].as_str().unwrap().contains("Сверьте файл"));
+        assert_eq!(view["confirmed"][move_index]["attachments"], 0);
+        cancel.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+        assert_eq!(received.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn rejected_summary_rebuilds_the_cancelled_date_without_issuing_a_file() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = Store::open(&tmp.path().join("case.sqlite"))?;
+    let mut req = moved()?;
+    req.reply = Reply::Rejected;
+    let mut received = Vec::new();
+    let first = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert!(received.is_empty());
+    assert_eq!(first["confirmed"], json!([]));
+    let cancel = cancellation(first["link"].as_str().unwrap())?;
+    cancel.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    cancel.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(received.len(), 1);
+    assert!(received[0].text.contains("Первая сводка"));
+    assert!(received[0].text.contains("Отменено заседание 30.01.2030"));
+    assert!(received[0].files.is_empty());
+    Ok(())
+}
+
+#[test]
+fn trusted_permissions_are_required_for_summary_update_and_service_alert() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("case.sqlite");
+    let mut db = Store::open(&path)?;
+    let mut other = Store::open(&path)?;
+    let req = sample()?;
+    let allowed = serde_json::to_string(&req.chat)?;
+    let mut view = prepare(&req, &mut db)?;
+    let link = view["link"].as_str().unwrap().to_owned();
+    let mut received = Vec::new();
+    for step in 0..2 {
+        for field in [
+            "recipient",
+            "confirmed_private_chat",
+            "access",
+            "subscribed",
+            "channel_allowed",
+            "unavailable",
+        ] {
+            let mut changed = json!(req.chat);
+            changed[field] = if field == "recipient" {
+                json!("other")
+            } else {
+                json!(false)
+            };
+            let policy = if field == "unavailable" {
+                "secret-reply-marker".to_owned()
+            } else {
+                changed.to_string()
+            };
+            let tx = other.case_session()?;
+            tx.set_demo_access(&policy)?;
+            if step == 0 && field == "recipient" {
+                tx.pause("2030-01-15T06:00:00Z", "Пауза")?;
+                tx.defer_alert()?;
+            }
+            tx.finish()?;
+            let mut copy = view.clone();
+            let mut send = req.clone();
+            send.as_of = "2030-01-15T06:03:00Z".parse()?;
+            send.dispatch(&mut db, &mut copy, &mut received)?;
+            assert!(received.is_empty());
+            assert!(!copy.to_string().contains("secret-reply-marker"));
+            if field != "subscribed" {
+                assert!(send.alerts(&mut db)?.is_empty());
+                assert!(!send.can_view(&mut db));
+            }
+        }
+        let tx = other.case_session()?;
+        tx.set_demo_access(&allowed)?;
+        tx.finish()?;
+        if step == 0 {
+            assert_eq!(req.alerts(&mut db)?.len(), 1);
+            req.dispatch(&mut db, &mut view, &mut received)?;
+            assert_eq!(received.len(), 1);
+            received.clear();
+            view = prepare(&cancellation(&link)?, &mut db)?;
+        }
+    }
+    Ok(())
+}

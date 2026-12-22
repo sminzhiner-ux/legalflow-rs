@@ -171,18 +171,13 @@ impl Request {
                 }
                 Err(Failure::Confirmation(block)) => {
                     let tx = store.case_session()?;
-                    let mut alerts = Vec::new();
                     if tx.paused_since()?.is_none()
-                        && self.pause(&tx, &mut alerts, &self.query, Some(index), &block)?
+                        && self.pause(&tx, &self.query, Some(index), &block)?
                     {
                         let mut case = Case::read(&tx, &self.query)?.ok_or(DISK)?;
-                        if self.background {
-                            tx.defer_alert()?;
-                        }
                         let warning = recovery::warning(&tx, self.as_of)?;
                         case.archive.entries[index].error = Some(warning);
                         case.save(tx)?;
-                        received.extend(alerts);
                     }
                 }
             }
@@ -426,18 +421,6 @@ impl Request {
         doc.error = Some(PUBLISHING.into());
         current.save(tx)?;
         Ok(true)
-    }
-
-    // Фоновый процесс не пишет в поток уже отправленного ответа. Один раз
-    // отдаём предупреждение через следующий разрешённый запрос владельца.
-    pub(in crate::cases) fn alerts(&self, store: &mut Store) -> Result<Vec<Receipt>> {
-        let tx = store.case_session()?;
-        let pending = tx.take_alerts()?;
-        tx.finish()?;
-        Ok(pending
-            .into_iter()
-            .map(|text| self.receipt(text, Vec::new()))
-            .collect())
     }
 }
 

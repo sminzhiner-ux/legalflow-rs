@@ -109,7 +109,6 @@ impl Request {
     pub(super) fn pause(
         &self,
         tx: &CaseSession<'_>,
-        received: &mut Vec<Receipt>,
         query: &str,
         pdf: Option<usize>,
         block: &Restriction,
@@ -138,7 +137,7 @@ impl Request {
         let start = stamp(self.as_of);
         tx.pause(&start, &message)?;
         tx.set_recovery(&start, &serde_json::to_string(&recovery)?)?;
-        received.push(self.receipt(message, Vec::new()));
+        tx.defer_alert()?;
         Ok(true)
     }
 
@@ -193,7 +192,7 @@ impl Request {
         if target.temporary {
             for text in tx.take_alerts()? {
                 let result = format!("{text} Срок ожидания уже истёк.");
-                received.push(self.receipt(result, Vec::new()));
+                tx.queue_notice("", Some(&result))?;
             }
             tx.resume(&start, &stamp(self.as_of))?;
             return tx.finish();
@@ -333,7 +332,7 @@ mod tests {
             retry_seconds: Some(600),
             profile: None,
         };
-        req.pause(&tx, &mut vec![], &req.query, Some(0), &block)?;
+        req.pause(&tx, &req.query, Some(0), &block)?;
         tx.defer_alert()?;
         tx.finish()?;
         req.as_of = "2030-01-15T10:11:00Z".parse()?;

@@ -161,7 +161,7 @@ impl CaseSession<'_> {
         self.finish()
     }
 
-    pub fn begin_file(&self, attempt: i64, at: &str) -> Result<i64> {
+    pub fn begin_file(&self, attempt: i64, at: &str, label: &str) -> Result<i64> {
         let inserted = self.0.execute(
             "INSERT INTO file_calls(attempt,attempted_at)
              SELECT m.attempt,?2 FROM members m JOIN attempts a ON a.id=m.attempt
@@ -175,9 +175,8 @@ impl CaseSession<'_> {
         }
         let call = self.0.last_insert_rowid();
         self.0.execute(
-            "UPDATE attempts SET calendar_label=(SELECT planned FROM members WHERE attempt=?1)
-             WHERE id=?1",
-            [attempt],
+            "UPDATE attempts SET calendar_label=?2 WHERE id=?1",
+            params![attempt, label],
         )?;
         Ok(call)
     }

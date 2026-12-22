@@ -101,7 +101,7 @@ mod tests {
                     .text_reply(msg, legalflow_storage::Outcome::Accepted)?;
                 let tx = store.case_session()?;
                 let attempt = tx.hearing(&id)?.1[0].id;
-                let call = tx.begin_file(attempt, &at.to_rfc3339())?;
+                let call = tx.begin_file(attempt, &at.to_rfc3339(), &date)?;
                 tx.finish()?;
                 store
                     .case_session()?

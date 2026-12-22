@@ -89,7 +89,10 @@ fn cancellation_commits_before_telegram_returns() -> Result<()> {
             messages
         }));
     }
-    let sent: Vec<_> = workers.into_iter().flat_map(|t| t.join().unwrap()).collect();
+    let sent: Vec<_> = workers
+        .into_iter()
+        .flat_map(|t| t.join().unwrap())
+        .collect();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].contains("Отменено заседание 30.01.2030"));
     assert!(sent[0].contains("календар"));

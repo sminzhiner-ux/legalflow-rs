@@ -1,6 +1,8 @@
 //! Общий сценарий добавления дела, разового запроса и проверки выбранного источника.
 mod card;
 mod delivery;
+#[cfg(test)]
+mod delivery_tests;
 mod documents;
 mod history;
 mod inbox;
@@ -248,16 +250,15 @@ impl Request {
         received: &mut Vec<Receipt>,
         read: impl FnMut(&mut Store) -> Result<source::Reply>,
     ) -> Result<Value> {
-        let mut view = self.update(store, calls, received, read)?;
+        let mut view = self.accept_source(store, calls, read)?;
         self.dispatch(store, &mut view, received)?;
         Ok(view)
     }
 
-    fn update(
+    fn accept_source(
         &self,
         store: &mut Store,
         calls: &mut Vec<&str>,
-        received: &mut Vec<Receipt>,
         mut read: impl FnMut(&mut Store) -> Result<source::Reply>,
     ) -> Result<Value> {
         let mut reply = None;
@@ -271,7 +272,7 @@ impl Request {
                 if let Some(Err(Failure::Confirmation(block))) = &reply
                     && tx.paused_since()?.is_none()
                 {
-                    self.pause(&tx, received, &self.query, None, block)?;
+                    self.pause(&tx, &self.query, None, block)?;
                 }
                 let view = case.superseded(&tx, self.as_of)?;
                 tx.finish()?;
@@ -281,7 +282,7 @@ impl Request {
             // успешное включение контроля не отменяет уже полученную форму.
             if let Some(Err(Failure::Confirmation(profile))) = &reply {
                 let saved = Case::read(&tx, &self.query)?;
-                return self.confirmation(tx, saved, profile, received);
+                return self.confirmation(tx, saved, profile);
             }
             let (source, saved) = match self.action {
                 Action::Open => (Source::Kad, None),
@@ -330,7 +331,7 @@ impl Request {
         };
         let matches = match raw {
             Err(Failure::Confirmation(profile)) => {
-                return self.confirmation(tx, saved, &profile, received);
+                return self.confirmation(tx, saved, &profile);
             }
             Err(Failure::Unavailable(reason)) => return self.failed(tx, saved, reason),
             Ok(rows) => rows
@@ -410,7 +411,6 @@ impl Request {
             // Не выдаём сообщения из незавершённой операции. Сбой фиксируем
             // на свежем состоянии, как и при запланированном чтении.
             drop(tx);
-            received.clear();
             let tx = store.case_session()?;
             let saved = Case::read(&tx, &key)?;
             if let Some(current) = &saved
@@ -538,6 +538,10 @@ impl Case {
     }
 }
 
+fn denied() -> Value {
+    json!({"warning":"Нет разрешения на отправку.", "calls":[], "received":[]})
+}
+
 pub fn run(
     path: &OsStr,
     db: &Path,
@@ -608,6 +612,9 @@ pub fn run(
         let (mut store, _guard) = req
             .open_source(db)
             .map_err(|_| "Не удалось открыть базу. Для сайта КАД нужна отдельная база.")?;
+        if !req.can_view(&mut store) {
+            return Ok(denied().to_string());
+        }
         let view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
             json!({"warning": "Время запроса раньше восстановления доступа к КАД."})
         } else if req.action == Action::Documents {
@@ -616,21 +623,24 @@ pub fn run(
         } else {
             let mut view = if schedule {
                 req.schedule(db, &mut store)
-                    .map_err(|e| format!("Не удалось завершить обход. {e}"))?
+                    .map_err(|_| "Не удалось завершить обход. Проверьте историю и очередь.")?
             } else {
                 req.process(&mut store, &mut calls, &mut received, |db| {
                     req.lookup(db, &req.query)
                 })
-                .map_err(|e| format!("Не удалось обработать дело. {e}"))?
+                .map_err(|_| "Не удалось обработать дело. Проверьте историю и очередь.")?
             };
             drop(_guard);
             req.start_downloads(db, &mut store, &mut view);
             view
         };
-        if !worker {
+        if !worker && !schedule {
             alerts = req
                 .alerts(&mut store)
                 .map_err(|_| "Проверьте журнал КАД.")?;
+        }
+        if !req.can_view(&mut store) {
+            return Ok(denied().to_string());
         }
         view
     };

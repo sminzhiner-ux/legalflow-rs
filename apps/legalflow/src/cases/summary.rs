@@ -155,8 +155,17 @@ impl Case {
                 active += 1;
                 text.push_str("Время заседания требует сверки. ");
                 notifications::explain(&mut text, hearing, now);
-            } else if hearing.status() == Status::Cancelled && !previous.is_empty() {
-                text.push_str("Заседание отменено.\n");
+            } else if hearing.status() == Status::Cancelled {
+                if let Some(&job) = tx.pending(&id)?.last()
+                    && let Some(title) = notifications::pending_details(hearing, &attempts, job, now)
+                {
+                    writeln!(text, "{title}")?;
+                    members.push((id, None));
+                    continue;
+                }
+                if !previous.is_empty() {
+                    text.push_str("Заседание отменено.\n");
+                }
             }
             for label in previous {
                 if hearing.order_warning().is_some()
