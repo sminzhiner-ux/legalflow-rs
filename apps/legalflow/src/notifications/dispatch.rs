@@ -25,6 +25,12 @@ pub fn authorized(tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
     Ok(chat.permitted() && owner(tx, chat)?.is_some_and(|current| current.permitted()))
 }
 
+// При потере связи с источником прав во время приёма акта сохраняем
+// задание. Отправить его можно только после положительной проверки.
+pub fn queue_updates(tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
+    Ok(chat.permitted() && owner(tx, chat)?.is_none_or(|current| current.permitted()))
+}
+
 pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
     let Some(policy) = tx.demo_access()? else {
         return Ok(None);

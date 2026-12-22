@@ -514,7 +514,7 @@ impl Case {
             self.profile = profile;
         }
         self.reconcile_pdfs(tx, req)?;
-        if !crate::notifications::authorized(tx, &req.chat)? {
+        if !crate::notifications::queue_updates(tx, &req.chat)? {
             self.mail_updates.clear();
             for id in self.hearings(tx)? {
                 tx.retire(&id)?;

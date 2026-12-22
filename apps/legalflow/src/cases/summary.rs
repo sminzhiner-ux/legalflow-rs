@@ -4,7 +4,7 @@ use crate::notifications::{self, invitations};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Hearing, Identity, Slot, Source, Status};
 use legalflow_matching::Link;
-use legalflow_storage::{Attempt, CaseSession};
+use legalflow_storage::{Attempt, CaseSession, Outcome};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
@@ -26,6 +26,24 @@ pub(super) fn calendar_due(
     invitations::due(hearing, attempts, now, |job| {
         tx.history_at(hearing.identity(), job)
     })
+}
+
+// Пока первая сводка ждала ответа, отмена могла уйти отдельно.
+// После отказа сводки эту отмену не повторяем даже при потере её ответа.
+fn cancellation_reported(
+    tx: &CaseSession<'_>,
+    hearing: &Hearing,
+    attempts: &[Attempt],
+) -> Result<bool> {
+    let last = attempts.iter().rfind(|a| a.outcome != Outcome::Rejected);
+    let Some(sent) = last else {
+        return Ok(false);
+    };
+    let history = tx.history_at(hearing.identity(), sent.job)?;
+    let prior = history.hearing();
+    Ok(prior.status() == Status::Cancelled
+        && prior.order_warning().is_none()
+        && prior.current_order() == hearing.current_order())
 }
 
 pub(super) struct Summary {
@@ -159,6 +177,9 @@ impl Case {
                 text.push_str("Время заседания требует сверки. ");
                 notifications::explain(&mut text, hearing, now);
             } else if hearing.status() == Status::Cancelled {
+                if cancellation_reported(tx, hearing, &attempts)? {
+                    continue;
+                }
                 let title = notifications::describe(
                     &hearing.before_current_act(),
                     &Status::Cancelled,

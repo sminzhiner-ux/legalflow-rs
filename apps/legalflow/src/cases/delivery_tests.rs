@@ -117,6 +117,71 @@ fn cancellation_during_first_summary_or_update_survives_restart() -> Result<()> 
 }
 
 #[test]
+fn late_summary_refusal_does_not_repeat_a_separate_cancellation() -> Result<()> {
+    for reply in [Reply::Accepted, Reply::Lost] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("case.sqlite");
+        let mut db = Store::open(&path)?;
+        let mut other = Store::open(&path)?;
+        let req = moved()?;
+        let snapshot = prepare(&req, &mut db)?;
+        let link = snapshot["link"].as_str().unwrap();
+        let job = db.case_session()?.notices(link)?[0].id;
+        let mut cancel = cancellation(link)?;
+        cancel.reply = reply;
+        let mut received = Vec::new();
+        let mut sender = Sender {
+            chat: &req.chat,
+            now: req.as_of,
+            send: &mut |part| {
+                assert!(matches!(part, Part::Text(_, true)));
+                cancel
+                    .process(&mut other, &mut vec![], &mut received, |_| unreachable!())
+                    .unwrap();
+                Some(Outcome::Rejected)
+            },
+        };
+        req.notice(&mut db, &mut sender, link, job)?;
+        assert_eq!(received.len(), 1);
+        assert!(received[0].text.contains("Отменено заседание 30.01.2030"));
+        cancel.reply = Reply::Accepted;
+        cancel.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+        assert_eq!(received.len(), 2);
+        assert!(received[1].text.contains("Первая сводка"));
+        assert!(!received[1].text.contains("30.01.2030"));
+        assert!(!received[1].text.contains("отмен"));
+        assert!(received.iter().all(|r| r.files.is_empty()));
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_grant_during_intake_preserves_the_cancellation_until_recovery() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = Store::open(&tmp.path().join("case.sqlite"))?;
+    let mut received = Vec::new();
+    let first = moved()?.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    let req = cancellation(first["link"].as_str().unwrap())?;
+    assert!(req.can_view(&mut db));
+    let tx = db.case_session()?;
+    tx.set_demo_access("недоступно")?;
+    tx.finish()?;
+    let mut view = prepare(&req, &mut db)?;
+    assert_eq!(view["plan"], json!([]));
+    assert_eq!(view["mail_success"], "2030-01-15T06:02:00Z");
+    req.dispatch(&mut db, &mut view, &mut received)?;
+    assert_eq!(received.len(), 1);
+    let tx = db.case_session()?;
+    tx.set_demo_access(&serde_json::to_string(&req.chat)?)?;
+    tx.finish()?;
+    req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(received.len(), 2);
+    assert!(received[1].text.contains("Отменено заседание 30.01.2030"));
+    assert!(received[1].files.is_empty());
+    Ok(())
+}
+
+#[test]
 fn interruption_between_summary_files_only_leaves_the_second_one_to_send() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("case.sqlite");
