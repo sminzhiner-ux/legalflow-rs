@@ -16,7 +16,7 @@ jobs:
   architecture:
     name: Architecture
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -25,6 +25,11 @@ jobs:
         run: python3 -B -m unittest discover -s tools -p test_architecture.py
       - name: Check workspace dependencies and source file sizes
         run: python3 -B tools/check_architecture.py
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Проверить форматирование
+        run: cargo +stable fmt --all -- --check
+      - name: Проверить компиляцию всех пакетов и тестов на Linux
+        run: cargo +stable check --workspace --all-targets --locked
 
   native:
     needs: architecture
@@ -39,9 +44,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - if: runner.os == 'Linux'
-        run: cargo +stable fmt --all -- --check
+      - run: rustup toolchain install stable --profile minimal --component clippy
       - name: Установить чтение PDF для Linux
         if: runner.os == 'Linux'
         run: |

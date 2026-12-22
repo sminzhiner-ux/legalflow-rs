@@ -59,7 +59,9 @@
 
 ## Какие ошибки ловит автоматика
 
-Задание [Architecture](.github/workflows/ci.yml) сравнивает прямые зависимости Cargo с [картой пакетов](tools/architecture.toml) до запуска сборок Linux, Windows и DSM. Следующие команды выполняются только в GitHub Actions на стандартном сервере GitHub.
+Задание [Architecture](.github/workflows/ci.yml) проверяет правила на вымышленных примерах, сравнивает зависимости Cargo с [картой пакетов](tools/architecture.toml) и проверяет размер файлов. Затем на Linux выполняет проверку форматирования и `cargo check --workspace --all-targets --locked`. На весь этап отведено шесть минут. При ошибке остальные задания не стартуют.
+
+После успеха параллельно выполняются проверки Linux, Windows, Chromium и DSM. Предварительная проверка компиляции на Linux не запускает тесты и не проверяет специфичный для Windows или musl код. Все команды выполняются только в GitHub Actions на стандартных серверах GitHub.
 
 ```sh
 python3 -B tools/check_architecture.py
