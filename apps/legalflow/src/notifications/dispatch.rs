@@ -16,6 +16,7 @@ pub enum Part<'a> {
 pub struct Sender<'a> {
     pub chat: &'a Chat,
     pub now: DateTime<Utc>,
+    pub delayed: Option<&'a std::cell::RefCell<Vec<i64>>>,
     pub send: &'a mut dyn FnMut(Part<'_>) -> Option<Outcome>,
 }
 
@@ -39,6 +40,14 @@ pub fn queue_updates(tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
 fn policy(tx: &CaseSession<'_>) -> Result<Option<Chat>> {
     let record = tx.demo_access()?;
     Ok(record.and_then(|data| serde_json::from_str(&data).ok()))
+}
+
+impl Chat {
+    // Недоступность записи не отменяет уже установленное наблюдение.
+    // Для вывода, ручного восстановления и отправки по-прежнему нужен owner.
+    pub fn can_collect(&self, tx: &CaseSession<'_>) -> Result<bool> {
+        Ok(self.owner_channel() && (policy(tx)?.is_none() || owner(tx, self)?.is_some()))
+    }
 }
 
 pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
@@ -86,6 +95,13 @@ impl Sender<'_> {
         attachments: bool,
     ) -> Result<()> {
         if let Some(reply) = (self.send)(Part::Text(body, attachments)) {
+            // Учебный канал вернёт подтверждение после следующего приёма актов.
+            if let Some(queue) = self.delayed
+                && reply == Outcome::Accepted
+            {
+                queue.borrow_mut().push(dispatch);
+                return Ok(());
+            }
             store.case_session()?.text_reply(dispatch, reply)?;
         }
         Ok(())

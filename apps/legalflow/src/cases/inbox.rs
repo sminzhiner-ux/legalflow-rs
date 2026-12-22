@@ -58,6 +58,18 @@ impl Case {
     }
 }
 
+pub(super) fn separate(db: &Path, root: &Path) -> Result<bool> {
+    // Ящик не может быть местом записи даже для служебных файлов.
+    let db_dir = std::path::absolute(db)?;
+    let parent = db_dir.parent().ok_or("Укажите файл базы.")?;
+    Ok(!parent.canonicalize()?.starts_with(root)
+        && !db.canonicalize().is_ok_and(|path| path.starts_with(root)))
+}
+
+pub(super) fn overlaps_archive(tx: &CaseSession<'_>, root: &Path) -> Result<bool> {
+    Ok(active(tx)?.iter().any(|c| c.archive.overlaps(root)))
+}
+
 fn active(tx: &CaseSession<'_>) -> Result<Vec<Case>> {
     let mut cases = Vec::new();
     for key in tx.keys()? {
@@ -83,26 +95,24 @@ impl Request {
         serde_json::to_string_pretty(&report).map_err(|_| "Не удалось вывести отчёт.".into())
     }
 
-    fn read_mail(&mut self, db: &Path, dir: &Path) -> Result<Value> {
+    pub(super) fn read_mail(&mut self, db: &Path, dir: &Path) -> Result<Value> {
         let root = dir.canonicalize()?;
         let unsafe_path = json!({
             "warning":"Храните учебный ящик отдельно от базы и папок дел.",
             "calls":[], "received":[]
         });
-        // Ящик не может быть местом записи даже для служебных файлов.
-        let db_dir = std::path::absolute(db)?;
-        let parent = db_dir.parent().ok_or("Укажите файл базы.")?;
-        if parent.canonicalize()?.starts_with(&root)
-            || db.canonicalize().is_ok_and(|path| path.starts_with(&root))
-        {
+        if !separate(db, &root)? {
             return Ok(unsafe_path);
         }
         let mut store = Store::open(db)?;
-        if !self.can_view(&mut store) {
+        if !self.intake_only && !self.can_view(&mut store) {
             return Ok(super::denied());
         }
         let tx = store.case_session()?;
-        if active(&tx)?.iter().any(|c| c.archive.overlaps(&root)) {
+        if !self.chat.can_collect(&tx)? {
+            return Ok(super::denied());
+        }
+        if overlaps_archive(&tx, &root)? {
             return Ok(unsafe_path);
         }
         tx.finish()?;
@@ -145,9 +155,11 @@ impl Request {
             case.clarify(&mut review, &view);
             views.push(view);
         }
-        match self.alerts(&mut store) {
-            Ok(alerts) => received.extend(alerts),
-            Err(_) => review.push(json!({"warning":"Проверьте журнал предупреждений КАД."})),
+        if !self.intake_only {
+            match self.alerts(&mut store) {
+                Ok(alerts) => received.extend(alerts),
+                Err(_) => review.push(json!({"warning":"Проверьте журнал предупреждений КАД."})),
+            }
         }
         if !self.can_view(&mut store) {
             return Ok(super::denied());

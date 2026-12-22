@@ -68,6 +68,7 @@ pub fn run(path: &OsStr, db: &Path) -> Result<String, String> {
     let mut sender = Sender {
         chat: &context.chat,
         now: context.as_of,
+        delayed: None,
         send: &mut |part| chat.send(reply, part),
     };
     let error = "Не удалось завершить доставку. Проверьте историю попыток.";

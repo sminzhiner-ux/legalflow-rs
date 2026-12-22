@@ -6,17 +6,26 @@ use legalflow_storage::{CaseSession, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(super) fn latest_round(now: DateTime<Utc>) -> Result<DateTime<Utc>> {
+pub(super) fn rounds(now: DateTime<Utc>) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
     // Москва в период пилота - UTC+03:00. Все три обхода в те же сутки UTC.
     let day = now.date_naive();
-    for (hour, minute) in [(15, 0), (9, 0), (3, 30)] {
-        let start = day.and_hms_opt(hour, minute, 0).unwrap().and_utc();
-        if now >= start {
-            return Ok(start);
-        }
+    let [morning, noon, evening] =
+        [(3, 30), (9, 0), (15, 0)].map(|(h, m)| day.and_hms_opt(h, m, 0).unwrap().and_utc());
+    let day = chrono::Days::new(1);
+    let error = "Не удалось определить день обхода";
+    if now < morning {
+        Ok((evening.checked_sub_days(day).ok_or(error)?, morning))
+    } else if now < noon {
+        Ok((morning, noon))
+    } else if now < evening {
+        Ok((noon, evening))
+    } else {
+        Ok((evening, morning.checked_add_days(day).ok_or(error)?))
     }
-    let yesterday = day.pred_opt().ok_or("Не удалось определить день обхода")?;
-    Ok(yesterday.and_hms_opt(15, 0, 0).unwrap().and_utc())
+}
+
+pub(super) fn latest_round(now: DateTime<Utc>) -> Result<DateTime<Utc>> {
+    Ok(rounds(now)?.0)
 }
 
 pub(super) fn stamp(at: DateTime<Utc>) -> String {
@@ -48,20 +57,23 @@ impl Request {
         Ok(view)
     }
 
-    pub(super) fn schedule(
+    pub(super) fn sweep(
         &self,
         db: &std::path::Path,
         store: &mut Store,
-        guard: Option<std::fs::File>,
-    ) -> Result<Value> {
+        calls: &mut Vec<String>,
+        restored: &mut Vec<Value>,
+        mut stopping: impl FnMut() -> bool,
+    ) -> Result<()> {
         let round = latest_round(self.as_of)?;
-        let mut calls = Vec::new();
-        let mut restored = Vec::new();
-        self.check_access(db, store, &mut calls, &mut restored)?;
+        self.check_access(db, store, calls, restored)?;
         let tx = store.case_session()?;
         let keys = tx.keys()?;
         tx.finish()?;
         for link in &keys {
+            if stopping() {
+                break;
+            }
             let mut tx = store.case_session()?;
             if tx.paused_since()?.is_some() {
                 break;
@@ -133,14 +145,19 @@ impl Request {
             }
         }
 
+        Ok(())
+    }
+
+    pub(super) fn status(&self, store: &mut Store, include_mail: bool) -> Result<Value> {
+        let (round, next) = rounds(self.as_of)?;
         let tx = store.case_session()?;
         let paused = tx.paused_since()?;
         let mut cases = Vec::new();
         let mut remaining = 0;
         let warning = super::recovery::warning(&tx, self.as_of)?;
-        for link in &keys {
-            if let Some(case) = Case::read(&tx, link)?
-                && case.mode == Some(Mode::Monitor)
+        for link in tx.keys()? {
+            if let Some(case) = Case::read(&tx, &link)?
+                && (case.mode == Some(Mode::Monitor) || include_mail && case.mode.is_some())
             {
                 remaining += usize::from(case.behind(round));
                 let mut view = case.view(&tx, self.as_of, case.behind(round))?;
@@ -157,21 +174,38 @@ impl Request {
             .map(|p| json!({"started": p.started, "text": p.text, "resumed": p.resumed}))
             .collect();
         tx.finish()?;
+        Ok(json!({
+            "round":round, "next_round":next, "cases":cases,
+            "pause":paused.as_ref().map(|_| warning),
+            "paused_since":paused, "alerts":alerts, "recovery":recovery,
+        }))
+    }
+
+    pub(super) fn schedule(
+        &self,
+        db: &std::path::Path,
+        store: &mut Store,
+        guard: Option<std::fs::File>,
+    ) -> Result<Value> {
+        let mut calls = Vec::new();
+        let mut restored = Vec::new();
+        self.sweep(db, store, &mut calls, &mut restored, || false)?;
+        let mut report = self.status(store, false)?;
         drop(guard);
+        let cases = report["cases"].as_array_mut().unwrap();
         let mut received = Vec::new();
         for view in &mut restored {
             if !cases.iter().any(|case| case["link"] == view["link"]) {
                 self.dispatch(store, view, &mut received)?;
             }
         }
-        for view in &mut cases {
+        for view in cases {
             self.dispatch(store, view, &mut received)?;
         }
         received.extend(self.alerts(store)?);
-        Ok(json!({
-            "round": round, "calls": calls, "received": received, "cases": cases,
-            "paused_since": paused, "alerts": alerts, "recovery": recovery,
-        }))
+        report["calls"] = json!(calls);
+        report["received"] = json!(received);
+        Ok(report)
     }
 }
 
