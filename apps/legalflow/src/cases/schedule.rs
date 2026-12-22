@@ -48,11 +48,16 @@ impl Request {
         Ok(view)
     }
 
-    pub(super) fn schedule(&self, db: &std::path::Path, store: &mut Store) -> Result<Value> {
+    pub(super) fn schedule(
+        &self,
+        db: &std::path::Path,
+        store: &mut Store,
+        guard: Option<std::fs::File>,
+    ) -> Result<Value> {
         let round = latest_round(self.as_of)?;
         let mut calls = Vec::new();
-        let mut received = Vec::new();
-        self.check_access(db, store, &mut calls, &mut received)?;
+        let mut restored = Vec::new();
+        self.check_access(db, store, &mut calls, &mut restored)?;
         let tx = store.case_session()?;
         let keys = tx.keys()?;
         tx.finish()?;
@@ -152,6 +157,13 @@ impl Request {
             .map(|p| json!({"started": p.started, "text": p.text, "resumed": p.resumed}))
             .collect();
         tx.finish()?;
+        drop(guard);
+        let mut received = Vec::new();
+        for view in &mut restored {
+            if !cases.iter().any(|case| case["link"] == view["link"]) {
+                self.dispatch(store, view, &mut received)?;
+            }
+        }
         for view in &mut cases {
             self.dispatch(store, view, &mut received)?;
         }

@@ -117,6 +117,87 @@ fn cancellation_during_first_summary_or_update_survives_restart() -> Result<()> 
 }
 
 #[test]
+fn interruption_between_summary_files_only_leaves_the_second_one_to_send() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("case.sqlite");
+    let mut db = Store::open(&path)?;
+    let mut req = sample()?;
+    let page = &mut req.cards.as_mut().unwrap()[0]["kad"]["events"];
+    let mut event = page[39].clone();
+    event["id"] = json!("independent");
+    event["hearing"]["id"] = json!("second");
+    event["hearing"]["decision"]["local"] = json!("2030-01-31T13:00:00");
+    page.as_array_mut().unwrap().push(event);
+    req.reply = Reply::Interrupted;
+    let mut received = Vec::new();
+    let initial = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(initial["confirmed"][0]["attachments"], 0);
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].files.len(), 1);
+    let first = received[0].files[0].clone();
+    drop(db);
+    let mut db = Store::open(&path)?;
+    req.reply = Reply::Accepted;
+    let after = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(after["confirmed"][0]["attachments"], 1);
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[1].text, "");
+    assert_eq!(received[1].files.len(), 1);
+    assert_ne!(first, received[1].files[0]);
+    req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(received.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn rejected_alert_does_not_report_a_pause_after_recovery() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = Store::open(&tmp.path().join("case.sqlite"))?;
+    let mut req = sample()?;
+    let start = "2030-01-15T05:30:00Z";
+    let tx = db.case_session()?;
+    tx.pause(start, "Перерыв КАД")?;
+    tx.defer_alert()?;
+    tx.finish()?;
+    req.reply = Reply::Rejected;
+    assert!(req.alerts(&mut db)?.is_empty());
+    let tx = db.case_session()?;
+    tx.resume(start, "2030-01-15T06:00:00Z")?;
+    tx.finish()?;
+    req.reply = Reply::Accepted;
+    assert!(req.alerts(&mut db)?.is_empty());
+    let history = delivery::service_history(&mut db)?;
+    assert_eq!(history[0]["result"], "Временный отказ");
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn trusted_unsubscribe_preserves_the_plan_without_catch_up() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = Store::open(&tmp.path().join("case.sqlite"))?;
+    let mut received = Vec::new();
+    let first = sample()?.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    let mut req = moved()?;
+    req.action = Action::Poll;
+    req.query = first["link"].as_str().unwrap().to_owned();
+    req.as_of = "2030-01-15T06:01:00Z".parse()?;
+    let mut muted = json!(req.chat);
+    muted["subscribed"] = json!(false);
+    let tx = db.case_session()?;
+    tx.set_demo_access(&muted.to_string())?;
+    tx.finish()?;
+    let view = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(view["plan"][0]["start"], "2030-01-30T08:00:00Z");
+    let tx = db.case_session()?;
+    tx.set_demo_access(&serde_json::to_string(&req.chat)?)?;
+    tx.finish()?;
+    req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(received.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn rejected_summary_rebuilds_the_cancelled_date_without_issuing_a_file() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut db = Store::open(&tmp.path().join("case.sqlite"))?;
@@ -126,11 +207,16 @@ fn rejected_summary_rebuilds_the_cancelled_date_without_issuing_a_file() -> Resu
     let first = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
     assert!(received.is_empty());
     assert_eq!(first["confirmed"], json!([]));
-    let cancel = cancellation(first["link"].as_str().unwrap())?;
+    let mut cancel = cancellation(first["link"].as_str().unwrap())?;
+    cancel.reply = Reply::Rejected;
+    cancel.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert!(received.is_empty());
+    cancel.reply = Reply::Accepted;
     cancel.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
     cancel.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
     assert_eq!(received.len(), 1);
     assert!(received[0].text.contains("Первая сводка"));
+    assert!(received[0].text.contains("Почта"));
     assert!(received[0].text.contains("Отменено заседание 30.01.2030"));
     assert!(received[0].files.is_empty());
     Ok(())

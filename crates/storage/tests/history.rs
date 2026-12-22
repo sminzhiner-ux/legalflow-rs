@@ -1040,3 +1040,64 @@ fn version_twelve_pause_survives_interrupted_recovery_with_its_case() {
     assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
     assert_eq!(tx.recovery().unwrap().as_deref(), Some("demo"));
 }
+
+#[test]
+fn version_thirteen_preserves_receipts_manual_time_and_pending_on_failed_upgrade() {
+    use legalflow_storage::Outcome;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("case.db");
+    let backup = dir.path().join("before.db");
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/review.json")).unwrap();
+    let entries: Vec<Entry> = serde_json::from_value(data["reports"].take()).unwrap();
+    let id = identity("first");
+    let mut db = Store::open(&path).unwrap();
+    for (i, entry) in entries.iter().enumerate() {
+        db.record(&id, i as u32 + 1, entry).unwrap();
+    }
+    drop(db);
+    prior::remove_delivery_tables(&path);
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch(
+        "PRAGMA user_version=13;
+         INSERT INTO attempts VALUES
+          (1,1,'owner','2030-01-11T06:00:00Z','Первое','25 января','accepted'),
+          (2,2,'owner','2030-01-12T06:00:00Z','Перенос','28 января','unknown'),
+          (3,3,'owner','2030-01-13T06:00:00Z','Сверка',NULL,'rejected');
+         DELETE FROM pending WHERE report_id<4;",
+    )
+    .unwrap();
+    drop(sql);
+    std::fs::copy(&path, &backup).unwrap();
+    let original = std::fs::read(&backup).unwrap();
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch("CREATE TABLE members(other TEXT)")
+        .unwrap();
+    drop(sql);
+    assert!(Store::open(&path).is_err());
+    let sql = Connection::open(&path).unwrap();
+    let version: i64 = sql
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 13);
+    assert!(sql.prepare("SELECT * FROM dispatches").is_err());
+    sql.execute_batch("DROP TABLE members").unwrap();
+    drop(sql);
+    for mut db in [
+        Store::read_only(&backup).unwrap(),
+        Store::open(&path).unwrap(),
+    ] {
+        let batch = db.delivery(&id).unwrap();
+        assert_eq!(batch.pending(), [4]);
+        let attempts = batch.attempts();
+        assert_eq!(attempts.len(), 3);
+        assert_eq!(attempts[0].file, Some(Outcome::Accepted));
+        assert_eq!(attempts[1].file, Some(Outcome::Unknown));
+        assert_eq!(attempts[1].calendar_label.as_deref(), Some("28 января"));
+        assert_eq!(attempts[2].outcome, Outcome::Rejected);
+        assert_eq!(batch.history().hearing().revisions().len(), 1);
+        assert!(batch.history().hearing().selected().is_some());
+    }
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+}

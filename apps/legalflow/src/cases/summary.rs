@@ -34,6 +34,13 @@ pub(super) struct Summary {
 }
 
 impl Case {
+    pub(super) fn as_of(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        self.kad
+            .success()
+            .max(self.mail.success())
+            .map_or(now, |last| now.max(last))
+    }
+
     pub(super) fn add_plan(
         &self,
         tx: &CaseSession<'_>,
@@ -41,11 +48,7 @@ impl Case {
         view: &mut Value,
     ) -> Result<()> {
         // Повторное открытие старого запроса показывает последнее состояние.
-        let now = self
-            .kad
-            .success()
-            .max(self.mail.success())
-            .map_or(now, |last| now.max(last));
+        let now = self.as_of(now);
         let mut plan = Vec::new();
         let mut review = Vec::new();
         for id in self.hearings(tx)? {
@@ -156,16 +159,15 @@ impl Case {
                 text.push_str("Время заседания требует сверки. ");
                 notifications::explain(&mut text, hearing, now);
             } else if hearing.status() == Status::Cancelled {
-                if let Some(&job) = tx.pending(&id)?.last()
-                    && let Some(title) = notifications::pending_details(hearing, &attempts, job, now)
-                {
-                    writeln!(text, "{title}")?;
-                    members.push((id, None));
-                    continue;
-                }
-                if !previous.is_empty() {
-                    text.push_str("Заседание отменено.\n");
-                }
+                let title = notifications::describe(
+                    &hearing.before_current_act(),
+                    &Status::Cancelled,
+                    &previous,
+                );
+                writeln!(text, "{title}")?;
+                notifications::explain(&mut text, hearing, now);
+                members.push((id, None));
+                continue;
             }
             for label in previous {
                 if hearing.order_warning().is_some()

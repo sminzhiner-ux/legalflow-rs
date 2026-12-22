@@ -1,5 +1,6 @@
 //! Чтение файла не удерживает SQLite. При записи проверяем привязку заново.
 use super::{Archive, Case, Request, Result};
+use crate::notifications::{Selection, authorized, select};
 use legalflow_hearings::Source;
 use legalflow_matching::pdf::{Document, Row, Text};
 use legalflow_matching::{History, Link};
@@ -141,7 +142,7 @@ impl Case {
         tx: &CaseSession<'_>,
         request: &Request,
     ) -> Result<()> {
-        let notify = request.chat.permitted();
+        let notify = authorized(tx, &request.chat)?;
         let at = request.as_of;
         let pending = |doc: &super::Document| {
             doc.error.is_none()
@@ -285,13 +286,15 @@ impl Case {
             return self.view(tx, request.as_of, false);
         }
         let updates = std::mem::take(&mut self.mail_updates);
-        if request.chat.permitted() {
+        if authorized(tx, &request.chat)? {
             let mut sent = BTreeSet::new();
             for id in self.hearings(tx)? {
-                if let Some(&job) = tx.pending(&id)?.last()
-                    && !matches!(tx.entry(&id, job)?, legalflow_matching::Entry::Edit(_))
-                    && self.delay(&tx.hearing(&id)?.0, request.as_of).is_none()
-                {
+                let Some(&job) = tx.pending(&id)?.last() else {
+                    continue;
+                };
+                let (history, attempts) = tx.hearing(&id)?;
+                let chosen = select(tx, &history, &attempts, job, request.as_of, true)?;
+                if matches!(chosen, Selection::Send(_)) {
                     sent.insert(id.hearing_id);
                 }
             }

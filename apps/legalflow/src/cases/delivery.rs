@@ -6,7 +6,29 @@ use crate::telegram::Telegram;
 use chrono::{DateTime, Utc};
 use legalflow_hearings::Identity;
 use legalflow_storage::{CaseSession, Outcome, Store};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Alert {
+    Pause(String),
+    Elapsed(String),
+}
+
+pub(super) fn service_history(store: &mut Store) -> Result<Value> {
+    let tx = store.case_session()?;
+    let history: Vec<_> = tx
+        .dispatches("")?
+        .into_iter()
+        .map(|d| {
+            json!({
+                "at":d.at, "text":d.body, "result":result(d.outcome),
+                "check":(d.outcome == Outcome::Unknown).then_some("Сверьте сообщение с чатом."),
+            })
+        })
+        .collect();
+    Ok(json!(history))
+}
 
 impl Case {
     pub(super) fn context(&self, hearing: Identity, as_of: DateTime<Utc>, chat: &Chat) -> Context {
@@ -63,8 +85,10 @@ impl Request {
         if owner(&tx, &self.chat)?.is_none() {
             return Ok(Vec::new());
         }
-        for message in tx.take_alerts()? {
-            tx.queue_notice("", Some(&message))?;
+        if let Some(start) = tx.paused_since()?
+            && !tx.take_alerts()?.is_empty()
+        {
+            tx.queue_notice("", Some(&serde_json::to_string(&Alert::Pause(start))?))?;
         }
         let jobs = tx.notices("")?;
         tx.finish()?;
@@ -77,7 +101,18 @@ impl Request {
             let Some(notice) = tx.notices("")?.into_iter().find(|n| n.id == job.id) else {
                 continue;
             };
-            let body = notice.body.ok_or("Нет текста предупреждения")?;
+            let data = notice.body.ok_or("Нет текста предупреждения")?;
+            let body = match serde_json::from_str(&data)? {
+                Alert::Pause(start) => {
+                    if tx.paused_since()?.as_ref() != Some(&start) {
+                        tx.dismiss(job.id)?;
+                        tx.finish()?;
+                        continue;
+                    }
+                    super::recovery::warning(&tx, self.as_of)?
+                }
+                Alert::Elapsed(text) => text,
+            };
             let dispatch = tx.begin_text(
                 "",
                 Some(job.id),
@@ -119,13 +154,17 @@ impl Request {
             return Ok(());
         };
         if !authorized(&tx, &self.chat)? {
-            *view = json!({"warning":"Нет разрешения на отправку."});
+            if owner(&tx, &self.chat)?.is_none() {
+                *view = super::denied();
+            }
             return Ok(());
         }
-        if case.mode.is_none()
-            || case.kad.success().max(case.mail.success()) > Some(self.as_of)
-            || view["superseded"] == true
-        {
+        let files = matches!(
+            self.action,
+            Action::Inbox | Action::MailFiles | Action::Documents
+        );
+        let now = case.as_of(self.as_of);
+        if case.mode.is_none() || files && now > self.as_of || view["superseded"] == true {
             return Ok(());
         }
         let notices = tx.notices(&link)?;
@@ -137,7 +176,7 @@ impl Request {
             let mut telegram = Telegram::default();
             let mut sender = Sender {
                 chat: &self.chat,
-                now: self.as_of,
+                now,
                 send: &mut |part| telegram.send(self.reply, part),
             };
             summary |= notice.body.is_none();
@@ -147,18 +186,14 @@ impl Request {
             }
         }
         if !summary {
-            let files = matches!(
-                self.action,
-                Action::Inbox | Action::MailFiles | Action::Documents
-            );
             for id in ids {
                 let mut telegram = Telegram::default();
                 let mut sender = Sender {
                     chat: &self.chat,
-                    now: self.as_of,
+                    now,
                     send: &mut |part| telegram.send(self.reply, part),
                 };
-                let context = case.context(id, self.as_of, &self.chat);
+                let context = case.context(id, now, &self.chat);
                 sender.deliver(store, &context, files)?;
                 if telegram.received() {
                     received.push(self.receipt(telegram.text, telegram.files));
@@ -213,8 +248,8 @@ impl Request {
         let files = members.iter().any(|(_, label)| label.is_some());
         sender.text(store, dispatch, &body, files)?;
         for (id, label) in members {
-            if label.is_some() {
-                sender.file(store, &id, Some(dispatch))?;
+            if label.is_some() && !sender.file(store, &id, Some(dispatch))? {
+                break;
             }
         }
         Ok(())

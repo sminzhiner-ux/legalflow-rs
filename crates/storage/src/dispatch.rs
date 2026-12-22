@@ -41,6 +41,12 @@ impl CaseSession<'_> {
         Ok(())
     }
 
+    pub fn dismiss(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("UPDATE notices SET pending=0 WHERE id=?1", [id])?;
+        Ok(())
+    }
+
     pub fn notices(&self, card: &str) -> Result<Vec<Notice>> {
         let mut stmt = self
             .0

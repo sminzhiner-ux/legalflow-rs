@@ -153,6 +153,7 @@ impl Request {
             return Ok(super::denied());
         }
         Ok(json!({
+            "service_delivery":super::delivery::service_history(&mut store)?,
             "cases":views, "calls":calls, "mail_log":mailbox.log, "review":review,
             "received":received, "mail_results":results,
         }))

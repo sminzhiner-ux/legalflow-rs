@@ -1,7 +1,7 @@
 //! Пауза принадлежит КАД целиком. В журнале хранится адресат проверки,
 //! в сообщении владельцу - только причина, этап, время и число пропусков.
 use super::schedule::{latest_round, stamp};
-use super::{Card, Case, Mode, Page, Receipt, Request, Result, valid_link, valid_number};
+use super::{Card, Case, Mode, Page, Request, Result, valid_link, valid_number};
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use legalflow_hearings::Source;
 use legalflow_kad::{Failure, Restriction};
@@ -165,7 +165,7 @@ impl Request {
         db: &Path,
         store: &mut Store,
         calls: &mut Vec<String>,
-        received: &mut Vec<Receipt>,
+        restored: &mut Vec<Value>,
     ) -> Result<()> {
         let tx = store.case_session()?;
         let Some(start) = tx.paused_since()? else {
@@ -192,7 +192,8 @@ impl Request {
         if target.temporary {
             for text in tx.take_alerts()? {
                 let result = format!("{text} Срок ожидания уже истёк.");
-                tx.queue_notice("", Some(&result))?;
+                let alert = super::delivery::Alert::Elapsed(result);
+                tx.queue_notice("", Some(&serde_json::to_string(&alert)?))?;
             }
             tx.resume(&start, &stamp(self.as_of))?;
             return tx.finish();
@@ -205,7 +206,7 @@ impl Request {
         tx.finish()?;
         if let Some(index) = target.pdf {
             if valid_link(&target.query)
-                && self.check_pdf(db, store, &start, &mut target, index, received)?
+                && self.check_pdf(db, store, &start, &mut target, index, restored)?
             {
                 calls.push("PDF".into());
             }
@@ -292,7 +293,7 @@ mod tests {
         let mut req: Request = serde_json::from_str(sample)?;
         req.action = Action::Schedule;
         req.restore = Some(start.parse()?);
-        let done = req.schedule(&db, &mut store)?;
+        let done = req.schedule(&db, &mut store, None)?;
         assert_eq!(done["calls"], json!(["Д-011/2030"]));
         assert!(done["paused_since"].is_null());
         assert_eq!(done["cases"], json!([]));
@@ -315,10 +316,10 @@ mod tests {
         req.restore = Some(start.parse()?);
         req.as_of = "2030-01-15T09:01:00Z".parse()?;
         req.query.clear();
-        let waiting = req.schedule(&db, &mut store)?;
+        let waiting = req.schedule(&db, &mut store, None)?;
         assert_eq!(waiting["paused_since"], start);
         req.query = view["link"].as_str().unwrap().into();
-        let done = req.schedule(&db, &mut store)?;
+        let done = req.schedule(&db, &mut store, None)?;
         assert!(done["paused_since"].is_null());
         assert_eq!(done["calls"], json!([req.query]));
 
@@ -336,7 +337,7 @@ mod tests {
         tx.defer_alert()?;
         tx.finish()?;
         req.as_of = "2030-01-15T10:11:00Z".parse()?;
-        let done = req.schedule(&db, &mut store)?;
+        let done = req.schedule(&db, &mut store, None)?;
         assert!(done["paused_since"].is_null());
         assert_eq!(done["received"].as_array().unwrap().len(), 1);
         assert!(req.alerts(&mut store)?.is_empty());

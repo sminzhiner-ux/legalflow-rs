@@ -4,7 +4,7 @@ use super::{Chat, Context, Result, invitations, message, pending_details};
 use crate::cases::output;
 use chrono::{DateTime, Utc};
 use legalflow_hearings::Identity;
-use legalflow_matching::Entry;
+use legalflow_matching::{Entry, History};
 use legalflow_storage::{Attempt, CaseSession, Outcome, Store};
 use serde_json::{Value, json};
 
@@ -29,9 +29,41 @@ pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
     let Some(policy) = tx.demo_access()? else {
         return Ok(None);
     };
-    Ok(serde_json::from_str::<Chat>(&policy).ok().filter(|current| {
-        chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient
-    }))
+    Ok(serde_json::from_str::<Chat>(&policy)
+        .ok()
+        .filter(|current| {
+            chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient
+        }))
+}
+
+pub enum Selection {
+    Wait,
+    Retire,
+    Send(String),
+}
+
+// Сведения из почтового вложения заменяют общую новость только тогда,
+// когда уже выбрано более точное сообщение.
+pub fn select(
+    tx: &CaseSession<'_>,
+    history: &History,
+    attempts: &[Attempt],
+    job: i64,
+    now: DateTime<Utc>,
+    files_only: bool,
+) -> Result<Selection> {
+    let hearing = history.hearing();
+    if output::delayed(tx, history, now)?
+        || files_only
+            && (matches!(tx.entry(hearing.identity(), job)?, Entry::Edit(_))
+                || history.records().any(|(r, _)| r.received_at > now))
+    {
+        return Ok(Selection::Wait);
+    }
+    Ok(match pending_details(hearing, attempts, job, now) {
+        Some(title) => Selection::Send(title),
+        None => Selection::Retire,
+    })
 }
 
 impl Sender<'_> {
@@ -62,21 +94,19 @@ impl Sender<'_> {
         }
         let Some(&job) = tx.pending(id)?.last() else {
             tx.finish()?;
-            return self.file(store, id, None);
+            self.file(store, id, None)?;
+            return Ok(());
         };
         let (history, attempts) = tx.hearing(id)?;
-        if output::delayed(&tx, &history, self.now)?
-            || files_only
-                && (matches!(tx.entry(id, job)?, Entry::Edit(_))
-                    || history.records().any(|(r, _)| r.received_at > self.now))
-        {
-            return Ok(());
-        }
-        let hearing = history.hearing();
-        let Some(title) = pending_details(hearing, &attempts, job, self.now) else {
-            tx.retire(id)?;
-            return tx.finish();
+        let title = match select(&tx, &history, &attempts, job, self.now, files_only)? {
+            Selection::Wait => return Ok(()),
+            Selection::Retire => {
+                tx.retire(id)?;
+                return tx.finish();
+            }
+            Selection::Send(title) => title,
         };
+        let hearing = history.hearing();
         let date = invitations::label(hearing, &attempts, self.now, |job| tx.history_at(id, job))?;
         let current = output::context(&tx, context)?;
         let body = message(current.as_ref().unwrap_or(context), hearing, &title);
@@ -96,14 +126,19 @@ impl Sender<'_> {
         Ok(())
     }
 
-    pub fn file(&mut self, store: &mut Store, id: &Identity, dispatch: Option<i64>) -> Result<()> {
+    pub fn file(
+        &mut self,
+        store: &mut Store,
+        id: &Identity,
+        dispatch: Option<i64>,
+    ) -> Result<bool> {
         let tx = store.case_session()?;
         if !authorized(&tx, self.chat)? || !tx.pending(id)?.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let (history, attempts) = tx.hearing(id)?;
         let Some(attempt) = attempts.last() else {
-            return Ok(());
+            return Ok(true);
         };
         if dispatch.is_some() && dispatch != attempt.dispatch
             || attempt.recipient != self.chat.recipient
@@ -112,25 +147,27 @@ impl Sender<'_> {
             || attempt.planned.is_none()
             || output::delayed(&tx, &history, self.now)?
         {
-            return Ok(());
+            return Ok(true);
         }
         let hearing = history.hearing();
         let Some(slot) = hearing.calendar_slot(self.now) else {
-            return Ok(());
+            return Ok(true);
         };
         let original = tx.history_at(id, attempt.job)?;
         if invitations::changed(hearing, original.hearing(), slot.start, self.now) {
-            return Ok(());
+            return Ok(true);
         }
         let Some(file) = hearing.calendar(self.now) else {
-            return Ok(());
+            return Ok(true);
         };
         let call = tx.begin_file(attempt.id, &self.now.to_rfc3339(), &slot.label())?;
         tx.finish()?;
         if let Some(reply) = (self.send)(Part::File(&file)) {
             store.case_session()?.file_reply(call, reply)?;
+            Ok(true)
+        } else {
+            Ok(false)
         }
-        Ok(())
     }
 }
 

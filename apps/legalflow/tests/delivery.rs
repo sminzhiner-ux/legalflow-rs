@@ -291,3 +291,43 @@ fn manual_time_keeps_both_dates_of_an_unsent_move() {
     assert!(text.contains("28.01.2030 11:00"), "{text}");
     assert!(text.contains("перенесено") && text.contains("юристом"));
 }
+
+#[test]
+fn file_retry_keeps_accepted_text_and_uses_the_new_room() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = example("telegram");
+    run(dir, "replay", &example("outage"));
+    let partial = deliver(dir, &input, "file_rejected");
+    assert!(only(&partial)["ics"].is_null());
+    assert_eq!(partial["attempts"][0]["text"], "Принято");
+    assert_eq!(partial["attempts"][0]["file"], "Временный отказ");
+    let mut mail = example("recovered");
+    mail["checks"][0]["reports"][0]["decision"]["room"] = json!("зал 17");
+    run(dir, "replay", &mail);
+    let retry = deliver(dir, &input, "accepted");
+    assert_eq!(only(&retry)["text"], "");
+    assert!(only(&retry)["ics"].as_str().unwrap().contains("зал 17"));
+    assert_eq!(retry["attempts"].as_array().unwrap().len(), 1);
+    let calls = retry["attempts"][0]["files"].as_array().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["result"], "Временный отказ");
+    assert_eq!(calls[1]["result"], "Принято");
+    assert_eq!(deliver(dir, &input, "accepted")["received"], json!([]));
+}
+
+#[test]
+fn unknown_text_stays_visible_without_a_spurious_file_or_automatic_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = example("telegram");
+    run(dir, "replay", &example("outage"));
+    let first = deliver(dir, &input, "text_lost");
+    assert!(only(&first)["ics"].is_null());
+    let next = deliver(dir, &input, "accepted");
+    assert_eq!(next["received"], json!([]));
+    let entry = &next["attempts"][0];
+    assert_eq!(entry["text"], "Результат неизвестен");
+    assert!(entry["file"].is_null());
+    assert!(entry["check"].as_str().unwrap().contains("сообщение"));
+}

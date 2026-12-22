@@ -243,6 +243,7 @@ impl Request {
         json!({"prompt": prompt, "choices": choices})
     }
 
+    #[cfg(test)]
     fn process(
         &self,
         store: &mut Store,
@@ -252,6 +253,7 @@ impl Request {
     ) -> Result<Value> {
         let mut view = self.accept_source(store, calls, read)?;
         self.dispatch(store, &mut view, received)?;
+        received.extend(self.alerts(store)?);
         Ok(view)
     }
 
@@ -512,7 +514,7 @@ impl Case {
             self.profile = profile;
         }
         self.reconcile_pdfs(tx, req)?;
-        if !req.chat.permitted() {
+        if !crate::notifications::authorized(tx, &req.chat)? {
             self.mail_updates.clear();
             for id in self.hearings(tx)? {
                 tx.retire(&id)?;
@@ -609,28 +611,31 @@ pub fn run(
     } else if !schedule && !number && !public && !valid_link(&req.query) {
         json!({"warning": "Проверьте номер или ссылку на карточку КАД."})
     } else {
-        let (mut store, _guard) = req
+        let (mut store, guard) = req
             .open_source(db)
             .map_err(|_| "Не удалось открыть базу. Для сайта КАД нужна отдельная база.")?;
         if !req.can_view(&mut store) {
             return Ok(denied().to_string());
         }
-        let view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
+        let mut view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
             json!({"warning": "Время запроса раньше восстановления доступа к КАД."})
         } else if req.action == Action::Documents {
+            drop(guard);
             req.download(db, &mut store, &mut calls, &mut received, None)
                 .map_err(|_| "Не удалось завершить загрузку актов.")?
         } else {
             let mut view = if schedule {
-                req.schedule(db, &mut store)
+                req.schedule(db, &mut store, guard)
                     .map_err(|_| "Не удалось завершить обход. Проверьте историю и очередь.")?
             } else {
-                req.process(&mut store, &mut calls, &mut received, |db| {
-                    req.lookup(db, &req.query)
-                })
-                .map_err(|_| "Не удалось обработать дело. Проверьте историю и очередь.")?
+                let mut view = req
+                    .accept_source(&mut store, &mut calls, |db| req.lookup(db, &req.query))
+                    .map_err(|_| "Не удалось обработать дело. Проверьте историю и очередь.")?;
+                drop(guard);
+                req.dispatch(&mut store, &mut view, &mut received)
+                    .map_err(|_| "Не удалось завершить доставку. Проверьте историю попыток.")?;
+                view
             };
-            drop(_guard);
             req.start_downloads(db, &mut store, &mut view);
             view
         };
@@ -639,6 +644,8 @@ pub fn run(
                 .alerts(&mut store)
                 .map_err(|_| "Проверьте журнал КАД.")?;
         }
+        view["service_delivery"] = delivery::service_history(&mut store)
+            .map_err(|_| "Не удалось открыть историю предупреждений.")?;
         if !req.can_view(&mut store) {
             return Ok(denied().to_string());
         }

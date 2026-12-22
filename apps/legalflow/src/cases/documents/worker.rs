@@ -74,6 +74,7 @@ impl Request {
                     }
                 }
             }
+            case.put(&tx)?;
             let mut view = case.finish_files(&tx, self)?;
             if lock.is_err() {
                 view["archive_error"] = json!("Не удалось начать получение оригиналов.");
@@ -83,6 +84,7 @@ impl Request {
                 view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
             }
             tx.finish()?;
+            drop(lock);
             self.dispatch(store, &mut view, received)?;
             return Ok(view);
         }
@@ -182,14 +184,16 @@ impl Request {
                 }
             }
         }
-        self.complete_files(store, &batch, received, None)
+        let mut view = self.complete_files(store, &batch, None)?;
+        drop(lock);
+        self.dispatch(store, &mut view, received)?;
+        Ok(view)
     }
 
     fn complete_files(
         &self,
         store: &mut Store,
         batch: &Batch,
-        received: &mut Vec<Receipt>,
         recovery: Option<(&str, usize)>,
     ) -> Result<Value> {
         let tx = store.case_session()?;
@@ -221,7 +225,6 @@ impl Request {
             view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
         }
         tx.finish()?;
-        self.dispatch(store, &mut view, received)?;
         Ok(view)
     }
 
@@ -234,7 +237,7 @@ impl Request {
         start: &str,
         target: &mut recovery::Recovery,
         index: usize,
-        received: &mut Vec<Receipt>,
+        restored: &mut Vec<Value>,
     ) -> Result<bool> {
         let Some(_lock) = exclusive(db, false)? else {
             return Ok(false);
@@ -310,7 +313,7 @@ impl Request {
                 Err(Failure::Unavailable(_)) => return Ok(true),
             }
         }
-        request.complete_files(store, &batch, received, Some((start, index)))?;
+        restored.push(request.complete_files(store, &batch, Some((start, index)))?);
         Ok(called)
     }
 

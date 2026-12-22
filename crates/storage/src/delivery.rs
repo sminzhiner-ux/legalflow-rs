@@ -61,14 +61,21 @@ pub(super) fn pending(db: &Connection, key: &str) -> Result<Vec<i64>> {
 pub(super) fn attempts(db: &Connection, key: &str) -> Result<Vec<Attempt>> {
     let mut attempts = Vec::new();
     {
-        let mut statement = db.prepare(
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let sql = if version < 14 {
+            "SELECT a.id,a.report_id,a.recipient,a.attempted_at,a.summary,
+                    a.calendar_label,a.outcome,NULL,NULL,NULL
+             FROM attempts a JOIN reports r ON r.id=a.report_id
+             WHERE r.hearing=?1 ORDER BY a.id"
+        } else {
             "SELECT a.id, a.report_id, a.recipient, a.attempted_at, a.summary,
                     a.calendar_label, a.outcome, m.planned, m.dispatch,
                     (SELECT outcome FROM file_calls WHERE attempt=a.id ORDER BY id DESC LIMIT 1)
              FROM attempts a JOIN reports r ON r.id=a.report_id
              LEFT JOIN members m ON m.attempt=a.id
-             WHERE r.hearing=?1 ORDER BY a.id",
-        )?;
+             WHERE r.hearing=?1 ORDER BY a.id"
+        };
+        let mut statement = db.prepare(sql)?;
         let mut rows = statement.query([key])?;
         while let Some(row) = rows.next()? {
             let outcome = Outcome::read(row.get(6)?)?;
