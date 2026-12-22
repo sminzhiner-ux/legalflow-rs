@@ -1,10 +1,10 @@
 //! Один исполнитель команд на установку. До подтверждения позиции храним
 //! действие, до обращения в сеть - неопределённый исход. Тексты чата не нужны.
 use super::{Action, Card, Case, Mode, Request, Result};
-use crate::notifications::{Part, authorized};
+use crate::notifications::{Part, Sender, authorized, result};
 use crate::telegram::api::Api;
 use chrono::{DateTime, Utc};
-use legalflow_hearings::Identity;
+use legalflow_hearings::{Identity, Status};
 use legalflow_storage::{CaseSession, Outcome, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 #[serde(deny_unknown_fields)]
 struct Policy {
     owner: i64,
-    private_chat: Option<i64>,
+    private_chat: i64,
     since: i64,
     cases: BTreeMap<String, Grant>,
 }
@@ -41,22 +41,25 @@ impl Policy {
     }
 
     fn bound(&self) -> bool {
-        self.private_chat == Some(self.owner)
+        self.private_chat == self.owner
     }
 
     fn allows(&self, link: &str, automatic: bool) -> bool {
         self.bound()
             && (link.is_empty()
-                || self.cases.get(link).is_some_and(|g| !automatic || g.subscribed))
+                || self
+                    .cases
+                    .get(link)
+                    .is_some_and(|g| !automatic || g.subscribed))
     }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 enum Command {
     Open,
-    Party(String),
+    Party(super::card::Party),
     Set(Mode),
-    Calendar(Identity),
+    Calendar(Identity, String),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -67,12 +70,30 @@ struct Task {
 
 #[derive(Default, Serialize, Deserialize)]
 struct State {
+    mock: bool,
+    used: BTreeMap<String, String>,
+    requests: Vec<Value>,
     offset: i64,
     serial: u64,
     policy: Option<Policy>,
     buttons: BTreeMap<String, Task>,
     pending: Option<Task>,
     uncertain: bool,
+}
+
+pub(super) fn reserve(db: &mut Store, mock: bool) -> Result<()> {
+    let tx = db.case_session()?;
+    if tx.telegram()?.is_none() {
+        let state = State {
+            mock,
+            ..State::default()
+        };
+        return state.save(tx);
+    }
+    if State::load(&tx)?.mock != mock {
+        return Err("Используйте отдельную базу для проверки Telegram.".into());
+    }
+    Ok(())
 }
 
 impl State {
@@ -90,8 +111,18 @@ impl State {
 
     fn button(&mut self, link: &str, label: &str, command: Command) -> Value {
         self.serial += 1;
-        let key = format!("lf40:{}:{}", self.policy.as_ref().unwrap().since, self.serial);
-        self.buttons.insert(key.clone(), Task { link: link.into(), command });
+        let key = format!(
+            "lf40:{}:{}",
+            self.policy.as_ref().unwrap().since,
+            self.serial
+        );
+        self.buttons.insert(
+            key.clone(),
+            Task {
+                link: link.into(),
+                command,
+            },
+        );
         json!([{"text":label, "callback_data":key}])
     }
 
@@ -109,7 +140,8 @@ impl State {
                 && let Some(slot) = history.hearing().calendar_slot(now)
             {
                 let label = format!("В календарь · {}", slot.label());
-                rows.push(self.button(&link, &label, Command::Calendar(id)));
+                let action = Command::Calendar(id, String::new());
+                rows.push(self.button(&link, &label, action));
             }
         }
         Ok(rows)
@@ -124,7 +156,8 @@ impl State {
                 !policy.allows(link, false)
                     || !old.bound()
                     || old.since != policy.since
-                    || old.cases.get(link).map(|g| g.since) != policy.cases.get(link).map(|g| g.since)
+                    || old.cases.get(link).map(|g| g.since)
+                        != policy.cases.get(link).map(|g| g.since)
             };
             self.buttons.retain(|_, task| !changed(&task.link));
             if self.pending.as_ref().is_some_and(|t| changed(&t.link)) {
@@ -172,7 +205,7 @@ impl State {
             return None;
         }
         let date = msg["date"].as_i64()?;
-        if date < policy.since {
+        if date < policy.since || date > req.as_of.timestamp() {
             return None;
         }
         if callback.is_object() {
@@ -181,10 +214,14 @@ impl State {
             if date < policy.cases.get(&task.link)?.since {
                 return None;
             }
-            let selected = self.buttons.remove(key)?;
-            if !matches!(selected.command, Command::Calendar(_)) {
-                self.clear_menu(&selected.link);
+            if let Command::Calendar(id, _) = &task.command {
+                return Some(Task {
+                    link: task.link.clone(),
+                    command: Command::Calendar(id.clone(), key.into()),
+                });
             }
+            let selected = self.buttons.remove(key)?;
+            self.clear_menu(&selected.link);
             return Some(selected);
         }
         let query = msg["text"].as_str()?.strip_prefix("/lf40 ")?.trim();
@@ -198,17 +235,23 @@ impl State {
                 .then_some(link)
         });
         let link = matches.next()?;
-        matches.next().is_none().then_some(Task { link, command: Command::Open })
+        matches.next().is_none().then_some(Task {
+            link,
+            command: Command::Open,
+        })
     }
 
     fn clear_menu(&mut self, link: &str) {
-        self.buttons.retain(|_, t| t.link != link || matches!(t.command, Command::Calendar(_)));
+        self.buttons
+            .retain(|_, t| t.link != link || matches!(t.command, Command::Calendar(..)));
     }
 }
 
 #[derive(Clone)]
 pub(super) struct Channel {
     db: PathBuf,
+    source: PathBuf,
+    now: DateTime<Utc>,
     path: PathBuf,
     policy: Policy,
     api: Api,
@@ -216,7 +259,15 @@ pub(super) struct Channel {
 
 impl Channel {
     fn current(&self, link: &str, automatic: bool) -> bool {
-        self.policy.allows(link, automatic)
+        let at = self.now.timestamp();
+        let Ok(req) = Request::settings(&self.source, self.now, None) else {
+            return false;
+        };
+        req.chat.owner_channel()
+            && (!automatic || link.is_empty() || req.chat.permitted())
+            && self.policy.since <= at
+            && self.policy.cases.get(link).is_none_or(|g| g.since <= at)
+            && self.policy.allows(link, automatic)
             && Policy::read(&self.path).is_ok_and(|p| p == self.policy)
     }
 
@@ -246,6 +297,79 @@ impl Channel {
 }
 
 impl State {
+    fn requested(
+        &mut self,
+        db: &mut Store,
+        req: &Request,
+        channel: &Channel,
+        task: &Task,
+        id: &Identity,
+        key: &str,
+    ) -> Result<()> {
+        let tx = db.case_session()?;
+        let link = &task.link;
+        let case = Case::read(&tx, link)?.ok_or("Дело недоступно")?;
+        let (history, attempts) = tx.hearing(id)?;
+        let hearing = history.hearing();
+        let now = req.as_of;
+        let delayed = case.as_of(now) > now || case.delay(&history, now).is_some();
+        let file = if delayed { None } else { hearing.calendar(now) };
+        let label = if file.is_some() {
+            hearing
+                .calendar_slot(now)
+                .map(|s| s.label())
+                .unwrap_or_default()
+        } else if !delayed && hearing.status() == Status::Cancelled {
+            "Заседание отменено. Проверьте прежнюю запись в календаре.".into()
+        } else {
+            "Сейчас нет подтверждённой даты для календаря.".into()
+        };
+        self.pending = None;
+        if self.used.get(key) == Some(&label) {
+            return self.save(tx);
+        }
+        self.used.insert(key.into(), label.clone());
+        // Если очередь ещё должна выдать эту версию, кнопка использует
+        // ту же попытку. Отказ или потеря ответа останутся в file_calls.
+        let sender = Sender {
+            chat: &req.chat,
+            now,
+            delayed: None,
+            send: &mut |_| None,
+        };
+        if file.is_some()
+            && channel.policy.allows(link, true)
+            && authorized(&tx, &req.chat)?
+            && (sender.waiting_file(&tx, &history, &attempts)?.is_some()
+                || !tx.pending(id)?.is_empty())
+        {
+            return self.save(tx);
+        }
+        let prior = self.uncertain;
+        self.uncertain = true;
+        let index = self.requests.len();
+        self.requests.push(json!({
+            "hearing":id,"at":now,"label":label,"file":file.is_some(),
+            "result":result(Outcome::Unknown)
+        }));
+        self.save(tx)?;
+        let chat = channel.policy.owner;
+        let outcome = if !channel.current(link, false) || !req.can_view(db) {
+            Outcome::Rejected
+        } else if let Some(data) = file {
+            channel.api.file(chat, &data)
+        } else {
+            channel.api.text(chat, &label, Vec::new())
+        };
+        self.requests[index]["result"] = json!(result(outcome));
+        self.uncertain = prior || outcome == Outcome::Unknown;
+        if outcome == Outcome::Rejected {
+            self.used.remove(key);
+            self.pending = Some(task.clone());
+        }
+        self.save(db.case_session()?)
+    }
+
     fn perform(&mut self, db: &mut Store, req: &Request, channel: &Channel) -> Result<()> {
         let Some(task) = self.pending.clone() else {
             return Ok(());
@@ -255,70 +379,70 @@ impl State {
             return Err("Нет доступа.".into());
         }
         let mut rows = Vec::new();
-        let mut file = None;
-        let body = if let Command::Calendar(id) = &task.command {
-            let tx = db.case_session()?;
-            if let Some(case) = Case::read(&tx, link)? {
-                let (history, _) = tx.hearing(id)?;
-                if case.as_of(req.as_of) == req.as_of && case.delay(&history, req.as_of).is_none() {
-                    file = history.hearing().calendar(req.as_of);
+        if let Command::Calendar(id, key) = &task.command {
+            return self.requested(db, req, channel, &task, id, key);
+        }
+        let mut open = req.clone();
+        open.query = link.clone();
+        open.mode = None;
+        open.client = None;
+        open.action = match &task.command {
+            Command::Party(party) => {
+                let matching = req.cards.iter().flatten().any(|raw| {
+                    Card::deserialize(raw).is_ok_and(|card| {
+                        card.profile.link() == *link && card.profile.parties.contains(party)
+                    })
+                });
+                if matching {
+                    open.client = Some(party.id.clone());
                 }
+                Action::Open
             }
-            "Сейчас нет подтверждённой даты для календаря.".to_string()
-        } else {
-            let mut open = req.clone();
-            open.query = link.clone();
-            open.mode = None;
-            open.client = None;
-            open.action = match &task.command {
-                Command::Party(id) => {
-                    open.client = Some(id.clone());
-                    Action::Open
-                }
-                Command::Set(Mode::Monitor) => Action::Monitor,
-                Command::Set(Mode::MailOnly) => Action::Stop,
-                _ => Action::Open,
+            Command::Set(Mode::Monitor) => Action::Monitor,
+            Command::Set(Mode::MailOnly) => Action::Stop,
+            _ => Action::Open,
+        };
+        let view = open.accept_source(db, &mut Vec::new(), |_| unreachable!())?;
+        let tx = db.case_session()?;
+        self.clear_menu(link);
+        let body = if let Some(prompt) = view["prompt"].as_str() {
+            for p in view["parties"].as_array().into_iter().flatten() {
+                let party = serde_json::from_value::<super::card::Party>(p.clone())?;
+                let label = format!("{} · {}", party.name, party.role);
+                rows.push(self.button(link, &label, Command::Party(party)));
+            }
+            format!("{} · {}\n{prompt}", view["number"], view["title"])
+        } else if let Some(case) = Case::read(&tx, link)? {
+            if matches!(task.command, Command::Set(Mode::Monitor))
+                && case.mode == Some(Mode::Monitor)
+                && tx.notices(link)?.iter().any(|n| n.body.is_none())
+                && channel.policy.allows(link, true)
+                && authorized(&tx, &req.chat)?
+            {
+                // Первая сводка уже в общей очереди. Не дублируем её ответом.
+                self.pending = None;
+                return self.save(tx);
+            }
+            let mode = match case.mode {
+                Some(Mode::Monitor) => "Дело на контроле",
+                Some(Mode::MailOnly) => "Только почта",
+                None => "Выберите режим",
             };
-            let view = open.accept_source(db, &mut Vec::new(), |_| unreachable!())?;
-            let tx = db.case_session()?;
-            self.clear_menu(link);
-            if let Some(prompt) = view["prompt"].as_str() {
-                for p in view["parties"].as_array().into_iter().flatten() {
-                    let party = serde_json::from_value::<super::card::Party>(p.clone())?;
-                    let label = format!("{} · {}", party.name, party.role);
-                    rows.push(self.button(link, &label, Command::Party(party.id)));
-                }
-                format!("{} · {}\n{prompt}", view["number"], view["title"])
-            } else if let Some(case) = Case::read(&tx, link)? {
-                if matches!(task.command, Command::Set(Mode::Monitor))
-                    && case.mode == Some(Mode::Monitor)
-                    && tx.notices(link)?.iter().any(|n| n.body.is_none())
-                    && channel.policy.allows(link, true)
-                    && authorized(&tx, &req.chat)?
-                {
-                    // Первая сводка уже в общей очереди. Не дублируем её ответом.
-                    self.pending = None;
-                    return self.save(tx);
-                }
-                let mode = match case.mode {
-                    Some(Mode::Monitor) => "Дело на контроле",
-                    Some(Mode::MailOnly) => "Только почта",
-                    None => "Выберите режим",
-                };
-                if case.mode != Some(Mode::Monitor) {
-                    rows.push(self.button(link, "Взять на контроль", Command::Set(Mode::Monitor)));
-                }
-                if case.mode != Some(Mode::MailOnly) {
-                    rows.push(self.button(link, "Только почта", Command::Set(Mode::MailOnly)));
-                }
-                rows.extend(self.calendar(&tx, &case, req.as_of)?);
-                let summary = case.summary(&tx, req.as_of)?.body;
-                let details = summary.split_once('\n').map_or("", |(_, text)| text);
-                let warning = view["warning"].as_str().unwrap_or_default();
-                format!("{mode}\n{details}{warning}")
-            } else {
-                "Проверьте реквизиты дела и доступность карточки.".into()
+            if case.mode != Some(Mode::Monitor) {
+                let monitor = Command::Set(Mode::Monitor);
+                rows.push(self.button(link, "Взять на контроль", monitor));
             }
+            if case.mode != Some(Mode::MailOnly) {
+                let mail = Command::Set(Mode::MailOnly);
+                rows.push(self.button(link, "Только почта", mail));
+            }
+            rows.extend(self.calendar(&tx, &case, req.as_of)?);
+            let summary = case.summary(&tx, req.as_of)?.body;
+            let details = summary.split_once('\n').map_or("", |(_, text)| text);
+            let warning = view["warning"].as_str().unwrap_or_default();
+            format!("{mode}\n{details}{warning}")
+        } else {
+            "Проверьте реквизиты дела и доступность карточки.".into()
         };
 
         let prior = self.uncertain;
@@ -327,8 +451,6 @@ impl State {
         self.save(db.case_session()?)?;
         let outcome = if !req.can_view(db) || !channel.current(link, false) {
             Outcome::Rejected
-        } else if let Some(file) = file {
-            channel.api.file(channel.policy.owner, &file)
         } else {
             channel.api.text(channel.policy.owner, &body, rows)
         };
@@ -343,37 +465,16 @@ impl State {
 impl Channel {
     fn cycle(&self, source: &Path, now: DateTime<Utc>, stop: &AtomicBool) -> Result<bool> {
         let mut req = Request::settings(source, now, None)?;
+        req.chat.network = true;
         req.delayed = None;
         let mut db = Store::open(&self.db)?;
         let mut state = State::load(&db.case_session()?)?;
         state.synchronize(db.case_session()?, &self.policy)?;
-        if !self.policy.bound() || !req.can_view(&mut db) {
+        if !self.current("", false) || !req.can_view(&mut db) {
             return Err("Нет привязки.".into());
         }
-        state.perform(&mut db, &req, self)?;
-        let mut poll_failed = false;
-        if state.pending.is_none() && !stop.load(Ordering::Relaxed) {
-            let updates = self.api.updates(state.offset);
-            poll_failed = updates.is_none();
-            for update in updates.into_iter().flatten() {
-                if stop.load(Ordering::Relaxed) || !self.current("", false) {
-                    break;
-                }
-                let id = update["update_id"].as_i64().ok_or("Нет номера обновления")?;
-                if id < state.offset {
-                    continue;
-                }
-                state.pending = state.incoming(&update, &self.policy, &req);
-                state.offset = id.checked_add(1).ok_or("Проверьте позицию")?;
-                state.save(db.case_session()?)?;
-                if let Some(key) = update["callback_query"]["id"].as_str() {
-                    self.api.answer(key);
-                }
-                state.perform(&mut db, &req, self)?;
-                if state.pending.is_some() {
-                    break;
-                }
-            }
+        if self.commands(&mut db, &req, &mut state, stop).is_err() {
+            eprintln!("Команда отложена. Проверьте доступ и сведения дела.");
         }
         req.network = Some(self.clone());
         let links = db.case_session()?.keys()?;
@@ -382,16 +483,56 @@ impl Channel {
                 break;
             }
             if self.current(&link, true) {
-                req.dispatch(&mut db, &mut json!({"link":link}), &mut Vec::new())?;
+                let mut view = json!({"link":link});
+                if req.dispatch(&mut db, &mut view, &mut Vec::new()).is_err() {
+                    eprintln!("Проверьте очередь доставки дела.");
+                }
             }
         }
         if !stop.load(Ordering::Relaxed) && self.current("", false) {
             req.alerts(&mut db)?;
         }
+        Ok(state.uncertain || db.case_session()?.uncertain()?)
+    }
+
+    fn commands(
+        &self,
+        db: &mut Store,
+        req: &Request,
+        state: &mut State,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        state.perform(db, req, self)?;
+        let mut poll_failed = false;
+        if state.pending.is_none() && !stop.load(Ordering::Relaxed) {
+            let updates = self.api.updates(state.offset);
+            poll_failed = updates.is_none();
+            for update in updates.into_iter().flatten() {
+                if stop.load(Ordering::Relaxed) || !self.current("", false) {
+                    break;
+                }
+                let id = update["update_id"]
+                    .as_i64()
+                    .ok_or("Нет номера обновления")?;
+                if id < state.offset {
+                    continue;
+                }
+                state.pending = state.incoming(&update, &self.policy, req);
+                state.offset = id.checked_add(1).ok_or("Проверьте позицию")?;
+                state.save(db.case_session()?)?;
+                if let Some(key) = update["callback_query"]["id"].as_str() {
+                    self.api.answer(key);
+                }
+                state.perform(db, req, self)?;
+                if state.pending.is_some() {
+                    break;
+                }
+            }
+        }
         if poll_failed {
             eprintln!("Проверьте связь с Telegram и получение команд.");
         }
-        Ok(state.uncertain || db.case_session()?.uncertain()?)
+        Ok(())
     }
 }
 
@@ -411,6 +552,8 @@ pub(super) fn listen(
         let result = Policy::read(path).and_then(|policy| {
             let channel = Channel {
                 db: db.into(),
+                source: source.into(),
+                now,
                 path: path.into(),
                 policy,
                 api: api.clone(),

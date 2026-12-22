@@ -51,6 +51,9 @@ impl Chat {
 }
 
 pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
+    if tx.telegram()?.is_some() != chat.network {
+        return Ok(None);
+    }
     Ok(policy(tx)?.filter(|current| {
         chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient
     }))

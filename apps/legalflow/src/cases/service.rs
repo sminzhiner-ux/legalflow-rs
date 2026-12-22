@@ -57,6 +57,7 @@ impl Service<'_> {
 
     fn tick(&mut self, now: Time, restore: Option<Time>) -> Result<(Value, Time)> {
         let mut req = Request::settings(self.source, now, restore)?;
+        req.chat.network = self.bot.is_some();
         let tx = self.store.case_session()?;
         if !req.chat.can_collect(&tx)? {
             return Err("Нет доступа.".into());
@@ -208,13 +209,16 @@ pub(crate) fn run(
         .open(path)?;
     lock.try_lock()?;
     let stopping = Arc::new(AtomicBool::new(false));
-    if bot.is_none() && store.case_session()?.telegram()?.is_some() {
+    if let Some((_, port)) = bot {
+        super::bot::reserve(&mut store, port.is_some())?;
+    } else if store.case_session()?.telegram()?.is_some() {
         return Err("Для базы бота нужна настройка Telegram.".into());
     }
     std::thread::scope(|scope| {
         let (send, receive) = mpsc::channel();
         let worker = if let Some((path, port)) = bot {
-            let api = crate::telegram::api::Api::new(port).ok_or("Проверьте настройки Telegram.")?;
+            let api =
+                crate::telegram::api::Api::new(port).ok_or("Проверьте настройки Telegram.")?;
             let stop = stopping.clone();
             Some(scope.spawn(move || {
                 super::bot::listen(source, db, path, api, receive, stop, controlled);

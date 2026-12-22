@@ -50,12 +50,20 @@ fn reply(mut socket: TcpStream, data: Value) {
 }
 
 fn accepted(socket: TcpStream) {
-    reply(socket, json!({"ok":true,"result":{"message_id":1,"chat":{"id":17}}}));
+    reply(
+        socket,
+        json!({"ok":true,"result":{"message_id":1,"chat":{"id":17}}}),
+    );
 }
 
 fn key(message: &Value, label: &str) -> String {
-    let rows = message["reply_markup"]["inline_keyboard"].as_array().unwrap();
-    let row = rows.iter().find(|r| r[0]["text"].as_str().unwrap().contains(label)).unwrap();
+    let rows = message["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r[0]["text"].as_str().unwrap().contains(label))
+        .unwrap();
     row[0]["callback_data"].as_str().unwrap().into()
 }
 
@@ -67,8 +75,16 @@ impl Service {
         let mut child = Command::new(env!("CARGO_BIN_EXE_legalflow"))
             .current_dir(&root)
             .args([
-                "service", "source", "--db", "db", "--mail-dir", "mail",
-                "--clock-stdin", "--telegram-mock", "rights", &port,
+                "service",
+                "source",
+                "--db",
+                "db",
+                "--mail-dir",
+                "mail",
+                "--clock-stdin",
+                "--telegram-mock",
+                "rights",
+                &port,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -84,7 +100,12 @@ impl Service {
                 }
             }
         });
-        Self { root, child, server, reports }
+        Self {
+            root,
+            child,
+            server,
+            reports,
+        }
     }
 
     fn report(&self) -> Value {
@@ -127,7 +148,10 @@ impl Service {
         let mut input = BufReader::new(socket);
         let mut line = String::new();
         input.read_line(&mut line).unwrap();
-        assert!(line.starts_with(&format!("POST /botExample/{method} ")), "{method}");
+        assert!(
+            line.starts_with(&format!("POST /botExample/{method} ")),
+            "{method}"
+        );
         let mut len = 0;
         loop {
             line.clear();
@@ -147,11 +171,16 @@ impl Service {
     fn updates(&self, events: Value) -> i64 {
         let (socket, body) = self.request("getUpdates");
         reply(socket, json!({"ok":true,"result":events}));
-        serde_json::from_str::<Value>(&body).unwrap()["offset"].as_i64().unwrap()
+        serde_json::from_str::<Value>(&body).unwrap()["offset"]
+            .as_i64()
+            .unwrap()
     }
 
     fn answer(&self) {
-        reply(self.request("answerCallbackQuery").0, json!({"ok":true,"result":true}));
+        reply(
+            self.request("answerCallbackQuery").0,
+            json!({"ok":true,"result":true}),
+        );
     }
 
     fn text(&self) -> Value {
@@ -208,7 +237,13 @@ fn prepare(tmp: &tempfile::TempDir) -> (Service, String) {
     group["message"]["chat"]["type"] = json!("group");
     let mut old = command(3, LINK);
     old["message"]["date"] = json!(99);
-    bot.updates(json!([stranger,group,old,button(4,"monitor"),command(5,"Д-011/2030")]));
+    bot.updates(json!([
+        stranger,
+        group,
+        old,
+        button(4, "monitor"),
+        command(5, "Д-011/2030")
+    ]));
     bot.answer();
     let party = key(&bot.text(), "Ромашка");
     bot.done();
@@ -226,7 +261,7 @@ fn monitor(tmp: &tempfile::TempDir) -> (Service, String, String) {
     let file = bot.file("DTSTART:20300128T070000Z");
     bot.done();
     bot.tick(EARLY);
-    assert_eq!(bot.updates(json!([button(7,&mode),button(8,&mode)])), 8);
+    assert_eq!(bot.updates(json!([button(7, &mode), button(8, &mode)])), 8);
     bot.answer();
     bot.done();
     (bot, key(&summary, "В календарь"), file)
@@ -255,19 +290,24 @@ fn move_once_and_request_current_file_from_the_first_message() {
     let mut letters = Vec::new();
     for id in [2, 4] {
         for ext in ["txt", "headers"] {
-            fs::copy(source.join(format!("2.{ext}")), mail.join(format!("{id}.{ext}"))).unwrap();
+            fs::copy(
+                source.join(format!("2.{ext}")),
+                mail.join(format!("{id}.{ext}")),
+            )
+            .unwrap();
         }
-        letters.push(json!({"uid":id,"from":"guard@arbitr.ru","dkim":"arbitr.ru","received_at":NOON}));
+        letters
+            .push(json!({"uid":id,"from":"guard@arbitr.ru","dkim":"arbitr.ru","received_at":NOON}));
     }
     fs::write(mail.join("inbox.json"), json!(letters).to_string()).unwrap();
     bot.tick("2030-01-15T09:10:00Z");
-    bot.updates(json!([button(9,&calendar),button(10,&calendar)]));
+    bot.updates(json!([button(9, &calendar), button(10, &calendar)]));
     bot.answer();
     bot.file("DTSTART:20300130T080000Z");
     bot.answer();
     bot.done();
     bot.tick("2030-01-15T09:11:00Z");
-    bot.updates(json!([command(11,LINK)]));
+    bot.updates(json!([command(11, LINK)]));
     let card = bot.text();
     assert!(card["text"].as_str().unwrap().contains("Дело на контроле"));
     bot.done();
@@ -277,7 +317,12 @@ fn move_once_and_request_current_file_from_the_first_message() {
     assert_eq!(tx.mail_receipts().unwrap().len(), 2);
     let (history, _) = tx.hearing(&identity()).unwrap();
     let slot = history.hearing().upcoming(NOON.parse().unwrap()).unwrap();
-    assert_eq!(slot.start, "2030-01-30T08:00:00Z".parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+    assert_eq!(
+        slot.start,
+        "2030-01-30T08:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    );
     let mail = tx
         .source_entries(&identity(), legalflow_hearings::Source::Mail)
         .unwrap();
@@ -287,7 +332,10 @@ fn move_once_and_request_current_file_from_the_first_message() {
 #[test]
 fn cancellation_commits_before_late_answer_and_survives_restart() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut bot, _, _) = monitor(&tmp);
+    let (mut bot, calendar, _) = monitor(&tmp);
+    bot.click(9, &calendar);
+    bot.file("DTSTART:20300128T070000Z");
+    bot.done();
     bot.change(false);
     bot.tick(NOON);
     bot.updates(json!([]));
@@ -296,7 +344,10 @@ fn cancellation_commits_before_late_answer_and_survives_restart() {
     bot.tick(LATE);
     let mut db = Store::open(&tmp.path().join("db")).unwrap();
     let history = db.load(&identity()).unwrap();
-    assert_eq!(history.hearing().status(), legalflow_hearings::Status::Cancelled);
+    assert_eq!(
+        history.hearing().status(),
+        legalflow_hearings::Status::Cancelled
+    );
     accepted(late);
     bot.done();
     bot.updates(json!([]));
@@ -304,7 +355,9 @@ fn cancellation_commits_before_late_answer_and_survives_restart() {
     bot.done();
     let mut bot = Service::start(bot.stop());
     bot.tick(LATE);
-    bot.updates(json!([]));
+    bot.updates(json!([button(10,&calendar)]));
+    bot.answer();
+    assert!(bot.text()["text"].as_str().unwrap().contains("отменено"));
     bot.done();
     bot.stop();
 }
@@ -320,12 +373,14 @@ fn retry_refusal_but_never_repeat_an_uncertain_file() {
     let mut bot = Service::start(bot.stop());
     bot.tick(EARLY);
     bot.updates(json!([]));
-    bot.text();
+    let calendar = key(&bot.text(), "В календарь");
     reply(bot.request("sendDocument").0, rejected);
     bot.done();
-    let mut bot = Service::start(bot.stop());
-    bot.tick(EARLY);
-    bot.updates(json!([]));
+    let root = bot.stop();
+    let report = super::run(&root, &example());
+    assert_eq!(report["received"], json!([]));
+    let mut bot = Service::start(root);
+    bot.click(8, &calendar);
     drop(bot.request("sendDocument"));
     assert_eq!(bot.report()["telegram"], true);
     let mut bot = Service::start(bot.stop());
@@ -364,7 +419,7 @@ fn revoke_before_attachment_or_unsubscribe_without_stopping_monitoring() {
         restored["since"] = json!(103);
         bot.rights(restored);
         bot.tick(NOON);
-        bot.updates(json!([button(8,&calendar)]));
+        bot.updates(json!([button(8, &calendar)]));
         bot.answer();
         bot.done();
         let root = bot.stop();
@@ -383,16 +438,90 @@ fn unavailable_rights_and_rejected_menu_survive_restart() {
     assert!(bot.report()["telegram"].is_null());
     bot.rights(policy());
     bot.tick(EARLY);
-    bot.updates(json!([command(7,LINK)]));
-    reply(bot.request("sendMessage").0, json!({"ok":false,"error_code":429}));
+    bot.updates(json!([command(7, LINK)]));
+    reply(
+        bot.request("sendMessage").0,
+        json!({"ok":false,"error_code":429}),
+    );
     bot.done();
     let mut bot = Service::start(bot.stop());
     bot.tick(EARLY);
     let mail = key(&bot.text(), "Только почта");
-    bot.updates(json!([button(8,&mode),button(9,&mail)]));
+    bot.updates(json!([button(8, &mode), button(9, &mail)]));
     bot.answer();
     bot.answer();
-    assert!(bot.text()["text"].as_str().unwrap().contains("Только почта"));
+    assert!(
+        bot.text()["text"]
+            .as_str()
+            .unwrap()
+            .contains("Только почта")
+    );
+    bot.done();
+    bot.stop();
+}
+
+#[test]
+fn check_profile_again_between_text_and_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut bot, mode) = prepare(&tmp);
+    bot.click(7, &mode);
+    let (socket, _) = bot.request("sendMessage");
+    let mut input = example();
+    first(&mut input);
+    input["chat"]["channel_allowed"] = json!(false);
+    fs::write(bot.root.join("source"), input.to_string()).unwrap();
+    accepted(socket);
+    bot.done();
+    let root = bot.stop();
+    let mut db = Store::open(&root.join("db")).unwrap();
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.hearing(&identity()).unwrap().1.len(), 1);
+}
+
+#[test]
+fn failed_command_cannot_hold_back_another_cases_cancellation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut bot, _, _) = monitor(&tmp);
+    let mut source = movement(true, LATE);
+    first(&mut source);
+    let mut other = example()["cards"][0].clone();
+    other["case_id"] = json!("other");
+    other["number"] = json!("Д-012/2030");
+    other["kad"] = json!({});
+    source["cards"].as_array_mut().unwrap().push(other);
+    let mut rights = policy();
+    rights["cases"][LINK.replace("romashka11", "other")] = rights["cases"][LINK].clone();
+    bot.rights(rights);
+    fs::write(bot.root.join("source"), source.to_string()).unwrap();
+    bot.tick(EARLY);
+    bot.updates(json!([command(9,"Д-012/2030")]));
+    let party = key(&bot.text(), "Ромашка");
+    bot.done();
+    bot.click(10, &party);
+    let mode = key(&bot.text(), "Взять на контроль");
+    bot.done();
+    bot.click(11, &mode);
+    bot.done();
+    let mut bot = Service::start(bot.stop());
+    bot.tick(LATE);
+    assert!(bot.text()["text"].as_str().unwrap().contains("отмен"));
+    bot.done();
+    bot.stop();
+}
+
+#[test]
+fn future_grant_does_not_authorize_the_queue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut bot, _, _) = monitor(&tmp);
+    let mut rights = policy();
+    rights["cases"][LINK]["since"] = json!(3000000000_i64);
+    bot.rights(rights);
+    bot.tick(EARLY);
+    bot.updates(json!([]));
+    bot.done();
+    bot.change(false);
+    bot.tick(NOON);
+    bot.updates(json!([]));
     bot.done();
     bot.stop();
 }

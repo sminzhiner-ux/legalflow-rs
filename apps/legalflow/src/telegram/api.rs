@@ -21,7 +21,9 @@ impl Api {
                 let (id, key) = secret.trim().split_once(':')?;
                 if id.parse::<u64>().is_err()
                     || key.is_empty()
-                    || !key.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                    || !key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
                 {
                     return None;
                 }
