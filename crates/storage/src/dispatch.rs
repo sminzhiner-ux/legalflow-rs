@@ -14,19 +14,22 @@ pub struct Dispatch {
     pub at: String,
     pub body: String,
     pub outcome: Outcome,
-    pub attachments: usize,
+    pub attachments: i64,
 }
 
 impl CaseSession<'_> {
     pub fn demo_access(&self) -> Result<Option<String>> {
         Ok(self
             .0
-            .query_row("SELECT policy FROM demo_access WHERE id=1", [], |r| r.get(0))
+            .query_row("SELECT policy FROM demo_access WHERE id=1", [], |r| {
+                r.get(0)
+            })
             .optional()?)
     }
 
     pub fn set_demo_access(&self, policy: &str) -> Result<()> {
-        self.0.execute("UPDATE demo_access SET policy=?1 WHERE id=1", [policy])?;
+        self.0
+            .execute("UPDATE demo_access SET policy=?1 WHERE id=1", [policy])?;
         Ok(())
     }
 
@@ -39,9 +42,9 @@ impl CaseSession<'_> {
     }
 
     pub fn notices(&self, card: &str) -> Result<Vec<Notice>> {
-        let mut stmt = self.0.prepare(
-            "SELECT id,body FROM notices WHERE card=?1 AND pending=1 ORDER BY id",
-        )?;
+        let mut stmt = self
+            .0
+            .prepare("SELECT id,body FROM notices WHERE card=?1 AND pending=1 ORDER BY id")?;
         let rows = stmt.query_map([card], |row| {
             Ok(Notice {
                 id: row.get(0)?,
@@ -126,7 +129,8 @@ impl CaseSession<'_> {
         if self.0.execute(
             "UPDATE dispatches SET outcome=?2 WHERE id=?1 AND outcome='unknown'",
             params![dispatch, outcome.value()],
-        )? != 1 {
+        )? != 1
+        {
             return Err("Ответ уже учтён или попытка не найдена".into());
         }
         self.0.execute(
@@ -182,16 +186,17 @@ impl CaseSession<'_> {
         if self.0.execute(
             "UPDATE file_calls SET outcome=?2 WHERE id=?1 AND outcome='unknown'",
             params![call, outcome.value()],
-        )? != 1 {
+        )? != 1
+        {
             return Err("Ответ о файле уже учтён или попытка не найдена".into());
         }
         self.finish()
     }
 
     pub fn file_history(&self, attempt: i64) -> Result<Vec<(String, Outcome)>> {
-        let mut stmt = self.0.prepare(
-            "SELECT attempted_at,outcome FROM file_calls WHERE attempt=?1 ORDER BY id",
-        )?;
+        let mut stmt = self
+            .0
+            .prepare("SELECT attempted_at,outcome FROM file_calls WHERE attempt=?1 ORDER BY id")?;
         let mut rows = stmt.query([attempt])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {

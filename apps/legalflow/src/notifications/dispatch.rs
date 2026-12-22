@@ -58,7 +58,7 @@ impl Sender<'_> {
         }
         let Some(&job) = tx.pending(id)?.last() else {
             tx.finish()?;
-            return self.file(store, id);
+            return self.file(store, id, None);
         };
         let (history, attempts) = tx.hearing(id)?;
         if output::delayed(&tx, &history, self.now)?
@@ -87,12 +87,17 @@ impl Sender<'_> {
         tx.finish()?;
         self.text(store, dispatch, &body, date.is_some())?;
         if date.is_some() {
-            self.file(store, id)?;
+            self.file(store, id, Some(dispatch))?;
         }
         Ok(())
     }
 
-    pub fn file(&mut self, store: &mut Store, id: &Identity) -> Result<()> {
+    pub fn file(
+        &mut self,
+        store: &mut Store,
+        id: &Identity,
+        dispatch: Option<i64>,
+    ) -> Result<()> {
         let tx = store.case_session()?;
         if !authorized(&tx, self.chat)? || !tx.pending(id)?.is_empty() {
             return Ok(());
@@ -101,7 +106,8 @@ impl Sender<'_> {
         let Some(attempt) = attempts.last() else {
             return Ok(());
         };
-        if attempt.recipient != self.chat.recipient
+        if dispatch.is_some() && dispatch != attempt.dispatch
+            || attempt.recipient != self.chat.recipient
             || attempt.outcome != Outcome::Accepted
             || !matches!(attempt.file, None | Some(Outcome::Rejected))
             || attempt.planned.is_none()

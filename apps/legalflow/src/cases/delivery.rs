@@ -164,7 +164,7 @@ impl Request {
         sender.text(store, dispatch, &body, files)?;
         for (id, label) in members {
             if label.is_some() {
-                sender.file(store, &id)?;
+                sender.file(store, &id, Some(dispatch))?;
             }
         }
         Ok(())

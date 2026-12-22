@@ -1,11 +1,11 @@
 //! Перед выдачей истории и описи нужен один снимок базы.
 use super::{Case, Result};
+use crate::notifications::Context;
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Identity, Source};
 use legalflow_kad::CARD;
 use legalflow_matching::History;
 use legalflow_storage::{CaseSession, Store};
-use crate::notifications::Context;
 
 pub(super) const STALE: &str = "В деле есть более новые сведения. Проверьте время запроса.";
 const READING: &str = "Вложение ещё обрабатывается. Время будет уточнено.";
@@ -59,11 +59,7 @@ pub(crate) fn snapshot(
     Ok((history, delay))
 }
 
-pub(crate) fn delayed(
-    tx: &CaseSession<'_>,
-    history: &History,
-    now: DateTime<Utc>,
-) -> Result<bool> {
+pub(crate) fn delayed(tx: &CaseSession<'_>, history: &History, now: DateTime<Utc>) -> Result<bool> {
     let json = tx.load(&link(history.hearing().identity()))?;
     Ok(check(json, history, now)?.is_some())
 }
@@ -100,12 +96,16 @@ mod tests {
                 let msg = tx.begin_text("demo", None, "owner", &at.to_rfc3339(), "Назначено")?;
                 tx.include(msg, &id, "Назначено", Some(&date))?;
                 tx.finish()?;
-                store.case_session()?.text_reply(msg, legalflow_storage::Outcome::Accepted)?;
+                store
+                    .case_session()?
+                    .text_reply(msg, legalflow_storage::Outcome::Accepted)?;
                 let tx = store.case_session()?;
                 let attempt = tx.hearing(&id)?.1[0].id;
                 let call = tx.begin_file(attempt, &at.to_rfc3339())?;
                 tx.finish()?;
-                store.case_session()?.file_reply(call, legalflow_storage::Outcome::Accepted)?;
+                store
+                    .case_session()?
+                    .file_reply(call, legalflow_storage::Outcome::Accepted)?;
             } else {
                 tx.retire(&id)?;
                 tx.finish()?;
@@ -125,7 +125,9 @@ mod tests {
             let msg = tx.begin_text("demo", None, "owner", &at.to_rfc3339(), "Сверка")?;
             tx.include(msg, &id, "Сверка", None)?;
             tx.finish()?;
-            store.case_session()?.text_reply(msg, legalflow_storage::Outcome::Accepted)?;
+            store
+                .case_session()?
+                .text_reply(msg, legalflow_storage::Outcome::Accepted)?;
             let tx = store.case_session()?;
             hold.resolved_by = Some("a2".into());
             Case::apply_review(&tx, &id, hold.clone(), true, at)?;

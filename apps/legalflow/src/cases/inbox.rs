@@ -114,12 +114,7 @@ impl Request {
         let mut results = Vec::new();
         if self.action == Action::Inbox {
             calls.push("Почта");
-            self.intake(
-                &mut store,
-                &mut mailbox,
-                &mut review,
-                &mut results,
-            )?;
+            self.intake(&mut store, &mut mailbox, &mut review, &mut results)?;
         }
         // Приём зафиксирован. Теперь можно прочитать оригиналы вне транзакции.
         let tx = store.case_session()?;

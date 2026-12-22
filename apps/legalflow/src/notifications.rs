@@ -88,6 +88,12 @@ pub fn describe(before: &Status, after: &Status, previous: &[&str]) -> String {
         _ => None,
     };
     let mut added = false;
+    if previous.len() > 1
+        && let Some(label) = &mentioned
+    {
+        write!(text, " Проверьте запись в календаре на {label}.").unwrap();
+        added = true;
+    }
     for &label in previous {
         if mentioned.as_deref() != Some(label) {
             write!(text, " Проверьте запись в календаре на {label}.").unwrap();

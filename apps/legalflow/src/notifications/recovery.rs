@@ -36,6 +36,9 @@ fn cancellation_commits_before_telegram_returns() -> Result<()> {
     let mut other = Store::open(&path)?;
     let (context, kad, mail) = scenario()?;
     let id = &context.hearing;
+    let mut independent = id.clone();
+    independent.proceeding_id = "other".into();
+    db.check(&independent, &kad)?;
     db.check(id, &kad)?;
     let mut called = false;
     deliver(&mut db, &context, |part| {
@@ -52,6 +55,44 @@ fn cancellation_commits_before_telegram_returns() -> Result<()> {
         Some(Outcome::Unknown)
     })?;
     assert!(called);
+    drop(db);
+    drop(other);
+    let mut db = Store::open(&path)?;
+    assert!(db.check(id, &mail)?.1.is_empty());
+    let other = db.load(&independent)?;
+    assert!(other.hearing().calendar(context.as_of).is_some());
+    let last = db.delivery(id)?;
+    assert_eq!(last.attempts()[0].file, Some(Outcome::Unknown));
+    assert_eq!(last.pending().len(), 1);
+    drop(db);
+
+    // Два обработчика после перезапуска видят одно и то же задание.
+    let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let mut workers = Vec::new();
+    for _ in 0..2 {
+        let path = path.clone();
+        let start = start.clone();
+        workers.push(std::thread::spawn(move || {
+            let (mut input, _, _) = scenario().unwrap();
+            input.as_of = "2030-01-15T06:02:00Z".parse().unwrap();
+            let mut messages = Vec::new();
+            start.wait();
+            let mut db = Store::open(&path).unwrap();
+            deliver(&mut db, &input, |part| {
+                let Part::Text(text, false) = part else {
+                    panic!("после отмены файл недоступен");
+                };
+                messages.push(text.to_owned());
+                Some(Outcome::Accepted)
+            })
+            .unwrap();
+            messages
+        }));
+    }
+    let sent: Vec<_> = workers.into_iter().flat_map(|t| t.join().unwrap()).collect();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("Отменено заседание 30.01.2030"));
+    assert!(sent[0].contains("календар"));
     Ok(())
 }
 
@@ -116,5 +157,96 @@ fn late_mail_before_claim_changes_both_notice_and_receipt() -> Result<()> {
     let receipt = &batch.attempts()[0];
     assert_eq!(receipt.outcome, Outcome::Accepted);
     assert!(received.contains(&receipt.summary), "{}", receipt.summary);
+    Ok(())
+}
+
+#[test]
+fn late_reply_only_completes_its_own_attempt() -> Result<()> {
+    for outcome in [Outcome::Accepted, Outcome::Rejected] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("chat.sqlite");
+        let (mut input, kad, mail) = scenario()?;
+        let mut db = Store::open(&path)?;
+        let mut other = Store::open(&path)?;
+        db.check(&input.hearing, &kad)?;
+        input.as_of = mail.at;
+        deliver(&mut db, &input, |part| {
+            if let Part::File(_) = part {
+                other.check(&input.hearing, &mail).unwrap();
+                deliver(&mut other, &input, |part| {
+                    assert!(matches!(part, Part::Text(_, false)));
+                    Some(Outcome::Accepted)
+                })
+                .unwrap();
+                return Some(outcome);
+            }
+            Some(Outcome::Accepted)
+        })?;
+        let batch = db.delivery(&input.hearing)?;
+        assert!(batch.pending().is_empty());
+        assert_eq!(batch.attempts().len(), 2);
+        assert_eq!(batch.attempts()[0].file, Some(outcome));
+        assert_eq!(batch.attempts()[1].outcome, Outcome::Accepted);
+        assert_eq!(batch.history().hearing().status(), Status::Cancelled);
+        deliver(&mut db, &input, |_| panic!("повтор отмены"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn revocation_blocks_text_and_is_rechecked_between_parts() -> Result<()> {
+    for field in [
+        "recipient",
+        "confirmed_private_chat",
+        "access",
+        "subscribed",
+        "channel_allowed",
+        "unavailable",
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("chat.sqlite");
+        let (input, kad, _) = scenario()?;
+        let mut db = Store::open(&path)?;
+        let mut other = Store::open(&path)?;
+        db.check(&input.hearing, &kad)?;
+        let allowed = serde_json::to_string(&input.chat)?;
+        let mut policy = json!(input.chat);
+        policy[field] = if field == "recipient" {
+            json!("another")
+        } else {
+            json!(false)
+        };
+        let denied = if field == "unavailable" {
+            "недоступно".to_owned()
+        } else {
+            policy.to_string()
+        };
+        let mut change = |policy: &str| -> Result<()> {
+            let tx = other.case_session()?;
+            tx.set_demo_access(policy)?;
+            tx.finish()
+        };
+        change(&denied)?;
+        deliver(&mut db, &input, |_| panic!("права отозваны"))?;
+        assert!(db.delivery(&input.hearing)?.attempts().is_empty());
+        change(&allowed)?;
+        deliver(&mut db, &input, |part| {
+            assert!(matches!(part, Part::Text(_, true)));
+            change(&denied).unwrap();
+            Some(Outcome::Accepted)
+        })?;
+        let batch = db.delivery(&input.hearing)?;
+        assert_eq!(batch.attempts()[0].outcome, Outcome::Accepted);
+        assert_eq!(batch.attempts()[0].file, None);
+        drop(db);
+        change(&allowed)?;
+        let mut db = Store::open(&path)?;
+        deliver(&mut db, &input, |part| {
+            assert!(matches!(part, Part::File(_)));
+            Some(Outcome::Accepted)
+        })?;
+        let batch = db.delivery(&input.hearing)?;
+        assert_eq!(batch.attempts()[0].file, Some(Outcome::Accepted));
+    }
     Ok(())
 }

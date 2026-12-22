@@ -77,7 +77,9 @@ pub(super) fn attempts(db: &Connection, key: &str) -> Result<Vec<Attempt>> {
             let file = if dispatch.is_none() {
                 calendar_label.as_ref().map(|_| outcome)
             } else {
-                row.get::<_, Option<String>>(9)?.map(Outcome::read).transpose()?
+                row.get::<_, Option<String>>(9)?
+                    .map(Outcome::read)
+                    .transpose()?
             };
             attempts.push(Attempt {
                 id: row.get(0)?,

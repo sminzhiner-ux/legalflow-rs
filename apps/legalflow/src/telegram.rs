@@ -71,7 +71,9 @@ pub fn run(path: &OsStr, db: &Path) -> Result<String, String> {
         send: &mut |part| chat.send(reply, part),
     };
     let error = "Не удалось завершить доставку. Проверьте историю попыток.";
-    sender.deliver(&mut store, &context, false).map_err(|_| error)?;
+    sender
+        .deliver(&mut store, &context, false)
+        .map_err(|_| error)?;
     let tx = store.case_session().map_err(|_| error)?;
     if !authorized(&tx, &context.chat).map_err(|_| error)? {
         return Ok(denied());
