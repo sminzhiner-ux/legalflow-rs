@@ -83,6 +83,8 @@ struct Request {
     #[serde(skip)]
     intake_only: bool,
     #[serde(skip)]
+    mail_root: Option<PathBuf>,
+    #[serde(skip)]
     delayed: Option<std::cell::RefCell<Vec<i64>>>,
     batch: Option<(u64, usize)>,
 }

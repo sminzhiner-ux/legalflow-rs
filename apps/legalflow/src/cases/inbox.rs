@@ -101,10 +101,13 @@ impl Request {
             return Ok(unsafe_path);
         }
         let mut store = Store::open(db)?;
-        if !self.can_view(&mut store) {
+        if !self.intake_only && !self.can_view(&mut store) {
             return Ok(super::denied());
         }
         let tx = store.case_session()?;
+        if !self.chat.can_collect(&tx)? {
+            return Ok(super::denied());
+        }
         if active(&tx)?.iter().any(|c| c.archive.overlaps(&root)) {
             return Ok(unsafe_path);
         }

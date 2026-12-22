@@ -505,3 +505,55 @@ fn stopped_case_allows_one_manual_pdf_probe_without_archiving_or_resuming_contro
     assert_eq!(after["confirmed"], stopped["confirmed"]);
     assert!(!dir.join("Дело/03 Суд").exists());
 }
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn service_retries_mail_pdf_before_checking_cards() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let tmp = pages();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("Дело")).unwrap();
+    let server = dir.join("mail");
+    fs::create_dir(&server).unwrap();
+    let mail = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mail");
+    for name in ["inbox.json", "1.headers", "2.headers", "1.txt", "2.txt"] {
+        fs::copy(mail.join(name), server.join(name)).unwrap();
+    }
+    fs::write(server.join("2.pdf"), pdf("move")).unwrap();
+    let path = server.join("romashka11/a41");
+    fs::create_dir_all(&path).unwrap();
+    let original = path.join("move.pdf");
+    fs::write(&original, "<form id='captcha'>Проверка</form>").unwrap();
+    let data = include_str!("../../../../../examples/case.json");
+    run(dir, &serde_json::from_str(data).unwrap());
+    fs::write(dir.join("source"), data).unwrap();
+    let tick = |time: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+            .current_dir(dir)
+            .args([
+                "service",
+                "source",
+                "--db",
+                "db",
+                "--mail-dir",
+                "mail",
+                "--clock-stdin",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{time}").unwrap();
+        serde_json::from_slice::<Value>(&child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let pause = tick("2030-01-15T12:00:00Z");
+    assert_eq!(pause["recovery"]["stage"], "PDF");
+    fs::write(original, pdf("move")).unwrap();
+    let done = tick("2030-01-15T15:00:00Z restore 2030-01-15T12:00:00Z");
+    assert_eq!(done["calls"][0], "PDF");
+    assert_eq!(done["calls"].as_array().unwrap().len(), 2);
+    assert!(done["paused_since"].is_null());
+    assert_eq!(done["received"], json!([]));
+}

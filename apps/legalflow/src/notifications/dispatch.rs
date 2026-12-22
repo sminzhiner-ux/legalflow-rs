@@ -42,6 +42,14 @@ fn policy(tx: &CaseSession<'_>) -> Result<Option<Chat>> {
     Ok(record.and_then(|data| serde_json::from_str(&data).ok()))
 }
 
+impl Chat {
+    // Недоступность записи не отменяет уже установленное наблюдение.
+    // Для вывода, ручного восстановления и отправки по-прежнему нужен owner.
+    pub fn can_collect(&self, tx: &CaseSession<'_>) -> Result<bool> {
+        Ok(self.owner_channel() && (policy(tx)?.is_none() || owner(tx, self)?.is_some()))
+    }
+}
+
 pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
     Ok(policy(tx)?.filter(|current| {
         chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient

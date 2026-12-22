@@ -303,3 +303,59 @@ fn system_clock_starts_without_input_and_excludes_a_second_process() {
     Service(child, out).stop();
     assert!(cmd.output().unwrap().status.success());
 }
+
+#[test]
+fn missing_mail_directory_does_not_block_catch_up_or_delivery() {
+    let tmp = setup();
+    let root = tmp.path();
+    run(root, &example());
+    let input = movement(false, "2030-01-15T06:00:00Z");
+    fs::rename(root.join("mail"), root.join("offline")).unwrap();
+    let mut service = Service::start(root, &input);
+    let report = service.at("2030-01-15T12:00:00Z");
+    assert_eq!(report["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(report["received"][0]["files"].as_array().unwrap().len(), 1);
+    assert!(report["warning"].is_string());
+    fs::rename(root.join("offline"), root.join("mail")).unwrap();
+    let mut supplied = input.clone();
+    supplied["batch"] = json!([100, 0]);
+    fs::write(root.join("source"), supplied.to_string()).unwrap();
+    let after = service.at("2030-01-15T12:01:00Z");
+    assert_eq!(after["cases"][0]["mail_count"], 1);
+    assert!(after["cases"][0]["documents"][1]["path"].is_string());
+    assert_eq!(after["received"], json!([]));
+    service.stop();
+}
+
+#[test]
+fn unavailable_policy_keeps_intake_private_and_preserves_the_cancellation() {
+    let tmp = setup();
+    let root = tmp.path();
+    let input = example();
+    run(root, &input);
+    let mut service = Service::start(root, &input);
+    let mut db = legalflow_storage::Store::open(&root.join("db")).unwrap();
+    let tx = db.case_session().unwrap();
+    tx.set_demo_access("недоступно").unwrap();
+    tx.finish().unwrap();
+    let cancelled = movement(true, "2030-01-15T06:00:00Z");
+    fs::write(root.join("source"), cancelled.to_string()).unwrap();
+    let hidden = service.at("2030-01-15T12:00:00Z");
+    assert!(hidden["cases"].is_null() && hidden["received"].is_null());
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.mail_receipts().unwrap().len(), 2);
+    tx.finish().unwrap();
+    let history = db.load(&super::identity()).unwrap();
+    assert_eq!(
+        history.hearing().status(),
+        legalflow_hearings::Status::Cancelled
+    );
+    let tx = db.case_session().unwrap();
+    tx.set_demo_access(&input["chat"].to_string()).unwrap();
+    tx.finish().unwrap();
+    let shown = service.at("2030-01-15T12:01:00Z");
+    assert_eq!(shown["cases"][0]["mail_success"], "2030-01-15T12:01:00Z");
+    assert_eq!(shown["received"].as_array().unwrap().len(), 1);
+    assert_eq!(shown["received"][0]["files"], json!([]));
+    service.stop();
+}

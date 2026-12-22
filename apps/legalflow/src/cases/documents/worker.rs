@@ -249,18 +249,24 @@ impl Request {
         let Some(doc) = case.archive.entries.get(index) else {
             return Ok(false);
         };
-        if self.pages.is_none()
+        let mut request = self.clone();
+        if doc.mail.is_some()
+            && let Some(dir) = &self.mail_root
+            && !case.archive.overlaps(dir)
+        {
+            request.pages = Some(Pages::Local(dir.clone()));
+        }
+        if request.pages.is_none()
             || case.mode.is_none()
             || tx.paused_since()?.as_deref() != Some(start)
             || doc.mail.as_ref().is_some_and(|mail| {
                 !matches!(mail.original, Original::Link(_))
-                    || !matches!(self.pages, Some(Pages::Local(_)))
+                    || !matches!(request.pages, Some(Pages::Local(_)))
             })
         {
             return Ok(false);
         }
         tx.finish()?;
-        let mut request = self.clone();
         request.query.clone_from(&target.query);
         if doc.mail.is_none() && case.mode == Some(Mode::MailOnly) {
             // Команда владельца относится к этому перерыву. Не готовим

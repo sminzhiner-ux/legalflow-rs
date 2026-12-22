@@ -38,6 +38,7 @@ impl Service<'_> {
         data["as_of"] = json!(now);
         let mut req: Request = serde_json::from_value(data)?;
         req.query.clear();
+        req.batch = None;
         req.restore = restore;
         req.restore_pdf = None;
         req.delayed = delay.then(Default::default);
@@ -53,14 +54,25 @@ impl Service<'_> {
 
     fn tick(&mut self, now: Time, restore: Option<Time>) -> Result<(Value, Time)> {
         let mut req = self.request(now, restore)?;
-        if !req.can_view(&mut self.store) {
+        let tx = self.store.case_session()?;
+        if !req.chat.can_collect(&tx)? {
             return Err("Нет доступа.".into());
+        }
+        tx.finish()?;
+        if restore.is_some() {
+            if !req.can_view(&mut self.store) {
+                req.restore = None;
+            } else if let Ok(dir) = self.mail.canonicalize()
+                && inbox::separate(self.db, &dir)?
+            {
+                req.mail_root = Some(dir);
+            }
         }
         let (round, next) = schedule::rounds(now)?;
         let mut calls = Vec::new();
         let mut warnings = Vec::new();
         if self.round != Some(round)
-            || restore.is_some()
+            || req.restore.is_some()
             || self.retry()?.is_some_and(|at| at <= now)
         {
             let stopping = &self.stopping;
@@ -85,6 +97,9 @@ impl Service<'_> {
             Err(_) => json!({"warning":"Не удалось проверить учебную почту."}),
         };
         req.intake_only = false;
+        if !req.can_view(&mut self.store) {
+            return Err("Нет доступа.".into());
+        }
         // Передаём и задания КАД, в том числе при ошибке ящика.
         req.action = Action::Schedule;
         let mut received = Vec::new();
@@ -150,7 +165,17 @@ impl Service<'_> {
 }
 
 pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool) -> Result<()> {
-    if !inbox::separate(db, &mail.canonicalize()?)? {
+    let root = match mail.canonicalize() {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let path = std::path::absolute(mail)?;
+            let parent = path.parent().ok_or("Укажите каталог ящика.")?;
+            let name = path.file_name().ok_or("Укажите имя ящика.")?;
+            parent.canonicalize()?.join(name)
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if !inbox::separate(db, &root)? {
         return Err("Храните ящик отдельно от базы.".into());
     }
     let store = Store::open(db)?;

@@ -176,6 +176,7 @@ impl Request {
         tx.finish()?;
         Ok(json!({
             "round":round, "next_round":next, "cases":cases,
+            "pause":paused.as_ref().map(|_| warning),
             "paused_since":paused, "alerts":alerts, "recovery":recovery,
         }))
     }
