@@ -18,6 +18,48 @@ pub struct Dispatch {
 }
 
 impl CaseSession<'_> {
+    pub fn telegram(&self) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row("SELECT state FROM telegram WHERE id=1", [], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn save_telegram(&self, state: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO telegram VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
+            [state],
+        )?;
+        Ok(())
+    }
+
+    pub fn skip_files(&self, link: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO skipped_files
+             SELECT attempt FROM members m JOIN dispatches d ON d.id=m.dispatch
+             WHERE d.card=?1 AND m.planned IS NOT NULL",
+            [link],
+        )?;
+        Ok(())
+    }
+
+    pub fn skipped(&self, attempt: i64) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM skipped_files WHERE attempt=?1)",
+            [attempt],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn uncertain(&self) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dispatches WHERE outcome='unknown')
+             OR EXISTS(SELECT 1 FROM file_calls WHERE outcome='unknown')",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn demo_access(&self) -> Result<Option<String>> {
         Ok(self
             .0

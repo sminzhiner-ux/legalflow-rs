@@ -1,4 +1,5 @@
 //! Общий сценарий добавления дела, разового запроса и проверки выбранного источника.
+mod bot;
 mod card;
 mod delivery;
 #[cfg(test)]
@@ -86,6 +87,8 @@ struct Request {
     mail_root: Option<PathBuf>,
     #[serde(skip)]
     delayed: Option<std::cell::RefCell<Vec<i64>>>,
+    #[serde(skip)]
+    network: Option<bot::Channel>,
     batch: Option<(u64, usize)>,
 }
 

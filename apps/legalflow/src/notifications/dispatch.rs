@@ -168,6 +168,7 @@ impl Sender<'_> {
             || attempt.outcome != Outcome::Accepted
             || !matches!(attempt.file, None | Some(Outcome::Rejected))
             || attempt.planned.is_none()
+            || tx.skipped(attempt.id)?
             || !tx.pending(id)?.is_empty()
             || output::delayed(tx, history, self.now)?
         {

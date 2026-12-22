@@ -22,11 +22,12 @@ struct Service<'a> {
     round: Option<Time>,
     replies: Vec<i64>,
     stopping: Arc<AtomicBool>,
+    bot: Option<mpsc::Sender<Time>>,
 }
 
-impl Service<'_> {
-    fn request(&self, now: Time, restore: Option<Time>) -> Result<Request> {
-        let mut data: Value = serde_json::from_slice(&std::fs::read(self.source)?)?;
+impl Request {
+    pub(super) fn settings(path: &Path, now: Time, restore: Option<Time>) -> Result<Request> {
+        let mut data: Value = serde_json::from_slice(&std::fs::read(path)?)?;
         if !data.is_object() {
             return Err("Проверьте настройки службы.".into());
         }
@@ -44,7 +45,9 @@ impl Service<'_> {
         req.delayed = delay.then(Default::default);
         Ok(req)
     }
+}
 
+impl Service<'_> {
     fn retry(&mut self) -> Result<Option<Time>> {
         let tx = self.store.case_session()?;
         let retry = Recovery::load(&tx)?.and_then(|pause| pause.automatic_retry());
@@ -53,7 +56,7 @@ impl Service<'_> {
     }
 
     fn tick(&mut self, now: Time, restore: Option<Time>) -> Result<(Value, Time)> {
-        let mut req = self.request(now, restore)?;
+        let mut req = Request::settings(self.source, now, restore)?;
         let tx = self.store.case_session()?;
         if !req.chat.can_collect(&tx)? {
             return Err("Нет доступа.".into());
@@ -100,6 +103,11 @@ impl Service<'_> {
             Ok(report) => report,
             Err(_) => json!({"warning":"Не удалось проверить учебную почту."}),
         };
+        if self.bot.is_some() {
+            let wake = self.retry()?.filter(|at| *at > now).unwrap_or(next);
+            let report = json!({"as_of":now,"warnings":warnings,"mail_warning":mail["warning"]});
+            return Ok((report, next.min(wake)));
+        }
         req.intake_only = false;
         if !req.can_view(&mut self.store) {
             return Err("Нет доступа.".into());
@@ -159,6 +167,10 @@ impl Service<'_> {
         let mut out = io::stdout().lock();
         writeln!(out, "{report}")?;
         out.flush()?;
+        drop(out);
+        if let Some(bot) = &self.bot {
+            bot.send(now)?;
+        }
         let Some(next) = next else {
             return Ok(Duration::from_secs(60));
         };
@@ -170,7 +182,11 @@ impl Service<'_> {
     }
 }
 
-pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool) -> Result<()> {
+pub(crate) fn run(
+    (source, db, mail): (&Path, &Path, &Path),
+    controlled: bool,
+    bot: Option<(&Path, Option<u16>)>,
+) -> Result<()> {
     // Отсутствующий каталог не создаём. При появлении ящика read_mail
     // заново сверит его с базой и всеми архивами перед чтением.
     match mail.canonicalize() {
@@ -181,7 +197,7 @@ pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool) -> Re
         Err(err) if err.kind() == io::ErrorKind::NotFound => (),
         Err(err) => return Err(err.into()),
     }
-    let store = Store::open(db)?;
+    let mut store = Store::open(db)?;
     let mut path = db.canonicalize()?.into_os_string();
     path.push(".service-lock");
     let lock = File::options()
@@ -192,15 +208,38 @@ pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool) -> Re
         .open(path)?;
     lock.try_lock()?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let mut service = Service {
-        source,
-        db,
-        mail,
-        store,
-        round: None,
-        replies: Vec::new(),
-        stopping: stopping.clone(),
-    };
+    if bot.is_none() && store.case_session()?.telegram()?.is_some() {
+        return Err("Для базы бота нужна настройка Telegram.".into());
+    }
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        let worker = if let Some((path, port)) = bot {
+            let api = crate::telegram::api::Api::new(port).ok_or("Проверьте настройки Telegram.")?;
+            let stop = stopping.clone();
+            Some(scope.spawn(move || {
+                super::bot::listen(source, db, path, api, receive, stop, controlled);
+            }))
+        } else {
+            None
+        };
+        let mut service = Service {
+            source,
+            db,
+            mail,
+            store,
+            round: None,
+            replies: Vec::new(),
+            stopping: stopping.clone(),
+            bot: worker.map(|_| send),
+        };
+        let result = drive(&mut service, controlled);
+        stopping.store(true, Ordering::Relaxed);
+        result
+    })
+}
+
+fn drive(service: &mut Service<'_>, controlled: bool) -> Result<()> {
+    let stopping = service.stopping.clone();
     if controlled {
         for line in io::stdin().lock().lines() {
             let line = line?;

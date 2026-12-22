@@ -11,6 +11,8 @@ mod pdf;
 mod sample;
 #[path = "inbox/service.rs"]
 mod service;
+#[path = "inbox/telegram.rs"]
+mod telegram;
 
 fn example() -> Value {
     serde_json::from_str(include_str!("../../../examples/case.json")).unwrap()

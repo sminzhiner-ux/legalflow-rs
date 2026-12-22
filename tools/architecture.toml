@@ -3,7 +3,7 @@
 path = "apps/legalflow"
 layer = "app"
 local = ["legalflow-archive", "legalflow-hearings", "legalflow-kad", "legalflow-mail", "legalflow-matching", "legalflow-pdf", "legalflow-storage"]
-external = ["chrono", "serde", "serde_json", "tempfile"]
+external = ["chrono", "serde", "serde_json", "tempfile", "ureq"]
 
 [legalflow-pdf]
 path = "integrations/pdf"
