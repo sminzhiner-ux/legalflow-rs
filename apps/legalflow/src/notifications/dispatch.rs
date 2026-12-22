@@ -1,0 +1,155 @@
+//! Один порядок отправки. Под блокировкой выбираем актуальное содержание
+//! и фиксируем попытку. Канал не получает транзакцию или доступ к базе.
+use super::{Chat, Context, Result, invitations, message, pending_details};
+use crate::cases::output;
+use chrono::{DateTime, Utc};
+use legalflow_hearings::Identity;
+use legalflow_matching::Entry;
+use legalflow_storage::{Attempt, CaseSession, Outcome, Store};
+use serde_json::{Value, json};
+
+pub enum Part<'a> {
+    Text(&'a str, bool),
+    File(&'a str),
+}
+
+pub struct Sender<'a> {
+    pub chat: &'a Chat,
+    pub now: DateTime<Utc>,
+    pub send: &'a mut dyn FnMut(Part<'_>) -> Option<Outcome>,
+}
+
+// Запрос может ограничить доступ, но не предоставить его. В учебном
+// пилоте одна привязка владельца на базу. Нет достоверной записи - нет отправки.
+pub fn authorized(tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
+    let Some(policy) = tx.demo_access()? else {
+        return Ok(false);
+    };
+    Ok(chat.permitted()
+        && serde_json::from_str::<Chat>(&policy)
+            .is_ok_and(|current| current.permitted() && current.recipient == chat.recipient))
+}
+
+impl Sender<'_> {
+    pub fn text(
+        &mut self,
+        store: &mut Store,
+        dispatch: i64,
+        body: &str,
+        attachments: bool,
+    ) -> Result<()> {
+        if let Some(reply) = (self.send)(Part::Text(body, attachments)) {
+            store.case_session()?.text_reply(dispatch, reply)?;
+        }
+        Ok(())
+    }
+
+    pub fn deliver(
+        &mut self,
+        store: &mut Store,
+        context: &Context,
+        files_only: bool,
+    ) -> Result<()> {
+        let id = &context.hearing;
+        let tx = store.case_session()?;
+        let link = output::link(id);
+        if !authorized(&tx, self.chat)? || tx.notices(&link)?.iter().any(|n| n.body.is_none()) {
+            return Ok(());
+        }
+        let Some(&job) = tx.pending(id)?.last() else {
+            tx.finish()?;
+            return self.file(store, id);
+        };
+        let (history, attempts) = tx.hearing(id)?;
+        if output::delayed(&tx, &history, self.now)?
+            || files_only
+                && (matches!(tx.entry(id, job)?, Entry::Edit(_))
+                    || history.records().any(|(r, _)| r.received_at > self.now))
+        {
+            return Ok(());
+        }
+        let hearing = history.hearing();
+        let Some(title) = pending_details(hearing, &attempts, job, self.now) else {
+            tx.retire(id)?;
+            return tx.finish();
+        };
+        let date = invitations::label(hearing, &attempts, self.now, |job| tx.history_at(id, job))?;
+        let current = output::context(&tx, context)?;
+        let body = message(current.as_ref().unwrap_or(context), hearing, &title);
+        let dispatch = tx.begin_text(
+            &link,
+            None,
+            &self.chat.recipient,
+            &self.now.to_rfc3339(),
+            &body,
+        )?;
+        tx.include(dispatch, id, &title, date.as_deref())?;
+        tx.finish()?;
+        self.text(store, dispatch, &body, date.is_some())?;
+        if date.is_some() {
+            self.file(store, id)?;
+        }
+        Ok(())
+    }
+
+    pub fn file(&mut self, store: &mut Store, id: &Identity) -> Result<()> {
+        let tx = store.case_session()?;
+        if !authorized(&tx, self.chat)? || !tx.pending(id)?.is_empty() {
+            return Ok(());
+        }
+        let (history, attempts) = tx.hearing(id)?;
+        let Some(attempt) = attempts.last() else {
+            return Ok(());
+        };
+        if attempt.recipient != self.chat.recipient
+            || attempt.outcome != Outcome::Accepted
+            || !matches!(attempt.file, None | Some(Outcome::Rejected))
+            || attempt.planned.is_none()
+            || output::delayed(&tx, &history, self.now)?
+        {
+            return Ok(());
+        }
+        let hearing = history.hearing();
+        if hearing.calendar_slot(self.now).map(|s| s.label()) != attempt.planned {
+            return Ok(());
+        }
+        let Some(file) = hearing.calendar(self.now) else {
+            return Ok(());
+        };
+        let call = tx.begin_file(attempt.id, &self.now.to_rfc3339())?;
+        tx.finish()?;
+        if let Some(reply) = (self.send)(Part::File(&file)) {
+            store.case_session()?.file_reply(call, reply)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn result(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Accepted => "Принято",
+        Outcome::Rejected => "Временный отказ",
+        Outcome::Unknown => "Результат неизвестен",
+    }
+}
+
+pub fn attempt_view(tx: &CaseSession<'_>, a: &Attempt) -> Result<Value> {
+    let files: Vec<_> = tx
+        .file_history(a.id)?
+        .into_iter()
+        .map(|(at, outcome)| json!({"at":at, "result":result(outcome)}))
+        .collect();
+    let check = if a.outcome == Outcome::Unknown {
+        Some("Сверьте сообщение с чатом.")
+    } else if a.file == Some(Outcome::Unknown) {
+        Some("Сверьте файл с чатом и записью в календаре.")
+    } else {
+        None
+    };
+    Ok(json!({
+        "job":a.job, "recipient":a.recipient, "at":a.at, "summary":a.summary,
+        "dispatch":a.dispatch, "text":result(a.outcome), "file":a.file.map(result),
+        "calendar":a.calendar_label, "planned":a.planned, "files":files, "check":check,
+        "result":result(a.file.unwrap_or(a.outcome)),
+    }))
+}

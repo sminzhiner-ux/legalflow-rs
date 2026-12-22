@@ -1,5 +1,6 @@
 //! Общий сценарий добавления дела, разового запроса и проверки выбранного источника.
 mod card;
+mod delivery;
 mod documents;
 mod history;
 mod inbox;
@@ -63,6 +64,8 @@ struct Request {
     mode: Option<Mode>,
     as_of: DateTime<Utc>,
     chat: Chat,
+    #[serde(default)]
+    reply: crate::telegram::Reply,
     #[serde(default)]
     known_clients: Vec<String>,
     cards: Option<Vec<Value>>,
@@ -168,7 +171,7 @@ impl Case {
             "kad_count": self.kad.len(), "mail_count": mail_events.len(),
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
-            "confirmed": self.confirmed, "deadlines": self.deadlines(),
+            "deadlines": self.deadlines(),
             "documents": self.archive.documents(),
             "document_gaps": self.archive.gaps(),
             "archive_bound": self.archive.bound(),
@@ -181,6 +184,7 @@ impl Case {
             view["modes"] = json!(["Только почта", "Взять на контроль"]);
         }
         self.add_plan(tx, at, &mut view)?;
+        self.delivery_log(tx, &mut view)?;
         Ok(view)
     }
 }
@@ -242,6 +246,18 @@ impl Request {
         store: &mut Store,
         calls: &mut Vec<&str>,
         received: &mut Vec<Receipt>,
+        read: impl FnMut(&mut Store) -> Result<source::Reply>,
+    ) -> Result<Value> {
+        let mut view = self.update(store, calls, received, read)?;
+        self.dispatch(store, &mut view, received)?;
+        Ok(view)
+    }
+
+    fn update(
+        &self,
+        store: &mut Store,
+        calls: &mut Vec<&str>,
+        received: &mut Vec<Receipt>,
         mut read: impl FnMut(&mut Store) -> Result<source::Reply>,
     ) -> Result<Value> {
         let mut reply = None;
@@ -279,7 +295,7 @@ impl Request {
                         case.mode = Some(Mode::MailOnly);
                         case.archive.stop();
                         let view = case.view(&tx, self.as_of, false)?;
-                        case.save(tx, self, &[])?;
+                        case.save(tx)?;
                         return Ok(view);
                     }
                     if (action == Action::Poll && !controlled)
@@ -386,7 +402,7 @@ impl Request {
             case.archive.fill_sections(&page);
         }
         if (source == Source::Mail || case.mode == Some(Mode::Monitor))
-            && let Err(error) = case.process_page(&tx, self, card, source, received)
+            && let Err(error) = case.process_page(&tx, self, card, source)
         {
             if self.pages.is_none() || legalflow_storage::is_database_error(&*error) {
                 return Err(error);
@@ -425,7 +441,7 @@ impl Request {
             }
             return self.failed(tx, saved, reason);
         }
-        case.put(&tx, self, received)?;
+        case.put(&tx)?;
         let view = case.view(&tx, self.as_of, false)?;
         tx.finish()?;
         if self.action == Action::Open && case.mode != Some(Mode::Monitor) {
@@ -436,19 +452,12 @@ impl Request {
 }
 
 impl Case {
-    fn save(&mut self, tx: CaseSession<'_>, req: &Request, messages: &[Receipt]) -> Result<()> {
-        self.put(&tx, req, messages)?;
+    fn save(&self, tx: CaseSession<'_>) -> Result<()> {
+        self.put(&tx)?;
         tx.finish()
     }
 
-    fn put(&mut self, tx: &CaseSession<'_>, req: &Request, messages: &[Receipt]) -> Result<()> {
-        for message in messages {
-            self.confirmed.push(Confirmation {
-                at: req.as_of,
-                text: message.text.clone(),
-                attachments: message.files.len(),
-            });
-        }
+    fn put(&self, tx: &CaseSession<'_>) -> Result<()> {
         tx.put(&self.profile.link(), &serde_json::to_string(self)?)
     }
 
@@ -458,7 +467,6 @@ impl Case {
         req: &Request,
         card: &Card,
         source: Source,
-        received: &mut Vec<Receipt>,
     ) -> Result<()> {
         let raw = if source == Source::Kad {
             &card.kad
@@ -470,7 +478,7 @@ impl Case {
             Err(_) if req.pages.is_some() => Page::failure("история не распознана"),
             Err(error) => return Err(error.into()),
         };
-        self.apply_page(tx, req, &card.profile, source, &page, received)
+        self.apply_page(tx, req, &card.profile, source, &page)
     }
 
     fn apply_page(
@@ -480,7 +488,6 @@ impl Case {
         profile: &Profile,
         source: Source,
         page: &Page,
-        received: &mut Vec<Receipt>,
     ) -> Result<()> {
         let first = source == Source::Kad && self.kad.success().is_none();
         let stream = if source == Source::Kad {
@@ -513,8 +520,7 @@ impl Case {
             return Ok(());
         }
         if first {
-            received.push(self.summary(tx, req)?);
-            return Ok(());
+            return tx.queue_notice(&self.profile.link(), None);
         }
         for event in notices {
             if live && !event.belongs_to(&self.profile.proceeding_id) {
@@ -525,15 +531,10 @@ impl Case {
             if req.action == Action::Inbox {
                 self.mail_updates.push((event.id, text));
             } else {
-                received.push(req.receipt(text, Vec::new()));
+                tx.queue_notice(&self.profile.link(), Some(&text))?;
             }
         }
-        // Вложения этого же приёма могут уточнить часы. Задания уже в
-        // транзакции. Перед выдачей перечитаем итог по всем источникам.
-        if req.action == Action::Inbox {
-            return Ok(());
-        }
-        self.deliver(tx, req, received).map(|_| ())
+        Ok(())
     }
 }
 

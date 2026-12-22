@@ -304,7 +304,7 @@ impl Request {
             }
         }
         case.archive.directory = Some(root);
-        case.save(tx, self, &[])?;
+        case.save(tx)?;
         Ok(true)
     }
 

@@ -252,14 +252,13 @@ impl Request {
         if !Page::deserialize(&row["kad"]).is_ok_and(|p| p.complete && p.error.is_none()) {
             return Ok(());
         }
-        let mut messages = Vec::new();
         if let Some(mut case) = Case::read(&tx, &target.query)?
             && case.mode == Some(Mode::Monitor)
         {
             if case.early_first_page(self.as_of) {
                 return Ok(());
             }
-            if let Err(error) = case.read_card(&tx, self, &rows, &mut messages) {
+            if let Err(error) = case.read_card(&tx, self, &rows) {
                 if legalflow_storage::is_database_error(&*error) {
                     return Err(error);
                 }
@@ -268,11 +267,10 @@ impl Request {
             if case.kad.success() != Some(self.as_of) {
                 return Ok(());
             }
-            case.put(&tx, self, &messages)?;
+            case.put(&tx)?;
         }
         tx.resume(&start, &stamp(self.as_of))?;
         tx.finish()?;
-        received.extend(messages);
         Ok(())
     }
 }

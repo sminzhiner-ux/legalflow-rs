@@ -1,5 +1,5 @@
 //! Один шаг учебных часов. До и после чтения сверяем состояние дела.
-use super::{Card, Case, Failure, Mode, Page, Receipt, Request, Result};
+use super::{Card, Case, Failure, Mode, Page, Request, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use legalflow_hearings::Source;
 use legalflow_storage::{CaseSession, Store};
@@ -32,7 +32,7 @@ impl Request {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
             case.add_plan(&tx, self.as_of, &mut view)?;
-            case.put(&tx, self, &[])?;
+            case.put(&tx)?;
             view["warning"] = json!(super::recovery::warning(&tx, self.as_of)?);
             tx.finish()?;
             view["mode"] = json!(case.mode);
@@ -109,12 +109,8 @@ impl Request {
                 }
                 Err(Failure::Confirmation(_)) => unreachable!(),
             };
-            let mut messages = Vec::new();
-            match case.read_card(&tx, self, &matches, &mut messages) {
-                Ok(()) => {
-                    case.save(tx, self, &messages)?;
-                    received.extend(messages);
-                }
+            match case.read_card(&tx, self, &matches) {
+                Ok(()) => case.save(tx)?,
                 Err(error) if legalflow_storage::is_database_error(&*error) => return Err(error),
                 Err(_) => {
                     // Отбрасываем и частичные изменения заседаний, и подготовленные сообщения.
@@ -126,7 +122,7 @@ impl Request {
                     {
                         let failure = Page::failure("карточка не принята, требуется сверка");
                         saved.kad.advance(&failure, Source::Kad, self.as_of)?;
-                        saved.save(tx, self, &[])?;
+                        saved.save(tx)?;
                     }
                 }
             }
@@ -155,6 +151,10 @@ impl Request {
             .into_iter()
             .map(|p| json!({"started": p.started, "text": p.text, "resumed": p.resumed}))
             .collect();
+        tx.finish()?;
+        for view in &mut cases {
+            self.dispatch(store, view, &mut received)?;
+        }
         Ok(json!({
             "round": round, "calls": calls, "received": received, "cases": cases,
             "paused_since": paused, "alerts": alerts, "recovery": recovery,
@@ -172,7 +172,6 @@ impl Case {
         tx: &CaseSession<'_>,
         req: &Request,
         matches: &[Value],
-        messages: &mut Vec<Receipt>,
     ) -> Result<()> {
         let [raw] = matches else {
             return Err("Нет однозначного ответа по карточке".into());
@@ -182,6 +181,6 @@ impl Case {
         if !self.profile.same_case(&card.profile) {
             return Err("Реквизиты карточки требуют сверки".into());
         }
-        self.process_page(tx, req, &card, Source::Kad, messages)
+        self.process_page(tx, req, &card, Source::Kad)
     }
 }

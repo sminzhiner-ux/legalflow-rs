@@ -74,8 +74,7 @@ impl Request {
                     }
                 }
             }
-            let mut ready = Vec::new();
-            let mut view = case.finish_files(&tx, self, &mut ready)?;
+            let mut view = case.finish_files(&tx, self)?;
             if lock.is_err() {
                 view["archive_error"] = json!("Не удалось начать получение оригиналов.");
             }
@@ -84,7 +83,7 @@ impl Request {
                 view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
             }
             tx.finish()?;
-            received.extend(ready);
+            self.dispatch(store, &mut view, received)?;
             return Ok(view);
         }
         let lock = lock?;
@@ -182,7 +181,7 @@ impl Request {
                         }
                         let warning = recovery::warning(&tx, self.as_of)?;
                         case.archive.entries[index].error = Some(warning);
-                        case.save(tx, self, &[])?;
+                        case.save(tx)?;
                         received.extend(alerts);
                     }
                 }
@@ -220,15 +219,14 @@ impl Request {
         }
         current.archive.attach(results, batch.count);
         current.reconcile_pdfs(&tx, self)?;
-        current.put(&tx, self, &[])?;
-        let mut ready = Vec::new();
-        let mut view = current.finish_files(&tx, self, &mut ready)?;
+        current.put(&tx)?;
+        let mut view = current.finish_files(&tx, self)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
             view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
         }
         tx.finish()?;
-        received.extend(ready);
+        self.dispatch(store, &mut view, received)?;
         Ok(view)
     }
 
@@ -378,7 +376,7 @@ impl Request {
             return Ok(false);
         };
         change(&mut current.archive.entries[index]);
-        current.save(tx, self, &[])?;
+        current.save(tx)?;
         Ok(true)
     }
 
@@ -426,7 +424,7 @@ impl Request {
         doc.file = Some(plan.file.clone());
         doc.received_at.get_or_insert(self.as_of);
         doc.error = Some(PUBLISHING.into());
-        current.save(tx, self, &[])?;
+        current.save(tx)?;
         Ok(true)
     }
 
@@ -481,7 +479,7 @@ mod tests {
                 received_at: None,
             });
         }
-        case.save(tx, &req, &[])?;
+        case.save(tx)?;
         let batch = Batch {
             root: dir.clone(),
             count: 2,

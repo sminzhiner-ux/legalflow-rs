@@ -12,7 +12,7 @@ pub fn previous(
     attempts
         .iter()
         .rev()
-        .find(|a| a.outcome != Outcome::Rejected && a.calendar_label.is_some())
+        .find(|a| matches!(a.file, Some(Outcome::Accepted | Outcome::Unknown)))
         .map(|a| read(a.job))
         .transpose()
 }

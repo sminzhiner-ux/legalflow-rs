@@ -4,7 +4,8 @@ use chrono::{DateTime, Utc};
 use legalflow_hearings::{Identity, Source};
 use legalflow_kad::CARD;
 use legalflow_matching::History;
-use legalflow_storage::{Delivery, Store};
+use legalflow_storage::{CaseSession, Store};
+use crate::notifications::Context;
 
 pub(super) const STALE: &str = "В деле есть более новые сведения. Проверьте время запроса.";
 const READING: &str = "Вложение ещё обрабатывается. Время будет уточнено.";
@@ -43,7 +44,7 @@ fn check(
     Ok(case.delay(history, now))
 }
 
-fn link(id: &Identity) -> String {
+pub(crate) fn link(id: &Identity) -> String {
     format!("{CARD}{}", id.case_key())
 }
 
@@ -58,10 +59,21 @@ pub(crate) fn snapshot(
     Ok((history, delay))
 }
 
-pub(crate) fn delayed(batch: &Delivery<'_>, now: DateTime<Utc>) -> Result<bool> {
-    let history = batch.history();
-    let json = batch.load_case(&link(history.hearing().identity()))?;
+pub(crate) fn delayed(
+    tx: &CaseSession<'_>,
+    history: &History,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let json = tx.load(&link(history.hearing().identity()))?;
     Ok(check(json, history, now)?.is_some())
+}
+
+pub(crate) fn context(tx: &CaseSession<'_>, input: &Context) -> Result<Option<Context>> {
+    let id = &input.hearing;
+    let Some(case) = Case::read(tx, &link(id))? else {
+        return Ok(None);
+    };
+    Ok(Some(case.context(id.clone(), input.as_of, &input.chat)))
 }
 
 #[cfg(test)]
@@ -85,10 +97,20 @@ mod tests {
             if issued {
                 let (history, _) = tx.hearing(&id)?;
                 let date = history.hearing().calendar_slot(at).unwrap().label();
-                tx.include(&id, "owner", &at.to_rfc3339(), "Назначено", Some(&date))?;
+                let msg = tx.begin_text("demo", None, "owner", &at.to_rfc3339(), "Назначено")?;
+                tx.include(msg, &id, "Назначено", Some(&date))?;
+                tx.finish()?;
+                store.case_session()?.text_reply(msg, legalflow_storage::Outcome::Accepted)?;
+                let tx = store.case_session()?;
+                let attempt = tx.hearing(&id)?.1[0].id;
+                let call = tx.begin_file(attempt, &at.to_rfc3339())?;
+                tx.finish()?;
+                store.case_session()?.file_reply(call, legalflow_storage::Outcome::Accepted)?;
             } else {
                 tx.retire(&id)?;
+                tx.finish()?;
             }
+            let tx = store.case_session()?;
             let mut hold = Review {
                 source: Source::ActText,
                 reference: "pdf:a2:romashka".into(),
@@ -100,7 +122,11 @@ mod tests {
             };
             Case::apply_review(&tx, &id, hold.clone(), true, at)?;
             assert!(tx.hearing(&id)?.0.hearing().calendar(at).is_none());
-            tx.include(&id, "owner", &at.to_rfc3339(), "Сверка", None)?;
+            let msg = tx.begin_text("demo", None, "owner", &at.to_rfc3339(), "Сверка")?;
+            tx.include(msg, &id, "Сверка", None)?;
+            tx.finish()?;
+            store.case_session()?.text_reply(msg, legalflow_storage::Outcome::Accepted)?;
+            let tx = store.case_session()?;
             hold.resolved_by = Some("a2".into());
             Case::apply_review(&tx, &id, hold.clone(), true, at)?;
             Case::apply_review(&tx, &id, hold, true, at)?;

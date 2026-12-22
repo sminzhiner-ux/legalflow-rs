@@ -1,6 +1,5 @@
 //! Чтение файла не удерживает SQLite. При записи проверяем привязку заново.
 use super::{Archive, Case, Request, Result};
-use crate::cases::Receipt;
 use legalflow_hearings::Source;
 use legalflow_matching::pdf::{Document, Row, Text};
 use legalflow_matching::{History, Link};
@@ -278,7 +277,6 @@ impl Case {
         &mut self,
         tx: &CaseSession<'_>,
         request: &Request,
-        received: &mut Vec<Receipt>,
     ) -> Result<Value> {
         if request.background
             || self.kad.success().max(self.mail.success()) > Some(request.as_of)
@@ -286,11 +284,17 @@ impl Case {
         {
             return self.view(tx, request.as_of, false);
         }
-        let start = received.len();
         let updates = std::mem::take(&mut self.mail_updates);
         if request.chat.permitted() {
-            let mut timing = Vec::new();
-            let sent = self.deliver(tx, request, &mut timing)?;
+            let mut sent = BTreeSet::new();
+            for id in self.hearings(tx)? {
+                if let Some(&job) = tx.pending(&id)?.last()
+                    && !matches!(tx.entry(&id, job)?, legalflow_matching::Entry::Edit(_))
+                    && self.delay(&tx.hearing(&id)?.0, request.as_of).is_none()
+                {
+                    sent.insert(id.hearing_id);
+                }
+            }
             for (event, text) in &updates {
                 if self.archive.awaiting(event) {
                     self.mail_updates.push((event.clone(), text.clone()));
@@ -306,13 +310,12 @@ impl Case {
                         })
                 });
                 if !included {
-                    received.push(request.receipt(text.clone(), Vec::new()));
+                    tx.queue_notice(&self.profile.link(), Some(text))?;
                 }
             }
-            received.extend(timing);
         }
-        if !updates.is_empty() || received.len() != start {
-            self.put(tx, request, &received[start..])?;
+        if !updates.is_empty() {
+            self.put(tx)?;
         }
         self.view(tx, request.as_of, false)
     }

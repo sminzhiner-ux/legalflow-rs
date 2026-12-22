@@ -92,7 +92,7 @@ impl Request {
                 case.kad.start(self.as_of);
                 let mut view = case.view(&tx, self.as_of, true)?;
                 view["paused_since"] = json!(tx.paused_since()?);
-                case.put(&tx, self, &[])?;
+                case.put(&tx)?;
                 view["warning"] = json!(super::recovery::warning(&tx, self.as_of)?);
                 tx.finish()?;
                 return Ok(view);
@@ -154,7 +154,7 @@ impl Request {
         if case.mode == Some(Mode::Monitor) && case.kad.attempted() != Some(self.as_of) {
             case.kad
                 .advance(&Page::failure(reason), Source::Kad, self.as_of)?;
-            case.put(&tx, self, &[])?;
+            case.put(&tx)?;
         }
         let mut view = case.view(&tx, self.as_of, false)?;
         tx.finish()?;

@@ -1,10 +1,10 @@
-//! Карточка, история источников и подтверждение учебной сводки под одной блокировкой.
+//! Карточка, история источников и задания на отправку под одной блокировкой.
 use super::{Attempt, Result, Store, apply_check, delivery, restore};
 use legalflow_hearings::{Identity, Source};
 use legalflow_matching::{Check, Entry, History, Review};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-pub struct CaseSession<'a>(Transaction<'a>);
+pub struct CaseSession<'a>(pub(super) Transaction<'a>);
 
 pub(super) fn history_at(db: &Connection, id: &Identity, job: i64) -> Result<History> {
     let mut history = History::new(id.clone())?;
@@ -169,26 +169,6 @@ impl CaseSession<'_> {
 
     pub fn retire(&self, id: &Identity) -> Result<()> {
         delivery::remove_pending(&self.0, &id.key())
-    }
-
-    /// Имитация приняла итог заседания вместе с остальными сообщениями дела.
-    pub fn include(
-        &self,
-        id: &Identity,
-        recipient: &str,
-        at: &str,
-        summary: &str,
-        calendar_label: Option<&str>,
-    ) -> Result<()> {
-        let key = id.key();
-        delivery::remove_pending(&self.0, &key)?;
-        self.0.execute(
-            "INSERT INTO attempts(report_id, recipient, attempted_at, summary, calendar_label, outcome)
-             SELECT id, ?2, ?3, ?4, ?5, 'accepted'
-             FROM reports WHERE hearing=?1 ORDER BY id DESC LIMIT 1",
-            params![key, recipient, at, summary, calendar_label],
-        )?;
-        Ok(())
     }
 
     pub fn mail_receipts(&self) -> Result<Vec<(u32, Option<String>)>> {
