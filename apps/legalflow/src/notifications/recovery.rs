@@ -197,6 +197,37 @@ fn late_reply_only_completes_its_own_attempt() -> Result<()> {
 }
 
 #[test]
+fn late_text_reply_cannot_requeue_the_move_or_send_its_file() -> Result<()> {
+    for outcome in [Outcome::Rejected, Outcome::Accepted] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("chat.sqlite");
+        let (mut input, kad, mail) = scenario()?;
+        let mut db = Store::open(&path)?;
+        let mut other = Store::open(&path)?;
+        db.check(&input.hearing, &kad)?;
+        deliver(&mut db, &input, |part| {
+            assert!(matches!(part, Part::Text(_, true)));
+            other.check(&input.hearing, &mail).unwrap();
+            Some(outcome)
+        })?;
+        let saved = db.delivery(&input.hearing)?;
+        assert_eq!(saved.pending().len(), 1);
+        assert_eq!(saved.attempts()[0].outcome, outcome);
+        assert!(saved.attempts()[0].calendar_label.is_none());
+        input.as_of = mail.at;
+        deliver(&mut db, &input, |part| {
+            let Part::Text(text, false) = part else {
+                panic!("отмена не допускает файла");
+            };
+            assert!(text.contains("Отменено заседание"));
+            Some(Outcome::Accepted)
+        })?;
+        assert!(db.delivery(&input.hearing)?.pending().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn revocation_blocks_text_and_is_rechecked_between_parts() -> Result<()> {
     for field in [
         "recipient",

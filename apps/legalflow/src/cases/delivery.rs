@@ -168,7 +168,18 @@ impl Request {
             return Ok(());
         }
         let notices = tx.notices(&link)?;
-        let ids = case.hearings(&tx)?;
+        let mut ids = Vec::new();
+        for id in case.hearings(&tx)? {
+            // Обновление другого источника не сдвигает время чтения PDF
+            // или ручной правки для запроса, пришедшего раньше них.
+            if now > self.as_of {
+                let (history, _) = tx.hearing(&id)?;
+                if case.delay(&history, self.as_of).is_some() {
+                    continue;
+                }
+            }
+            ids.push(id);
+        }
         tx.finish()?;
 
         let mut summary = false;

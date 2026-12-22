@@ -1,5 +1,7 @@
 # 011. Одно сообщение после перерыва Telegram
 
+Удержание записи во время вызова канала и общий ответ за текст и файл заменены [решением 020](ADR-020-delivery.md) в версии базы 14.
+
 13 декабря 2026 г. Предложено в [PR № 10](https://github.com/sminzhiner-ux/legalflow-rs/pull/10) по [задаче № 9](https://github.com/sminzhiner-ux/legalflow-rs/issues/9). Дополняет [решение 007](ADR-007-hearing-history.md) и [решение 010](ADR-010-source-checks.md).
 
 ## Задача и выбор

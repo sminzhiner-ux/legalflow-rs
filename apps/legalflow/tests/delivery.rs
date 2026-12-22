@@ -302,11 +302,13 @@ fn file_retry_keeps_accepted_text_and_uses_the_new_room() {
     assert!(only(&partial)["ics"].is_null());
     assert_eq!(partial["attempts"][0]["text"], "Принято");
     assert_eq!(partial["attempts"][0]["file"], "Временный отказ");
+    assert_eq!(partial["file_waiting"], true);
     let mut mail = example("recovered");
     mail["checks"][0]["reports"][0]["decision"]["room"] = json!("зал 17");
     run(dir, "replay", &mail);
     let retry = deliver(dir, &input, "accepted");
     assert_eq!(only(&retry)["text"], "");
+    assert_eq!(retry["file_waiting"], false);
     assert!(only(&retry)["ics"].as_str().unwrap().contains("зал 17"));
     assert_eq!(retry["attempts"].as_array().unwrap().len(), 1);
     let calls = retry["attempts"][0]["files"].as_array().unwrap();
@@ -330,4 +332,32 @@ fn unknown_text_stays_visible_without_a_spurious_file_or_automatic_copy() {
     assert_eq!(entry["text"], "Результат неизвестен");
     assert!(entry["file"].is_null());
     assert!(entry["check"].as_str().unwrap().contains("сообщение"));
+}
+
+#[test]
+fn invalid_service_response_is_not_printed_or_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = example("telegram");
+    run(dir, "replay", &example("outage"));
+    let marker = "synthetic-private-response";
+    let samples = [("deliver", input.clone()), ("case", example("case"))];
+    for (command, mut data) in samples {
+        data["reply"] = json!(marker);
+        let path = dir.join("response.json");
+        std::fs::write(&path, data.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+            .arg(command)
+            .arg(&path)
+            .arg("--db")
+            .arg(dir.join("test.db"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(marker));
+    }
+    let bytes = std::fs::read(dir.join("test.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains(marker));
+    assert!(only(&deliver(dir, &input, "accepted"))["ics"].is_string());
 }

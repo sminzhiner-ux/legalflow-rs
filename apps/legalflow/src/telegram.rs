@@ -78,7 +78,11 @@ pub fn run(path: &OsStr, db: &Path) -> Result<String, String> {
     if !authorized(&tx, &context.chat).map_err(|_| error)? {
         return Ok(denied());
     }
-    let (_, history) = tx.hearing(&context.hearing).map_err(|_| error)?;
+    let (state, history) = tx.hearing(&context.hearing).map_err(|_| error)?;
+    let file_waiting = sender
+        .waiting_file(&tx, &state, &history)
+        .map_err(|_| error)?
+        .is_some();
     let attempts = history
         .iter()
         .map(|a| attempt_view(&tx, a))
@@ -91,6 +95,8 @@ pub fn run(path: &OsStr, db: &Path) -> Result<String, String> {
         }));
     }
     let waiting = tx.pending(&context.hearing).map_err(|_| error)?.len();
-    let report = json!({"attempts":attempts, "waiting":waiting, "received":received});
+    let report = json!({
+        "attempts":attempts, "waiting":waiting, "file_waiting":file_waiting, "received":received
+    });
     serde_json::to_string_pretty(&report).map_err(|_| "Не удалось вывести отчёт.".into())
 }

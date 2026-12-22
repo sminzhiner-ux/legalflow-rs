@@ -617,7 +617,8 @@ pub fn run(
         if !req.can_view(&mut store) {
             return Ok(denied().to_string());
         }
-        let mut view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
+        let mut view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")?
+        {
             json!({"warning": "Время запроса раньше восстановления доступа к КАД."})
         } else if req.action == Action::Documents {
             drop(guard);

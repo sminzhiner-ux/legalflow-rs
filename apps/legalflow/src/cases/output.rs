@@ -60,8 +60,10 @@ pub(crate) fn snapshot(
 }
 
 pub(crate) fn delayed(tx: &CaseSession<'_>, history: &History, now: DateTime<Utc>) -> Result<bool> {
-    let json = tx.load(&link(history.hearing().identity()))?;
-    Ok(check(json, history, now)?.is_some())
+    let Some(case) = Case::read(tx, &link(history.hearing().identity()))? else {
+        return Ok(false);
+    };
+    Ok(case.as_of(now) > now || case.delay(history, now).is_some())
 }
 
 pub(crate) fn context(tx: &CaseSession<'_>, input: &Context) -> Result<Option<Context>> {

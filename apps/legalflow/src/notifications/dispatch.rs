@@ -3,7 +3,7 @@
 use super::{Chat, Context, Result, invitations, message, pending_details};
 use crate::cases::output;
 use chrono::{DateTime, Utc};
-use legalflow_hearings::Identity;
+use legalflow_hearings::{Identity, Slot};
 use legalflow_matching::{Entry, History};
 use legalflow_storage::{Attempt, CaseSession, Outcome, Store};
 use serde_json::{Value, json};
@@ -126,6 +126,34 @@ impl Sender<'_> {
         Ok(())
     }
 
+    pub fn waiting_file(
+        &self,
+        tx: &CaseSession<'_>,
+        history: &History,
+        attempts: &[Attempt],
+    ) -> Result<Option<Slot>> {
+        let Some(attempt) = attempts.last() else {
+            return Ok(None);
+        };
+        let hearing = history.hearing();
+        let id = hearing.identity();
+        if attempt.recipient != self.chat.recipient
+            || attempt.outcome != Outcome::Accepted
+            || !matches!(attempt.file, None | Some(Outcome::Rejected))
+            || attempt.planned.is_none()
+            || !tx.pending(id)?.is_empty()
+            || output::delayed(tx, history, self.now)?
+        {
+            return Ok(None);
+        }
+        let Some(slot) = hearing.calendar_slot(self.now) else {
+            return Ok(None);
+        };
+        let original = tx.history_at(id, attempt.job)?;
+        let changed = invitations::changed(hearing, original.hearing(), slot.start, self.now);
+        Ok((!changed).then_some(slot))
+    }
+
     pub fn file(
         &mut self,
         store: &mut Store,
@@ -133,31 +161,20 @@ impl Sender<'_> {
         dispatch: Option<i64>,
     ) -> Result<bool> {
         let tx = store.case_session()?;
-        if !authorized(&tx, self.chat)? || !tx.pending(id)?.is_empty() {
+        if !authorized(&tx, self.chat)? {
             return Ok(true);
         }
         let (history, attempts) = tx.hearing(id)?;
         let Some(attempt) = attempts.last() else {
             return Ok(true);
         };
-        if dispatch.is_some() && dispatch != attempt.dispatch
-            || attempt.recipient != self.chat.recipient
-            || attempt.outcome != Outcome::Accepted
-            || !matches!(attempt.file, None | Some(Outcome::Rejected))
-            || attempt.planned.is_none()
-            || output::delayed(&tx, &history, self.now)?
-        {
+        if dispatch.is_some() && dispatch != attempt.dispatch {
             return Ok(true);
         }
-        let hearing = history.hearing();
-        let Some(slot) = hearing.calendar_slot(self.now) else {
+        let Some(slot) = self.waiting_file(&tx, &history, &attempts)? else {
             return Ok(true);
         };
-        let original = tx.history_at(id, attempt.job)?;
-        if invitations::changed(hearing, original.hearing(), slot.start, self.now) {
-            return Ok(true);
-        }
-        let Some(file) = hearing.calendar(self.now) else {
+        let Some(file) = history.hearing().calendar(self.now) else {
             return Ok(true);
         };
         let call = tx.begin_file(attempt.id, &self.now.to_rfc3339(), &slot.label())?;
