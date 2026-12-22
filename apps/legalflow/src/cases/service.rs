@@ -171,18 +171,15 @@ impl Service<'_> {
 }
 
 pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool) -> Result<()> {
-    let root = match mail.canonicalize() {
-        Ok(dir) => dir,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let path = std::path::absolute(mail)?;
-            let parent = path.parent().ok_or("Укажите каталог ящика.")?;
-            let name = path.file_name().ok_or("Укажите имя ящика.")?;
-            parent.canonicalize()?.join(name)
+    // Отсутствующий каталог не создаём. При появлении ящика read_mail
+    // заново сверит его с базой и всеми архивами перед чтением.
+    match mail.canonicalize() {
+        Ok(dir) if !inbox::separate(db, &dir)? => {
+            return Err("Храните ящик отдельно от базы.".into());
         }
+        Ok(_) => (),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
         Err(err) => return Err(err.into()),
-    };
-    if !inbox::separate(db, &root)? {
-        return Err("Храните ящик отдельно от базы.".into());
     }
     let store = Store::open(db)?;
     let mut path = db.canonicalize()?.into_os_string();

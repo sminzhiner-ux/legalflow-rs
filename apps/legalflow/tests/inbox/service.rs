@@ -8,6 +8,10 @@ struct Service(Child, BufReader<ChildStdout>);
 
 impl Service {
     fn start(root: &Path, input: &Value) -> Self {
+        Self::with_mail(root, input, "mail")
+    }
+
+    fn with_mail(root: &Path, input: &Value, mail: &str) -> Self {
         fs::write(root.join("source"), input.to_string()).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_legalflow"))
             .current_dir(root)
@@ -18,7 +22,7 @@ impl Service {
                 "--db",
                 "db",
                 "--mail-dir",
-                "mail",
+                mail,
                 "--clock-stdin",
             ])
             .stdin(Stdio::piped())
@@ -250,6 +254,17 @@ fn delivery_retry_respects_current_rights_and_an_unknown_result_is_final() {
     }
 }
 
+fn cancel_by_mail(root: &Path) {
+    let path = root.join("mail/2.txt");
+    super::replace(&path, "a41", "a42");
+    super::replace(&path, "об отложении", "об отмене");
+    super::replace(
+        &path,
+        "3 | 30.01.2030 11:00 | Europe/Moscow | зал 7",
+        "4 | отменено",
+    );
+}
+
 #[test]
 fn cancellation_before_delayed_answer_prevents_the_old_file() {
     let tmp = setup();
@@ -261,14 +276,7 @@ fn cancellation_before_delayed_answer_prevents_the_old_file() {
     let sent = service.at("2030-01-15T09:00:00Z");
     assert_eq!(sent["waiting_text"], 1);
     assert_eq!(sent["received"][0]["files"], json!([]));
-    let path = root.join("mail/2.txt");
-    super::replace(&path, "a41", "a42");
-    super::replace(&path, "об отложении", "об отмене");
-    super::replace(
-        &path,
-        "3 | 30.01.2030 11:00 | Europe/Moscow | зал 7",
-        "4 | отменено",
-    );
+    cancel_by_mail(root);
     input["delay_text"] = json!(false);
     fs::write(root.join("source"), input.to_string()).unwrap();
     let cancelled = service.at("2030-01-15T09:05:00Z");
@@ -313,13 +321,13 @@ fn missing_mail_directory_does_not_block_catch_up_or_delivery() {
     let root = tmp.path();
     run(root, &example());
     let input = movement(false, "2030-01-15T06:00:00Z");
-    fs::rename(root.join("mail"), root.join("offline")).unwrap();
-    let mut service = Service::start(root, &input);
+    let mut service = Service::with_mail(root, &input, "offline/mail");
     let report = service.at("2030-01-15T12:00:00Z");
     assert_eq!(report["calls"].as_array().unwrap().len(), 1);
     assert_eq!(report["received"][0]["files"].as_array().unwrap().len(), 1);
     assert!(report["warning"].is_string());
-    fs::rename(root.join("offline"), root.join("mail")).unwrap();
+    fs::create_dir(root.join("offline")).unwrap();
+    fs::rename(root.join("mail"), root.join("offline/mail")).unwrap();
     let mut supplied = input.clone();
     supplied["batch"] = json!([100, 0]);
     fs::write(root.join("source"), supplied.to_string()).unwrap();
@@ -332,6 +340,11 @@ fn missing_mail_directory_does_not_block_catch_up_or_delivery() {
 
 #[test]
 fn unavailable_policy_keeps_intake_private_and_preserves_the_cancellation() {
+    check_private_intake(false);
+    check_private_intake(true);
+}
+
+fn check_private_intake(by_mail: bool) {
     let tmp = setup();
     let root = tmp.path();
     let input = example();
@@ -341,8 +354,11 @@ fn unavailable_policy_keeps_intake_private_and_preserves_the_cancellation() {
     let tx = db.case_session().unwrap();
     tx.set_demo_access("недоступно").unwrap();
     tx.finish().unwrap();
-    let cancelled = movement(true, "2030-01-15T06:00:00Z");
-    fs::write(root.join("source"), cancelled.to_string()).unwrap();
+    if by_mail {
+        cancel_by_mail(root);
+    }
+    let cards = movement(!by_mail, "2030-01-15T06:00:00Z");
+    fs::write(root.join("source"), cards.to_string()).unwrap();
     let hidden = service.at("2030-01-15T12:00:00Z");
     assert!(hidden["cases"].is_null() && hidden["received"].is_null());
     let tx = db.case_session().unwrap();
