@@ -355,7 +355,7 @@ fn cancellation_commits_before_late_answer_and_survives_restart() {
     bot.done();
     let mut bot = Service::start(bot.stop());
     bot.tick(LATE);
-    bot.updates(json!([button(10,&calendar)]));
+    bot.updates(json!([button(10, &calendar)]));
     bot.answer();
     assert!(bot.text()["text"].as_str().unwrap().contains("отменено"));
     bot.done();
@@ -494,7 +494,7 @@ fn failed_command_cannot_hold_back_another_cases_cancellation() {
     bot.rights(rights);
     fs::write(bot.root.join("source"), source.to_string()).unwrap();
     bot.tick(EARLY);
-    bot.updates(json!([command(9,"Д-012/2030")]));
+    bot.updates(json!([command(9, "Д-012/2030")]));
     let party = key(&bot.text(), "Ромашка");
     bot.done();
     bot.click(10, &party);
