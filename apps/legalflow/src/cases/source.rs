@@ -63,6 +63,19 @@ impl Request {
         {
             return Err(Failure::Confirmation(Restriction::challenge("карточка")));
         }
+        if source == Source::Kad
+            && let [row] = matches.as_slice()
+            && let Some(seconds) = row["kad"]["retry_after_503"].as_i64()
+            && seconds > 0
+        {
+            return Err(Failure::Confirmation(Restriction {
+                stage: "карточка",
+                reason: "КАД временно недоступен",
+                temporary: true,
+                retry_seconds: Some(seconds),
+                profile: None,
+            }));
+        }
         Ok(matches)
     }
 

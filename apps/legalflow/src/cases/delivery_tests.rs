@@ -68,6 +68,7 @@ fn cancellation_during_first_summary_or_update_survives_restart() -> Result<()> 
         let mut sender = Sender {
             chat: &req.chat,
             now: req.as_of,
+            delayed: None,
             send: &mut |part| match part {
                 Part::Text(text, true) => {
                     assert!(text.contains("30.01.2030"));
@@ -133,6 +134,7 @@ fn late_summary_refusal_does_not_repeat_a_separate_cancellation() -> Result<()> 
         let mut sender = Sender {
             chat: &req.chat,
             now: req.as_of,
+            delayed: None,
             send: &mut |part| {
                 assert!(matches!(part, Part::Text(_, true)));
                 cancel
@@ -360,5 +362,39 @@ fn trusted_permissions_are_required_for_summary_update_and_service_alert() -> Re
             view = prepare(&cancellation(&link)?, &mut db)?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn stopping_between_cards_only_commits_finished_checks() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("cases.db");
+    let mut db = Store::open(&path)?;
+    let mut req = sample()?;
+    let mut links = Vec::new();
+    for key in ["first", "second"] {
+        req.cards.as_mut().unwrap()[0]["proceeding_id"] = json!(key);
+        links.push(prepare(&req, &mut db)?["link"].clone());
+    }
+    req.action = Action::Schedule;
+    req.as_of = "2030-01-15T09:00:00Z".parse()?;
+    let mut cards = req.cards.take().unwrap();
+    cards.push(sample()?.cards.unwrap().remove(0));
+    req.cards = Some(cards);
+    let mut calls = Vec::new();
+    let mut stop = false;
+    req.sweep(&path, &mut db, &mut calls, &mut vec![], || {
+        std::mem::replace(&mut stop, true)
+    })?;
+    assert_eq!(json!(calls), json!([links[0]]));
+    drop(db);
+
+    let mut db = Store::open(&path)?;
+    let status = req.status(&mut db, true)?;
+    assert!(status["cases"][0]["gap"].is_null());
+    assert_eq!(status["cases"][1]["gap"]["from"], "2030-01-15T06:00:00Z");
+    req.as_of = "2030-01-15T09:05:00Z".parse()?;
+    let resumed = req.schedule(&path, &mut db, None)?;
+    assert_eq!(resumed["calls"], json!([links[1]]));
     Ok(())
 }

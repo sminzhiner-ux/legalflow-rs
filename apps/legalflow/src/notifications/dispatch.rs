@@ -16,6 +16,7 @@ pub enum Part<'a> {
 pub struct Sender<'a> {
     pub chat: &'a Chat,
     pub now: DateTime<Utc>,
+    pub delayed: Option<&'a std::cell::RefCell<Vec<i64>>>,
     pub send: &'a mut dyn FnMut(Part<'_>) -> Option<Outcome>,
 }
 
@@ -86,6 +87,13 @@ impl Sender<'_> {
         attachments: bool,
     ) -> Result<()> {
         if let Some(reply) = (self.send)(Part::Text(body, attachments)) {
+            // Учебный канал вернёт подтверждение после следующего приёма актов.
+            if let Some(queue) = self.delayed
+                && reply == Outcome::Accepted
+            {
+                queue.borrow_mut().push(dispatch);
+                return Ok(());
+            }
             store.case_session()?.text_reply(dispatch, reply)?;
         }
         Ok(())

@@ -81,6 +81,10 @@ impl Recovery {
         json!({"stage": self.stage, "reason": self.reason, "retry_at": self.retry_at,
             "remaining": count, "temporary": self.temporary})
     }
+
+    pub(super) fn automatic_retry(&self) -> Option<DateTime<Utc>> {
+        self.retry_at.filter(|_| self.temporary)
+    }
 }
 
 pub(super) fn warning(tx: &CaseSession<'_>, now: DateTime<Utc>) -> Result<String> {

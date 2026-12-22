@@ -125,6 +125,7 @@ impl Request {
             let mut sender = Sender {
                 chat: &self.chat,
                 now: self.as_of,
+                delayed: self.delayed.as_ref(),
                 send: &mut |part| telegram.send(self.reply, part),
             };
             sender.text(store, dispatch, &body, false)?;
@@ -146,7 +147,11 @@ impl Request {
         let Some(link) = view["link"].as_str().map(str::to_owned) else {
             return Ok(());
         };
-        if self.background || self.action == Action::Stop || !self.chat.permitted() {
+        if self.intake_only
+            || self.background
+            || self.action == Action::Stop
+            || !self.chat.permitted()
+        {
             return Ok(());
         }
         let tx = store.case_session()?;
@@ -188,6 +193,7 @@ impl Request {
             let mut sender = Sender {
                 chat: &self.chat,
                 now,
+                delayed: self.delayed.as_ref(),
                 send: &mut |part| telegram.send(self.reply, part),
             };
             summary |= notice.body.is_none();
@@ -202,6 +208,7 @@ impl Request {
                 let mut sender = Sender {
                     chat: &self.chat,
                     now,
+                    delayed: self.delayed.as_ref(),
                     send: &mut |part| telegram.send(self.reply, part),
                 };
                 let context = case.context(id, now, &self.chat);

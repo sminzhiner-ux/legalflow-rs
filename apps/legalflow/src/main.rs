@@ -13,6 +13,19 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        (Some("service"), [path, db_flag, db, mail_flag, mail, options @ ..])
+            if db_flag == "--db" && mail_flag == "--mail-dir" =>
+        {
+            let controlled = match options {
+                [] => false,
+                [flag] if flag == "--clock-stdin" => true,
+                _ => return usage_error(),
+            };
+            if cases::service::run(path.as_ref(), db.as_ref(), mail.as_ref(), controlled).is_err() {
+                eprintln!("Не удалось запустить или продолжить учебную службу.");
+                return ExitCode::FAILURE;
+            }
+        }
         (Some(command @ ("replay" | "calendar" | "deliver" | "case")), [path, options @ ..]) => {
             let (options, folder) = match options {
                 [rest @ .., flag, dir] if command == "case" && flag == "--case-dir" => {
@@ -66,6 +79,7 @@ fn main() -> ExitCode {
             );
         }
         (None | Some("--help" | "-h"), []) => {
+            println!("  service ФАЙЛ --db БАЗА --mail-dir ЯЩИК    Работать до команды stop");
             println!(
                 "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  deliver ФАЙЛ --db БАЗА      Передать итог в имитацию Telegram\n  case ФАЙЛ --db БАЗА         Добавить дело или проверить учебный источник\n    --kad-pages ПАПКА         Читать учебные HTML-страницы через Chromium\n    --kad-live                Открыть публичную карточку КАД через Chromium\n    --mail-dir ПАПКА         Прочитать учебный ящик или повторить получение PDF\n    --case-dir ПАПКА          Связать папку дела для сохранения PDF\n  --version                   Показать версию и платформу"
             );

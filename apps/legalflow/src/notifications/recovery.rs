@@ -107,6 +107,7 @@ fn deliver(
     Sender {
         chat: &context.chat,
         now: context.as_of,
+        delayed: None,
         send: &mut send,
     }
     .deliver(store, context, false)

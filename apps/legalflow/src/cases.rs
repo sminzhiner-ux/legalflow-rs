@@ -9,6 +9,7 @@ mod inbox;
 pub(crate) mod output;
 mod recovery;
 mod schedule;
+pub(crate) mod service;
 mod session;
 mod source;
 mod summary;
@@ -79,6 +80,10 @@ struct Request {
     home: PathBuf,
     #[serde(skip)]
     background: bool,
+    #[serde(skip)]
+    intake_only: bool,
+    #[serde(skip)]
+    delayed: Option<std::cell::RefCell<Vec<i64>>>,
     batch: Option<(u64, usize)>,
 }
 
