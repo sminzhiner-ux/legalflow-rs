@@ -6,7 +6,7 @@ mod resolve;
 #[cfg(test)]
 mod tests;
 
-use super::{Action, Case, Page, Receipt, Request, Result, Source, Store};
+use super::{Action, Case, Page, Request, Result, Source, Store};
 use batch::{Item, Outcome};
 use legalflow_mail::{Filing, Mailbox, Notice, UNAVAILABLE};
 use legalflow_storage::CaseSession;
@@ -98,6 +98,9 @@ impl Request {
             return Ok(unsafe_path);
         }
         let mut store = Store::open(db)?;
+        if !self.can_view(&mut store) {
+            return Ok(super::denied());
+        }
         let tx = store.case_session()?;
         if active(&tx)?.iter().any(|c| c.archive.overlaps(&root)) {
             return Ok(unsafe_path);
@@ -114,13 +117,7 @@ impl Request {
         let mut results = Vec::new();
         if self.action == Action::Inbox {
             calls.push("Почта");
-            self.intake(
-                &mut store,
-                &mut mailbox,
-                &mut received,
-                &mut review,
-                &mut results,
-            )?;
+            self.intake(&mut store, &mut mailbox, &mut review, &mut results)?;
         }
         // Приём зафиксирован. Теперь можно прочитать оригиналы вне транзакции.
         let tx = store.case_session()?;
@@ -152,7 +149,11 @@ impl Request {
             Ok(alerts) => received.extend(alerts),
             Err(_) => review.push(json!({"warning":"Проверьте журнал предупреждений КАД."})),
         }
+        if !self.can_view(&mut store) {
+            return Ok(super::denied());
+        }
         Ok(json!({
+            "service_delivery":super::delivery::service_history(&mut store)?,
             "cases":views, "calls":calls, "mail_log":mailbox.log, "review":review,
             "received":received, "mail_results":results,
         }))
@@ -227,7 +228,6 @@ impl Request {
         &self,
         store: &mut Store,
         mailbox: &mut Mailbox,
-        received: &mut Vec<Receipt>,
         review: &mut Vec<Value>,
         results: &mut Vec<Value>,
     ) -> Result<()> {
@@ -301,14 +301,13 @@ impl Request {
             outcomes.push(outcome);
         }
         for (case, items) in cases.iter_mut().zip(queues) {
-            let start = received.len();
             let last = case.mail.success();
             let mut page = case.mail_page();
             let before = case.mail_questions.len();
             let batch = case.prepare(&tx, self, &mut page, items, &mut outcomes)?;
             if page.events.len() != case.mail.len() || before != case.mail_questions.len() {
                 let profile = case.profile.clone();
-                case.apply_page(&tx, self, &profile, Source::Mail, &page, received)?;
+                case.apply_page(&tx, self, &profile, Source::Mail, &page)?;
                 if incomplete {
                     case.mail.partial_mail(last);
                 }
@@ -321,7 +320,7 @@ impl Request {
                 case.mail.advance(&page, Source::Mail, self.as_of)?;
             }
             batch.report(&tx, case, &mut outcomes)?;
-            case.put(&tx, self, &received[start..])?;
+            case.put(&tx)?;
         }
         for outcome in outcomes {
             outcome.save(&tx, results, review)?;

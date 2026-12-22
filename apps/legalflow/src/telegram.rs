@@ -1,5 +1,5 @@
-//! Имитация личного чата. Список принятых передач относится только к этому запуску.
-use crate::notifications::{self, Context, Message};
+//! Учебный канал возвращает только нормализованный исход каждой передачи.
+use crate::notifications::{Context, Part, Sender, attempt_view, authorized};
 use legalflow_storage::{Outcome, Store};
 use serde::Deserialize;
 use serde_json::json;
@@ -13,30 +13,45 @@ struct Scenario {
     reply: Reply,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Reply {
+pub enum Reply {
+    #[default]
     Accepted,
     Rejected,
     Lost,
     Interrupted,
+    TextLost,
+    FileRejected,
 }
 
-struct Telegram {
-    reply: Reply,
-    received: Vec<Message>,
+#[derive(Default)]
+pub struct Telegram {
+    pub text: String,
+    pub files: Vec<String>,
 }
 
 impl Telegram {
-    fn send(&mut self, message: Message) -> Option<Outcome> {
-        let result = match self.reply {
-            Reply::Accepted => Some(Outcome::Accepted),
-            Reply::Lost => Some(Outcome::Unknown),
-            Reply::Interrupted => None,
-            Reply::Rejected => return Some(Outcome::Rejected),
+    pub fn send(&mut self, reply: Reply, part: Part<'_>) -> Option<Outcome> {
+        let result = match (reply, &part) {
+            (Reply::Rejected, _) | (Reply::FileRejected, Part::File(_)) => {
+                return Some(Outcome::Rejected);
+            }
+            (Reply::TextLost, Part::Text(..)) => Some(Outcome::Unknown),
+            (_, Part::Text(_, true)) => Some(Outcome::Accepted),
+            (Reply::Lost, _) => Some(Outcome::Unknown),
+            (Reply::Interrupted, _) => None,
+            _ => Some(Outcome::Accepted),
         };
-        self.received.push(message);
+        match part {
+            Part::Text(body, _) => self.text = body.into(),
+            Part::File(file) => self.files.push(file.into()),
+        }
         result
+    }
+
+    pub fn received(&self) -> bool {
+        !self.text.is_empty() || !self.files.is_empty()
     }
 }
 
@@ -44,38 +59,44 @@ pub fn run(path: &OsStr, db: &Path) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример доставки.")?;
     let Scenario { context, reply } = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|_| "Проверьте формат примера доставки.")?;
-    let mut chat = Telegram {
-        reply,
-        received: Vec::new(),
-    };
+    let denied = || json!({"status":"Нет разрешения на отправку","received":[]}).to_string();
     if !context.permitted() {
-        return Ok(json!({"status": "Нет разрешения на отправку", "received": []}).to_string());
+        return Ok(denied());
     }
     let mut store = Store::open(db).map_err(|_| "Не удалось открыть учебную базу.")?;
-    notifications::deliver(&mut store, &context, |message| chat.send(message))
-        .map_err(|_| "Не удалось завершить доставку. Проверьте историю попыток.")?;
-    let batch = store
-        .delivery(&context.hearing)
-        .map_err(|_| "Не удалось прочитать историю попыток.")?;
-    let attempts: Vec<_> = batch
-        .attempts()
+    let mut chat = Telegram::default();
+    let mut sender = Sender {
+        chat: &context.chat,
+        now: context.as_of,
+        send: &mut |part| chat.send(reply, part),
+    };
+    let error = "Не удалось завершить доставку. Проверьте историю попыток.";
+    sender
+        .deliver(&mut store, &context, false)
+        .map_err(|_| error)?;
+    let tx = store.case_session().map_err(|_| error)?;
+    if !authorized(&tx, &context.chat).map_err(|_| error)? {
+        return Ok(denied());
+    }
+    let (state, history) = tx.hearing(&context.hearing).map_err(|_| error)?;
+    let file_waiting = sender
+        .waiting_file(&tx, &state, &history)
+        .map_err(|_| error)?
+        .is_some();
+    let attempts = history
         .iter()
-        .map(|a| {
-            let result = match a.outcome {
-                Outcome::Accepted => "Принято",
-                Outcome::Rejected => "Временный отказ",
-                Outcome::Unknown => "Результат неизвестен",
-            };
-            json!({
-                "job": a.job, "recipient": a.recipient, "at": a.at,
-                "summary": a.summary, "result": result
-            })
-        })
-        .collect();
+        .map(|a| attempt_view(&tx, a))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| error)?;
+    let mut received = Vec::new();
+    if chat.received() {
+        received.push(json!({
+            "recipient":context.chat.recipient, "text":chat.text, "ics":chat.files.first()
+        }));
+    }
+    let waiting = tx.pending(&context.hearing).map_err(|_| error)?.len();
     let report = json!({
-        "attempts": attempts,
-        "waiting": batch.pending().len(),
-        "received": chat.received
+        "attempts":attempts, "waiting":waiting, "file_waiting":file_waiting, "received":received
     });
     serde_json::to_string_pretty(&report).map_err(|_| "Не удалось вывести отчёт.".into())
 }

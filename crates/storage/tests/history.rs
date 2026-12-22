@@ -1,3 +1,4 @@
+mod prior;
 use legalflow_hearings::{Decision, Identity, Report, Source, Status};
 use legalflow_matching::{Entry, Link};
 use legalflow_storage::Store;
@@ -272,6 +273,7 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
         db.record(&id, 1, &initial).unwrap();
         db.record(&id, 2, &cancel()).unwrap();
     }
+    prior::remove_delivery_tables(&path);
     Connection::open(&path)
         .unwrap()
         .execute_batch(
@@ -299,13 +301,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 14] {
+    for version in [0, 15] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=14"
+            "PRAGMA user_version=15"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -365,6 +367,7 @@ fn review_is_atomic_per_proceeding_and_retries_do_not_enqueue_again() {
     }
     drop(db);
     let conn = Connection::open(&path).unwrap();
+    prior::remove_delivery_tables(&path);
     conn.execute_batch(
         "DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=3;
          CREATE TRIGGER interrupt BEFORE INSERT ON pending BEGIN
@@ -504,6 +507,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     db.record(&id, 2, &first).unwrap();
     drop(db);
     let conn = Connection::open(&path).unwrap();
+    prior::remove_delivery_tables(&path);
     let downgrade = "DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=2";
     conn.execute_batch(downgrade).unwrap();
     let payload: String = conn
@@ -530,7 +534,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 13)] {
+    for (file, expected) in [(&copy, 2), (&path, 14)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -617,6 +621,7 @@ fn version_four_copy_and_manual_choice_survive_independent_checks() {
         db.record(&id, i as u32 + 1, entry).unwrap();
     }
     drop(db);
+    prior::remove_delivery_tables(&path);
     let downgrade = "DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; DROP TABLE attempts; DROP TABLE source_positions; DROP TABLE checks; PRAGMA user_version=4";
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(downgrade).unwrap();
@@ -719,8 +724,12 @@ fn failed_attempt_insert_preserves_the_whole_queue() {
              SELECT RAISE(ABORT,'stop'); END;",
         )
         .unwrap();
-    let batch = db.delivery(&id).unwrap();
-    let result = batch.start(2, "owner", "2030-12-21T06:00:00Z", "Перенос", None);
+    let tx = db.case_session().unwrap();
+    let msg = tx
+        .begin_text("demo", None, "owner", "2030-12-21T06:00:00Z", "Перенос")
+        .unwrap();
+    let result = tx.include(msg, &id, "Перенос", None);
+    drop(tx);
     assert!(result.is_err());
     drop(db);
     let mut db = Store::open(&path).unwrap();
@@ -745,6 +754,7 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
         db.record(&id, i as u32 + 1, entry).unwrap();
     }
     drop(db);
+    prior::remove_delivery_tables(&path);
     Connection::open(&path)
         .unwrap()
         .execute_batch(
@@ -760,9 +770,13 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
     assert_eq!(batch.history().hearing().revisions().len(), 1);
     let at = "2030-01-15T06:00:00Z";
     let label = batch.history().hearing().selected().unwrap().label();
-    let attempt = batch
-        .start(4, "owner", at, "Выбор времени", Some(&label))
+    let tx = db.case_session().unwrap();
+    let attempt = tx
+        .begin_text("demo", None, "owner", at, "Выбор времени")
         .unwrap();
+    tx.include(attempt, &id, "Выбор времени", Some(&label))
+        .unwrap();
+    tx.finish().unwrap();
     drop(db);
     assert_eq!(saved(&path), (1, 4, 0, 4));
     Connection::open(&path)
@@ -773,15 +787,18 @@ fn version_five_jobs_and_manual_time_survive_upgrade_and_failed_receipt() {
         )
         .unwrap();
     let mut db = Store::open(&path).unwrap();
-    let batch = db.delivery(&id).unwrap();
-    let result = batch.finish(attempt, Outcome::Accepted, "Выбор времени", Some(&label));
+    let result = db
+        .case_session()
+        .unwrap()
+        .text_reply(attempt, Outcome::Accepted);
     assert!(result.is_err());
     drop(db);
     let mut db = Store::open(&path).unwrap();
     let restored = db.delivery(&id).unwrap();
     assert!(restored.pending().is_empty());
     assert_eq!(restored.attempts()[0].outcome, Outcome::Unknown);
-    assert_eq!(restored.attempts()[0].calendar_label, Some(label));
+    assert_eq!(restored.attempts()[0].planned, Some(label));
+    assert!(restored.attempts()[0].calendar_label.is_none());
     let original = Store::read_only(&copy).unwrap().load(&id).unwrap();
     let calendar = |h: &legalflow_matching::History| h.hearing().calendar(at.parse().unwrap());
     assert_eq!(calendar(restored.history()), calendar(&original));
@@ -801,6 +818,7 @@ fn version_six_and_interrupted_summary_keep_the_mail_queue_and_copy() {
     let mail = check(Source::Mail, 10, vec![scheduled(Source::Mail, 1, 25)]);
     db.check(&id, &mail).unwrap();
     drop(db);
+    prior::remove_delivery_tables(&path);
     Connection::open(&path)
         .unwrap()
         .execute_batch("DROP TABLE mail_receipts; DROP TABLE kad_pauses; DROP TABLE cases; PRAGMA user_version=6")
@@ -818,8 +836,10 @@ fn version_six_and_interrupted_summary_keep_the_mail_queue_and_copy() {
     let tx = db.case_session().unwrap();
     let kad = check(Source::Kad, 11, vec![scheduled(Source::Kad, 2, 28)]);
     tx.check(&id, &kad).unwrap();
-    tx.include(&id, "owner", "2030-12-11T06:00:00Z", "Итог", None)
+    let msg = tx
+        .begin_text("demo", None, "owner", "2030-12-11T06:00:00Z", "Итог")
         .unwrap();
+    tx.include(msg, &id, "Итог", None).unwrap();
     assert!(tx.save("demo", "{}").is_err());
     drop(db);
     let mut db = Store::open(&path).unwrap();
@@ -849,7 +869,10 @@ fn failed_delivery_rolls_back_the_entire_mixed_case_update_and_can_be_retried() 
     {
         let tx = db.case_session().unwrap();
         tx.check(&id, &kad).unwrap();
-        let result = tx.include(&id, "owner", "2030-12-11T06:00:00Z", "Итог", None);
+        let msg = tx
+            .begin_text("demo", None, "owner", "2030-12-11T06:00:00Z", "Итог")
+            .unwrap();
+        let result = tx.include(msg, &id, "Итог", None);
         assert!(legalflow_storage::is_database_error(&*result.unwrap_err()));
     }
     drop(db);
@@ -859,8 +882,10 @@ fn failed_delivery_rolls_back_the_entire_mixed_case_update_and_can_be_retried() 
     let tx = db.case_session().unwrap();
     assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
     tx.check(&id, &kad).unwrap();
-    tx.include(&id, "owner", "2030-12-11T06:00:00Z", "Итог", None)
+    let msg = tx
+        .begin_text("demo", None, "owner", "2030-12-11T06:00:00Z", "Итог")
         .unwrap();
+    tx.include(msg, &id, "Итог", None).unwrap();
     tx.save("demo", "[1,2,3]").unwrap();
     drop(db);
     let mut db = Store::open(&path).unwrap();
@@ -877,6 +902,7 @@ fn version_seven_case_and_pause_receipt_survive_reopen_and_rollback() {
     let mut db = Store::open(&path).unwrap();
     db.case_session().unwrap().save("demo", "[1]").unwrap();
     drop(db);
+    prior::remove_delivery_tables(&path);
     Connection::open(&path)
         .unwrap()
         .execute_batch("DROP TABLE mail_receipts; DROP TABLE kad_pauses; PRAGMA user_version=7")
@@ -918,6 +944,7 @@ fn version_eight_keeps_pauses_and_defers_only_new_background_alerts() {
     let mut db = Store::open(&path).unwrap();
     db.case_session().unwrap().save("demo", "[1]").unwrap();
     drop(db);
+    prior::remove_delivery_tables(&path);
     Connection::open(&path)
         .unwrap()
         .execute_batch(
@@ -960,6 +987,7 @@ fn version_nine_and_interrupted_mail_intake_preserve_the_case() {
     let mut db = Store::open(&path).unwrap();
     db.case_session().unwrap().save("demo", "[1]").unwrap();
     drop(db);
+    prior::remove_delivery_tables(&path);
     Connection::open(&path)
         .unwrap()
         .execute_batch("DROP TABLE mail_receipts; ALTER TABLE kad_pauses DROP COLUMN recovery; PRAGMA user_version=9")
@@ -991,6 +1019,7 @@ fn version_twelve_pause_survives_interrupted_recovery_with_its_case() {
     tx.pause("1", "Пауза").unwrap();
     tx.save("demo", "[1]").unwrap();
     drop(db);
+    prior::remove_delivery_tables(&path);
     Connection::open(&path)
         .unwrap()
         .execute_batch("ALTER TABLE kad_pauses DROP COLUMN recovery; PRAGMA user_version=12")
@@ -1010,4 +1039,65 @@ fn version_twelve_pause_survives_interrupted_recovery_with_its_case() {
     assert_eq!(tx.paused_since().unwrap().as_deref(), Some("1"));
     assert_eq!(tx.load("demo").unwrap().as_deref(), Some("[1]"));
     assert_eq!(tx.recovery().unwrap().as_deref(), Some("demo"));
+}
+
+#[test]
+fn version_thirteen_preserves_receipts_manual_time_and_pending_on_failed_upgrade() {
+    use legalflow_storage::Outcome;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("case.db");
+    let backup = dir.path().join("before.db");
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/review.json")).unwrap();
+    let entries: Vec<Entry> = serde_json::from_value(data["reports"].take()).unwrap();
+    let id = identity("first");
+    let mut db = Store::open(&path).unwrap();
+    for (i, entry) in entries.iter().enumerate() {
+        db.record(&id, i as u32 + 1, entry).unwrap();
+    }
+    drop(db);
+    prior::remove_delivery_tables(&path);
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch(
+        "PRAGMA user_version=13;
+         INSERT INTO attempts VALUES
+          (1,1,'owner','2030-01-11T06:00:00Z','Первое','25 января','accepted'),
+          (2,2,'owner','2030-01-12T06:00:00Z','Перенос','28 января','unknown'),
+          (3,3,'owner','2030-01-13T06:00:00Z','Сверка',NULL,'rejected');
+         DELETE FROM pending WHERE report_id<4;",
+    )
+    .unwrap();
+    drop(sql);
+    std::fs::copy(&path, &backup).unwrap();
+    let original = std::fs::read(&backup).unwrap();
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch("CREATE TABLE members(other TEXT)")
+        .unwrap();
+    drop(sql);
+    assert!(Store::open(&path).is_err());
+    let sql = Connection::open(&path).unwrap();
+    let version: i64 = sql
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 13);
+    assert!(sql.prepare("SELECT * FROM dispatches").is_err());
+    sql.execute_batch("DROP TABLE members").unwrap();
+    drop(sql);
+    for mut db in [
+        Store::read_only(&backup).unwrap(),
+        Store::open(&path).unwrap(),
+    ] {
+        let batch = db.delivery(&id).unwrap();
+        assert_eq!(batch.pending(), [4]);
+        let attempts = batch.attempts();
+        assert_eq!(attempts.len(), 3);
+        assert_eq!(attempts[0].file, Some(Outcome::Accepted));
+        assert_eq!(attempts[1].file, Some(Outcome::Unknown));
+        assert_eq!(attempts[1].calendar_label.as_deref(), Some("28 января"));
+        assert_eq!(attempts[2].outcome, Outcome::Rejected);
+        assert_eq!(batch.history().hearing().revisions().len(), 1);
+        assert!(batch.history().hearing().selected().is_some());
+    }
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
 }

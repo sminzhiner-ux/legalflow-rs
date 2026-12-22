@@ -1,9 +1,16 @@
 //! Одно актуальное сообщение владельцу из очереди одного заседания.
+mod dispatch;
 pub mod invitations;
+pub use dispatch::{
+    Part, Selection, Sender, attempt_view, authorized, owner, queue_updates, result, select,
+};
+
+#[cfg(test)]
+mod recovery;
 
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Fact, Hearing, Identity, Source, Status};
-use legalflow_storage::{Attempt, Outcome, Store};
+use legalflow_storage::{Attempt, Outcome};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
@@ -51,13 +58,6 @@ impl Chat {
     }
 }
 
-#[derive(Serialize)]
-pub struct Message {
-    recipient: String,
-    pub text: String,
-    pub ics: Option<String>,
-}
-
 pub fn source_name(source: Source) -> &'static str {
     match source {
         Source::Kad => "КАД",
@@ -90,6 +90,12 @@ pub fn describe(before: &Status, after: &Status, previous: &[&str]) -> String {
         _ => None,
     };
     let mut added = false;
+    if previous.len() > 1
+        && let Some(label) = &mentioned
+    {
+        write!(text, " Проверьте запись в календаре на {label}.").unwrap();
+        added = true;
+    }
     for &label in previous {
         if mentioned.as_deref() != Some(label) {
             write!(text, " Проверьте запись в календаре на {label}.").unwrap();
@@ -121,7 +127,7 @@ pub fn review_details(history: &mut String, hearing: &Hearing) {
 pub fn previous_calendars(attempts: &[Attempt], job: i64) -> Vec<&str> {
     let mut dates = Vec::new();
     for attempt in attempts.iter().rev() {
-        if attempt.job >= job || attempt.outcome == Outcome::Rejected {
+        if attempt.job >= job || attempt.file == Some(Outcome::Rejected) {
             continue;
         }
         let Some(label) = attempt.calendar_label.as_deref() else {
@@ -130,7 +136,7 @@ pub fn previous_calendars(attempts: &[Attempt], job: i64) -> Vec<&str> {
         if !dates.contains(&label) {
             dates.push(label);
         }
-        if attempt.outcome == Outcome::Accepted {
+        if attempt.file == Some(Outcome::Accepted) {
             break;
         }
     }
@@ -185,7 +191,7 @@ fn details(
     Some(text)
 }
 
-pub fn message(context: &Context, hearing: &Hearing, summary: &str, attach: bool) -> Message {
+fn message(context: &Context, hearing: &Hearing, summary: &str) -> String {
     let id = hearing.identity();
     let link = context
         .link
@@ -196,15 +202,7 @@ pub fn message(context: &Context, hearing: &Hearing, summary: &str, attach: bool
         context.parties, id.number, context.title, id.court
     );
     explain(&mut text, hearing, context.as_of);
-    Message {
-        recipient: context.chat.recipient.clone(),
-        text,
-        ics: if attach {
-            hearing.calendar(context.as_of)
-        } else {
-            None
-        },
-    }
+    text
 }
 
 pub fn explain(text: &mut String, hearing: &Hearing, now: DateTime<Utc>) {
@@ -229,124 +227,5 @@ pub fn explain(text: &mut String, hearing: &Hearing, now: DateTime<Utc>) {
     }
     if hearing.calendar_limit_reached() && hearing.upcoming(now).is_some() {
         text.push_str("Исчерпаны номера версий календаря. Файл не сформирован.");
-    }
-}
-
-pub fn deliver(
-    store: &mut Store,
-    context: &Context,
-    send: impl FnOnce(Message) -> Option<Outcome>,
-) -> Result<()> {
-    if !context.permitted() {
-        return Ok(());
-    }
-    let batch = store.delivery(&context.hearing)?;
-    let Some(&job) = batch.pending().last() else {
-        return Ok(());
-    };
-    if crate::cases::output::delayed(&batch, context.as_of)? {
-        return Ok(());
-    }
-    let hearing = batch.history().hearing();
-    let Some(title) = pending_details(hearing, batch.attempts(), job, context.as_of) else {
-        return batch.retire();
-    };
-    let read = |job| batch.history_at(job);
-    let date = invitations::label(hearing, batch.attempts(), context.as_of, read)?;
-    let at = context.as_of.to_rfc3339();
-    let attempt = batch.start(job, &context.chat.recipient, &at, &title, date.as_deref())?;
-    transmit(store, context, attempt, send)
-}
-
-// После фиксации попытки другой процесс мог принять новый акт.
-// Вторую блокировку держим только на время синхронной имитации без сети.
-fn transmit(
-    store: &mut Store,
-    context: &Context,
-    attempt: i64,
-    send: impl FnOnce(Message) -> Option<Outcome>,
-) -> Result<()> {
-    let current = store.delivery(&context.hearing)?;
-    let Some((last, earlier)) = current.attempts().split_last() else {
-        return Ok(());
-    };
-    if !context.permitted()
-        || !current.pending().is_empty()
-        || last.id != attempt
-        || last.outcome != Outcome::Unknown
-    {
-        return Ok(());
-    }
-    if crate::cases::output::delayed(&current, context.as_of)? {
-        let title = last.summary.clone();
-        return current.finish(attempt, Outcome::Rejected, &title, None);
-    }
-    let hearing = current.history().hearing();
-    let Some(title) = details(hearing, earlier, last.job, context.as_of) else {
-        return Ok(());
-    };
-    // Собственную незавершённую попытку не считаем предыдущей выдачей.
-    let read = |job| current.history_at(job);
-    let date = invitations::label(hearing, earlier, context.as_of, read)?;
-    let notice = message(context, hearing, &title, date.is_some());
-    if let Some(outcome) = send(notice) {
-        current.finish(attempt, outcome, &title, date.as_deref())?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use legalflow_matching::{Check, Entry};
-
-    #[test]
-    fn late_mail_between_transactions_changes_both_notice_and_receipt() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("chat.sqlite");
-        let mut db = Store::open(&path)?;
-        let mut other = Store::open(&path)?;
-        let data = include_str!("../../../examples/telegram.json");
-        let mut input: serde_json::Value = serde_json::from_str(data)?;
-        input.as_object_mut().unwrap().remove("reply");
-        let context: Context = serde_json::from_value(input)?;
-        let id = &context.hearing;
-        let check = |data: &str| -> Result<Check> {
-            let mut data: serde_json::Value = serde_json::from_str(data)?;
-            Ok(serde_json::from_value(data["checks"][0].take())?)
-        };
-        let initial = check(include_str!("../../../examples/initial.json"))?;
-        db.check(id, &initial)?;
-        let data = include_str!("../../../examples/cancel-move.json");
-        let mut data: serde_json::Value = serde_json::from_str(data)?;
-        let cancel: Entry = serde_json::from_value(data["reports"][0].take())?;
-        db.record(id, 1, &cancel)?;
-        let batch = db.delivery(id)?;
-        let job = *batch.pending().last().unwrap();
-        let title = details(
-            batch.history().hearing(),
-            batch.attempts(),
-            job,
-            context.as_of,
-        )
-        .unwrap();
-        assert!(title.contains("25.01.2030"));
-        let at = context.as_of.to_rfc3339();
-        let attempt = batch.start(job, "owner", &at, &title, None)?;
-        let mail = check(include_str!("../../../examples/recovered.json"))?;
-        other.check(id, &mail)?;
-        let mut received = String::new();
-        transmit(&mut db, &context, attempt, |message| {
-            received = message.text;
-            Some(Outcome::Accepted)
-        })?;
-        assert!(received.contains("28.01.2030"));
-        drop(db);
-        let mut reopened = Store::open(&path)?;
-        let batch = reopened.delivery(id)?;
-        let receipt = &batch.attempts()[0];
-        assert_eq!(receipt.outcome, Outcome::Accepted);
-        assert!(received.contains(&receipt.summary), "{}", receipt.summary);
-        Ok(())
     }
 }

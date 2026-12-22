@@ -1,5 +1,7 @@
 # 012. Добавление учебного дела и первая сводка
 
+Фиксация подтверждения вместе с приёмом акта заменена [решением 020](ADR-020-delivery.md) в версии базы 14.
+
 13 декабря 2026 г. Предложено в [PR № 12](https://github.com/sminzhiner-ux/legalflow-rs/pull/12) по [задаче № 11](https://github.com/sminzhiner-ux/legalflow-rs/issues/11). Дополняет [независимые проверки](ADR-010-source-checks.md) и [доставку](ADR-011-delivery.md).
 
 ## Задача и выбор

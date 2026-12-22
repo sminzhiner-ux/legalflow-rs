@@ -1,12 +1,11 @@
 //! Одна сводка по всем заседаниям дела. Доступность файла определяет Hearing.
-use super::{Action, Case, Receipt, Request, Result};
-use crate::notifications::{self, Context, invitations, pending_details};
+use super::{Case, Result};
+use crate::notifications::{self, invitations};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Hearing, Identity, Slot, Source, Status};
-use legalflow_matching::{Entry, Link};
-use legalflow_storage::{Attempt, CaseSession};
+use legalflow_matching::Link;
+use legalflow_storage::{Attempt, CaseSession, Outcome};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::fmt::Write;
 
 // В журнале версии 6 сохранена подпись даты. Уточнение зала не меняет время.
@@ -29,7 +28,37 @@ pub(super) fn calendar_due(
     })
 }
 
+// Пока первая сводка ждала ответа, отмена могла уйти отдельно.
+// После отказа сводки эту отмену не повторяем даже при потере её ответа.
+fn cancellation_reported(
+    tx: &CaseSession<'_>,
+    hearing: &Hearing,
+    attempts: &[Attempt],
+) -> Result<bool> {
+    let last = attempts.iter().rfind(|a| a.outcome != Outcome::Rejected);
+    let Some(sent) = last else {
+        return Ok(false);
+    };
+    let history = tx.history_at(hearing.identity(), sent.job)?;
+    let prior = history.hearing();
+    Ok(prior.status() == Status::Cancelled
+        && prior.order_warning().is_none()
+        && prior.current_order() == hearing.current_order())
+}
+
+pub(super) struct Summary {
+    pub body: String,
+    pub members: Vec<(Identity, Option<String>)>,
+}
+
 impl Case {
+    pub(super) fn as_of(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        self.kad
+            .success()
+            .max(self.mail.success())
+            .map_or(now, |last| now.max(last))
+    }
+
     pub(super) fn add_plan(
         &self,
         tx: &CaseSession<'_>,
@@ -37,11 +66,7 @@ impl Case {
         view: &mut Value,
     ) -> Result<()> {
         // Повторное открытие старого запроса показывает последнее состояние.
-        let now = self
-            .kad
-            .success()
-            .max(self.mail.success())
-            .map_or(now, |last| now.max(last));
+        let now = self.as_of(now);
         let mut plan = Vec::new();
         let mut review = Vec::new();
         for id in self.hearings(tx)? {
@@ -111,10 +136,9 @@ impl Case {
         Ok(ids)
     }
 
-    pub fn summary(&self, tx: &CaseSession<'_>, req: &Request) -> Result<Receipt> {
-        let now = req.as_of;
+    pub(super) fn summary(&self, tx: &CaseSession<'_>, now: DateTime<Utc>) -> Result<Summary> {
         let mut text = format!("Первая сводка · КАД\n{}\n", self.heading());
-        let mut files = Vec::new();
+        let mut members = Vec::new();
         let mut active = 0;
         for id in self.hearings(tx)? {
             let (history, attempts) = tx.hearing(&id)?;
@@ -145,18 +169,26 @@ impl Case {
                     text.push_str("Время подтверждено юристом.\n");
                 }
                 notifications::explain(&mut text, hearing, now);
-                if calendar_due(tx, hearing, &attempts, now)?
-                    && let Some(file) = hearing.calendar(now)
-                {
-                    files.push(file);
+                if calendar_due(tx, hearing, &attempts, now)? {
                     attached = Some(slot.label());
                 }
             } else if hearing.status() == Status::Review {
                 active += 1;
                 text.push_str("Время заседания требует сверки. ");
                 notifications::explain(&mut text, hearing, now);
-            } else if hearing.status() == Status::Cancelled && !previous.is_empty() {
-                text.push_str("Заседание отменено.\n");
+            } else if hearing.status() == Status::Cancelled {
+                if cancellation_reported(tx, hearing, &attempts)? {
+                    continue;
+                }
+                let title = notifications::describe(
+                    &hearing.before_current_act(),
+                    &Status::Cancelled,
+                    &previous,
+                );
+                writeln!(text, "{title}")?;
+                notifications::explain(&mut text, hearing, now);
+                members.push((id, None));
+                continue;
             }
             for label in previous {
                 if hearing.order_warning().is_some()
@@ -165,13 +197,7 @@ impl Case {
                     writeln!(text, "Проверьте запись в календаре на {label}.")?;
                 }
             }
-            tx.include(
-                &id,
-                &req.chat.recipient,
-                &now.to_rfc3339(),
-                "Первая сводка",
-                attached.as_deref(),
-            )?;
+            members.push((id, attached));
         }
         if active == 0 {
             text.push_str("Будущие заседания не указаны.\n");
@@ -179,61 +205,9 @@ impl Case {
         for deadline in self.deadlines() {
             writeln!(text, "Срок · {deadline}")?;
         }
-        Ok(req.receipt(text, files))
-    }
-
-    pub fn deliver(
-        &self,
-        tx: &CaseSession<'_>,
-        req: &Request,
-        received: &mut Vec<Receipt>,
-    ) -> Result<BTreeSet<String>> {
-        let mut sent = BTreeSet::new();
-        let files = matches!(
-            req.action,
-            Action::Inbox | Action::MailFiles | Action::Documents
-        );
-        for id in self.hearings(tx)? {
-            let Some(&job) = tx.pending(&id)?.last() else {
-                continue;
-            };
-            // Повтор файла или письма не выдаёт отдельное задание юриста.
-            // При последующей доставке оно пройдёт обычную проверку заново.
-            if files && matches!(tx.entry(&id, job)?, Entry::Edit(_)) {
-                continue;
-            }
-            let (history, attempts) = tx.hearing(&id)?;
-            let hearing = history.hearing();
-            if self.delay(&history, req.as_of).is_some()
-                || files && history.records().any(|(r, _)| r.received_at > req.as_of)
-            {
-                continue;
-            }
-            let Some(title) = pending_details(hearing, &attempts, job, req.as_of) else {
-                tx.retire(&id)?;
-                continue;
-            };
-            let read = |job| tx.history_at(&id, job);
-            let date = invitations::label(hearing, &attempts, req.as_of, read)?;
-            let context = Context {
-                hearing: id,
-                as_of: req.as_of,
-                parties: self.parties(),
-                title: format!("{} · {}", self.profile.title, self.profile.stage),
-                link: Some(self.profile.court_link()),
-                chat: req.chat.clone(),
-            };
-            let message = notifications::message(&context, hearing, &title, date.is_some());
-            tx.include(
-                &context.hearing,
-                &req.chat.recipient,
-                &req.as_of.to_rfc3339(),
-                &title,
-                date.as_deref(),
-            )?;
-            received.push(req.receipt(message.text, message.ics.into_iter().collect()));
-            sent.insert(context.hearing.hearing_id);
-        }
-        Ok(sent)
+        Ok(Summary {
+            body: text,
+            members,
+        })
     }
 }

@@ -571,3 +571,22 @@ fn legacy_pause_accepts_the_link_after_an_attachment_was_selected_by_mistake() {
     assert!(done["cases"][0]["documents"][0]["path"].is_string());
     assert_eq!(done["received"], json!([]));
 }
+
+#[test]
+fn expired_time_without_a_previous_file_preserves_the_mail_notice() {
+    let tmp = setup();
+    let root = tmp.path();
+    attachment(root);
+    let mut input = example();
+    input["mode"] = json!("mail_only");
+    run(root, &input);
+    let mut mail = inbox();
+    mail["as_of"] = json!("2030-01-31T10:00:00Z");
+    let result = run(root, &mail);
+    assert_eq!(result["cases"][0]["plan"], json!([]));
+    let messages = result["received"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["files"], json!([]));
+    assert!(messages[0]["text"].as_str().unwrap().contains("Почта"));
+    assert_eq!(run(root, &mail)["received"], json!([]));
+}

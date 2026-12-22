@@ -74,8 +74,8 @@ impl Request {
                     }
                 }
             }
-            let mut ready = Vec::new();
-            let mut view = case.finish_files(&tx, self, &mut ready)?;
+            case.put(&tx)?;
+            let mut view = case.finish_files(&tx, self)?;
             if lock.is_err() {
                 view["archive_error"] = json!("Не удалось начать получение оригиналов.");
             }
@@ -84,7 +84,8 @@ impl Request {
                 view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
             }
             tx.finish()?;
-            received.extend(ready);
+            drop(lock);
+            self.dispatch(store, &mut view, received)?;
             return Ok(view);
         }
         let lock = lock?;
@@ -172,30 +173,27 @@ impl Request {
                 }
                 Err(Failure::Confirmation(block)) => {
                     let tx = store.case_session()?;
-                    let mut alerts = Vec::new();
                     if tx.paused_since()?.is_none()
-                        && self.pause(&tx, &mut alerts, &self.query, Some(index), &block)?
+                        && self.pause(&tx, &self.query, Some(index), &block)?
                     {
                         let mut case = Case::read(&tx, &self.query)?.ok_or(DISK)?;
-                        if self.background {
-                            tx.defer_alert()?;
-                        }
                         let warning = recovery::warning(&tx, self.as_of)?;
                         case.archive.entries[index].error = Some(warning);
-                        case.save(tx, self, &[])?;
-                        received.extend(alerts);
+                        case.save(tx)?;
                     }
                 }
             }
         }
-        self.complete_files(store, &batch, received, None)
+        let mut view = self.complete_files(store, &batch, None)?;
+        drop(lock);
+        self.dispatch(store, &mut view, received)?;
+        Ok(view)
     }
 
     fn complete_files(
         &self,
         store: &mut Store,
         batch: &Batch,
-        received: &mut Vec<Receipt>,
         recovery: Option<(&str, usize)>,
     ) -> Result<Value> {
         let tx = store.case_session()?;
@@ -220,15 +218,13 @@ impl Request {
         }
         current.archive.attach(results, batch.count);
         current.reconcile_pdfs(&tx, self)?;
-        current.put(&tx, self, &[])?;
-        let mut ready = Vec::new();
-        let mut view = current.finish_files(&tx, self, &mut ready)?;
+        current.put(&tx)?;
+        let mut view = current.finish_files(&tx, self)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
             view["pause"] = json!(recovery::warning(&tx, self.as_of)?);
         }
         tx.finish()?;
-        received.extend(ready);
         Ok(view)
     }
 
@@ -241,7 +237,7 @@ impl Request {
         start: &str,
         target: &mut recovery::Recovery,
         index: usize,
-        received: &mut Vec<Receipt>,
+        restored: &mut Vec<Value>,
     ) -> Result<bool> {
         let Some(_lock) = exclusive(db, false)? else {
             return Ok(false);
@@ -317,7 +313,7 @@ impl Request {
                 Err(Failure::Unavailable(_)) => return Ok(true),
             }
         }
-        request.complete_files(store, &batch, received, Some((start, index)))?;
+        restored.push(request.complete_files(store, &batch, Some((start, index)))?);
         Ok(called)
     }
 
@@ -378,7 +374,7 @@ impl Request {
             return Ok(false);
         };
         change(&mut current.archive.entries[index]);
-        current.save(tx, self, &[])?;
+        current.save(tx)?;
         Ok(true)
     }
 
@@ -426,20 +422,8 @@ impl Request {
         doc.file = Some(plan.file.clone());
         doc.received_at.get_or_insert(self.as_of);
         doc.error = Some(PUBLISHING.into());
-        current.save(tx, self, &[])?;
+        current.save(tx)?;
         Ok(true)
-    }
-
-    // Фоновый процесс не пишет в поток уже отправленного ответа. Один раз
-    // отдаём предупреждение через следующий разрешённый запрос владельца.
-    pub(in crate::cases) fn alerts(&self, store: &mut Store) -> Result<Vec<Receipt>> {
-        let tx = store.case_session()?;
-        let pending = tx.take_alerts()?;
-        tx.finish()?;
-        Ok(pending
-            .into_iter()
-            .map(|text| self.receipt(text, Vec::new()))
-            .collect())
     }
 }
 
@@ -481,7 +465,7 @@ mod tests {
                 received_at: None,
             });
         }
-        case.save(tx, &req, &[])?;
+        case.save(tx)?;
         let batch = Batch {
             root: dir.clone(),
             count: 2,

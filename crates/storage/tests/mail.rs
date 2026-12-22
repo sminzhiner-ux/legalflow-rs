@@ -1,3 +1,4 @@
+mod prior;
 use legalflow_storage::Store;
 use rusqlite::Connection;
 use std::path::Path;
@@ -25,6 +26,7 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
         tx.finish().unwrap();
     }
     // Те же таблицы, до появления статусов подачи в карточках.
+    prior::remove_delivery_tables(&path);
     Connection::open(&path)
         .unwrap()
         .execute_batch("ALTER TABLE kad_pauses DROP COLUMN recovery; PRAGMA user_version=10")
@@ -34,7 +36,7 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     assert_eq!(version(&path), 10);
     {
         let mut db = Store::open(&path).unwrap();
-        assert_eq!(version(&path), 13);
+        assert_eq!(version(&path), 14);
         let tx = db.case_session().unwrap();
         tx.record_mail(11, None).unwrap();
         tx.record_mail(12, None).unwrap();

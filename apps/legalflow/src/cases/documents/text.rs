@@ -1,6 +1,6 @@
 //! Чтение файла не удерживает SQLite. При записи проверяем привязку заново.
 use super::{Archive, Case, Request, Result};
-use crate::cases::Receipt;
+use crate::notifications::{Selection, queue_updates, select};
 use legalflow_hearings::Source;
 use legalflow_matching::pdf::{Document, Row, Text};
 use legalflow_matching::{History, Link};
@@ -142,7 +142,7 @@ impl Case {
         tx: &CaseSession<'_>,
         request: &Request,
     ) -> Result<()> {
-        let notify = request.chat.permitted();
+        let notify = queue_updates(tx, &request.chat)?;
         let at = request.as_of;
         let pending = |doc: &super::Document| {
             doc.error.is_none()
@@ -278,7 +278,6 @@ impl Case {
         &mut self,
         tx: &CaseSession<'_>,
         request: &Request,
-        received: &mut Vec<Receipt>,
     ) -> Result<Value> {
         if request.background
             || self.kad.success().max(self.mail.success()) > Some(request.as_of)
@@ -286,11 +285,19 @@ impl Case {
         {
             return self.view(tx, request.as_of, false);
         }
-        let start = received.len();
         let updates = std::mem::take(&mut self.mail_updates);
-        if request.chat.permitted() {
-            let mut timing = Vec::new();
-            let sent = self.deliver(tx, request, &mut timing)?;
+        if queue_updates(tx, &request.chat)? {
+            let mut sent = BTreeSet::new();
+            for id in self.hearings(tx)? {
+                let Some(&job) = tx.pending(&id)?.last() else {
+                    continue;
+                };
+                let (history, attempts) = tx.hearing(&id)?;
+                let chosen = select(tx, &history, &attempts, job, request.as_of, true)?;
+                if matches!(chosen, Selection::Send(_)) {
+                    sent.insert(id.hearing_id);
+                }
+            }
             for (event, text) in &updates {
                 if self.archive.awaiting(event) {
                     self.mail_updates.push((event.clone(), text.clone()));
@@ -306,13 +313,12 @@ impl Case {
                         })
                 });
                 if !included {
-                    received.push(request.receipt(text.clone(), Vec::new()));
+                    tx.queue_notice(&self.profile.link(), Some(text))?;
                 }
             }
-            received.extend(timing);
         }
-        if !updates.is_empty() || received.len() != start {
-            self.put(tx, request, &received[start..])?;
+        if !updates.is_empty() {
+            self.put(tx)?;
         }
         self.view(tx, request.as_of, false)
     }

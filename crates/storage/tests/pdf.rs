@@ -1,5 +1,6 @@
 //! На подготовленных записях из раздела 6 проверяем общую транзакцию,
 //! а чтение настоящих байтов - в приложении.
+mod prior;
 use legalflow_hearings::Identity;
 use legalflow_matching::Entry;
 use legalflow_matching::pdf::{Document, Row, Text};
@@ -50,6 +51,7 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
         tx.save(&id.key(), CARD).unwrap();
     }
     {
+        prior::remove_delivery_tables(&path);
         let sql = Connection::open(&path).unwrap();
         sql.pragma_update(None, "user_version", 11).unwrap();
         sql.execute_batch(
@@ -94,7 +96,7 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
         let failure = tx.record_text(&matched, true).unwrap_err();
         assert!(failure.to_string().contains("stop"));
     }
-    assert_eq!(version(&path), 13);
+    assert_eq!(version(&path), 14);
     assert_eq!(time(&path, &id), "20300128T070000Z");
     Connection::open(&path)
         .unwrap()

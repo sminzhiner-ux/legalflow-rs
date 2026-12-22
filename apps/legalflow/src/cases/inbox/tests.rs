@@ -32,11 +32,9 @@ fn polling_after_mail_commit_cannot_deliver_the_intermediate_time() -> Result<()
     req.intake(
         &mut store,
         &mut Mailbox::examine(&mail, req.as_of)?,
-        &mut received,
         &mut vec![],
         &mut vec![],
     )?;
-    assert!(received.is_empty());
     drop(store);
 
     let mut other = Store::open(&path)?;

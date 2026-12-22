@@ -1,5 +1,8 @@
 //! Общий сценарий добавления дела, разового запроса и проверки выбранного источника.
 mod card;
+mod delivery;
+#[cfg(test)]
+mod delivery_tests;
 mod documents;
 mod history;
 mod inbox;
@@ -63,6 +66,8 @@ struct Request {
     mode: Option<Mode>,
     as_of: DateTime<Utc>,
     chat: Chat,
+    #[serde(default)]
+    reply: crate::telegram::Reply,
     #[serde(default)]
     known_clients: Vec<String>,
     cards: Option<Vec<Value>>,
@@ -168,7 +173,7 @@ impl Case {
             "kad_count": self.kad.len(), "mail_count": mail_events.len(),
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
-            "confirmed": self.confirmed, "deadlines": self.deadlines(),
+            "deadlines": self.deadlines(),
             "documents": self.archive.documents(),
             "document_gaps": self.archive.gaps(),
             "archive_bound": self.archive.bound(),
@@ -181,6 +186,7 @@ impl Case {
             view["modes"] = json!(["Только почта", "Взять на контроль"]);
         }
         self.add_plan(tx, at, &mut view)?;
+        self.delivery_log(tx, &mut view)?;
         Ok(view)
     }
 }
@@ -237,11 +243,24 @@ impl Request {
         json!({"prompt": prompt, "choices": choices})
     }
 
+    #[cfg(test)]
     fn process(
         &self,
         store: &mut Store,
         calls: &mut Vec<&str>,
         received: &mut Vec<Receipt>,
+        read: impl FnMut(&mut Store) -> Result<source::Reply>,
+    ) -> Result<Value> {
+        let mut view = self.accept_source(store, calls, read)?;
+        self.dispatch(store, &mut view, received)?;
+        received.extend(self.alerts(store)?);
+        Ok(view)
+    }
+
+    fn accept_source(
+        &self,
+        store: &mut Store,
+        calls: &mut Vec<&str>,
         mut read: impl FnMut(&mut Store) -> Result<source::Reply>,
     ) -> Result<Value> {
         let mut reply = None;
@@ -255,7 +274,7 @@ impl Request {
                 if let Some(Err(Failure::Confirmation(block))) = &reply
                     && tx.paused_since()?.is_none()
                 {
-                    self.pause(&tx, received, &self.query, None, block)?;
+                    self.pause(&tx, &self.query, None, block)?;
                 }
                 let view = case.superseded(&tx, self.as_of)?;
                 tx.finish()?;
@@ -265,7 +284,7 @@ impl Request {
             // успешное включение контроля не отменяет уже полученную форму.
             if let Some(Err(Failure::Confirmation(profile))) = &reply {
                 let saved = Case::read(&tx, &self.query)?;
-                return self.confirmation(tx, saved, profile, received);
+                return self.confirmation(tx, saved, profile);
             }
             let (source, saved) = match self.action {
                 Action::Open => (Source::Kad, None),
@@ -279,7 +298,7 @@ impl Request {
                         case.mode = Some(Mode::MailOnly);
                         case.archive.stop();
                         let view = case.view(&tx, self.as_of, false)?;
-                        case.save(tx, self, &[])?;
+                        case.save(tx)?;
                         return Ok(view);
                     }
                     if (action == Action::Poll && !controlled)
@@ -314,7 +333,7 @@ impl Request {
         };
         let matches = match raw {
             Err(Failure::Confirmation(profile)) => {
-                return self.confirmation(tx, saved, &profile, received);
+                return self.confirmation(tx, saved, &profile);
             }
             Err(Failure::Unavailable(reason)) => return self.failed(tx, saved, reason),
             Ok(rows) => rows
@@ -386,7 +405,7 @@ impl Request {
             case.archive.fill_sections(&page);
         }
         if (source == Source::Mail || case.mode == Some(Mode::Monitor))
-            && let Err(error) = case.process_page(&tx, self, card, source, received)
+            && let Err(error) = case.process_page(&tx, self, card, source)
         {
             if self.pages.is_none() || legalflow_storage::is_database_error(&*error) {
                 return Err(error);
@@ -394,7 +413,6 @@ impl Request {
             // Не выдаём сообщения из незавершённой операции. Сбой фиксируем
             // на свежем состоянии, как и при запланированном чтении.
             drop(tx);
-            received.clear();
             let tx = store.case_session()?;
             let saved = Case::read(&tx, &key)?;
             if let Some(current) = &saved
@@ -425,7 +443,7 @@ impl Request {
             }
             return self.failed(tx, saved, reason);
         }
-        case.put(&tx, self, received)?;
+        case.put(&tx)?;
         let view = case.view(&tx, self.as_of, false)?;
         tx.finish()?;
         if self.action == Action::Open && case.mode != Some(Mode::Monitor) {
@@ -436,19 +454,12 @@ impl Request {
 }
 
 impl Case {
-    fn save(&mut self, tx: CaseSession<'_>, req: &Request, messages: &[Receipt]) -> Result<()> {
-        self.put(&tx, req, messages)?;
+    fn save(&self, tx: CaseSession<'_>) -> Result<()> {
+        self.put(&tx)?;
         tx.finish()
     }
 
-    fn put(&mut self, tx: &CaseSession<'_>, req: &Request, messages: &[Receipt]) -> Result<()> {
-        for message in messages {
-            self.confirmed.push(Confirmation {
-                at: req.as_of,
-                text: message.text.clone(),
-                attachments: message.files.len(),
-            });
-        }
+    fn put(&self, tx: &CaseSession<'_>) -> Result<()> {
         tx.put(&self.profile.link(), &serde_json::to_string(self)?)
     }
 
@@ -458,7 +469,6 @@ impl Case {
         req: &Request,
         card: &Card,
         source: Source,
-        received: &mut Vec<Receipt>,
     ) -> Result<()> {
         let raw = if source == Source::Kad {
             &card.kad
@@ -470,7 +480,7 @@ impl Case {
             Err(_) if req.pages.is_some() => Page::failure("история не распознана"),
             Err(error) => return Err(error.into()),
         };
-        self.apply_page(tx, req, &card.profile, source, &page, received)
+        self.apply_page(tx, req, &card.profile, source, &page)
     }
 
     fn apply_page(
@@ -480,7 +490,6 @@ impl Case {
         profile: &Profile,
         source: Source,
         page: &Page,
-        received: &mut Vec<Receipt>,
     ) -> Result<()> {
         let first = source == Source::Kad && self.kad.success().is_none();
         let stream = if source == Source::Kad {
@@ -505,7 +514,7 @@ impl Case {
             self.profile = profile;
         }
         self.reconcile_pdfs(tx, req)?;
-        if !req.chat.permitted() {
+        if !crate::notifications::queue_updates(tx, &req.chat)? {
             self.mail_updates.clear();
             for id in self.hearings(tx)? {
                 tx.retire(&id)?;
@@ -513,8 +522,7 @@ impl Case {
             return Ok(());
         }
         if first {
-            received.push(self.summary(tx, req)?);
-            return Ok(());
+            return tx.queue_notice(&self.profile.link(), None);
         }
         for event in notices {
             if live && !event.belongs_to(&self.profile.proceeding_id) {
@@ -525,16 +533,15 @@ impl Case {
             if req.action == Action::Inbox {
                 self.mail_updates.push((event.id, text));
             } else {
-                received.push(req.receipt(text, Vec::new()));
+                tx.queue_notice(&self.profile.link(), Some(&text))?;
             }
         }
-        // Вложения этого же приёма могут уточнить часы. Задания уже в
-        // транзакции. Перед выдачей перечитаем итог по всем источникам.
-        if req.action == Action::Inbox {
-            return Ok(());
-        }
-        self.deliver(tx, req, received).map(|_| ())
+        Ok(())
     }
+}
+
+fn denied() -> Value {
+    json!({"warning":"Нет разрешения на отправку.", "calls":[], "received":[]})
 }
 
 pub fn run(
@@ -604,32 +611,44 @@ pub fn run(
     } else if !schedule && !number && !public && !valid_link(&req.query) {
         json!({"warning": "Проверьте номер или ссылку на карточку КАД."})
     } else {
-        let (mut store, _guard) = req
+        let (mut store, guard) = req
             .open_source(db)
             .map_err(|_| "Не удалось открыть базу. Для сайта КАД нужна отдельная база.")?;
-        let view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")? {
+        if !req.can_view(&mut store) {
+            return Ok(denied().to_string());
+        }
+        let mut view = if req.stale(&mut store).map_err(|_| "Проверьте время КАД.")?
+        {
             json!({"warning": "Время запроса раньше восстановления доступа к КАД."})
         } else if req.action == Action::Documents {
+            drop(guard);
             req.download(db, &mut store, &mut calls, &mut received, None)
                 .map_err(|_| "Не удалось завершить загрузку актов.")?
         } else {
             let mut view = if schedule {
-                req.schedule(db, &mut store)
-                    .map_err(|e| format!("Не удалось завершить обход. {e}"))?
+                req.schedule(db, &mut store, guard)
+                    .map_err(|_| "Не удалось завершить обход. Проверьте историю и очередь.")?
             } else {
-                req.process(&mut store, &mut calls, &mut received, |db| {
-                    req.lookup(db, &req.query)
-                })
-                .map_err(|e| format!("Не удалось обработать дело. {e}"))?
+                let mut view = req
+                    .accept_source(&mut store, &mut calls, |db| req.lookup(db, &req.query))
+                    .map_err(|_| "Не удалось обработать дело. Проверьте историю и очередь.")?;
+                drop(guard);
+                req.dispatch(&mut store, &mut view, &mut received)
+                    .map_err(|_| "Не удалось завершить доставку. Проверьте историю попыток.")?;
+                view
             };
-            drop(_guard);
             req.start_downloads(db, &mut store, &mut view);
             view
         };
-        if !worker {
+        if !worker && !schedule {
             alerts = req
                 .alerts(&mut store)
                 .map_err(|_| "Проверьте журнал КАД.")?;
+        }
+        view["service_delivery"] = delivery::service_history(&mut store)
+            .map_err(|_| "Не удалось открыть историю предупреждений.")?;
+        if !req.can_view(&mut store) {
+            return Ok(denied().to_string());
         }
         view
     };

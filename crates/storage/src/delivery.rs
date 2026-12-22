@@ -2,7 +2,7 @@
 use super::{Result, Store, restore};
 use legalflow_hearings::Identity;
 use legalflow_matching::History;
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::Connection;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {
@@ -19,27 +19,27 @@ pub struct Attempt {
     pub summary: String,
     pub calendar_label: Option<String>,
     pub outcome: Outcome,
+    pub planned: Option<String>,
+    pub file: Option<Outcome>,
+    pub dispatch: Option<i64>,
 }
 
-/// Одна согласованная выборка под блокировкой записи.
-pub struct Delivery<'a> {
-    tx: Transaction<'a>,
+/// Одна согласованная выборка без удержания транзакции.
+pub struct Delivery {
     history: History,
     pending: Vec<i64>,
     attempts: Vec<Attempt>,
 }
 
 impl Store {
-    pub fn delivery(&mut self, id: &Identity) -> Result<Delivery<'_>> {
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    pub fn delivery(&mut self, id: &Identity) -> Result<Delivery> {
+        let tx = self.0.transaction()?;
         let key = id.key();
         let (history, _) = restore(&tx, id, &key)?;
         let pending = pending(&tx, &key)?;
         let attempts = attempts(&tx, &key)?;
+        tx.commit()?;
         Ok(Delivery {
-            tx,
             history,
             pending,
             attempts,
@@ -61,27 +61,44 @@ pub(super) fn pending(db: &Connection, key: &str) -> Result<Vec<i64>> {
 pub(super) fn attempts(db: &Connection, key: &str) -> Result<Vec<Attempt>> {
     let mut attempts = Vec::new();
     {
-        let mut statement = db.prepare(
-            "SELECT a.id, a.report_id, a.recipient, a.attempted_at, a.summary,
-                    a.calendar_label, a.outcome
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let sql = if version < 14 {
+            "SELECT a.id,a.report_id,a.recipient,a.attempted_at,a.summary,
+                    a.calendar_label,a.outcome,NULL,NULL,NULL
              FROM attempts a JOIN reports r ON r.id=a.report_id
-             WHERE r.hearing=?1 ORDER BY a.id",
-        )?;
+             WHERE r.hearing=?1 ORDER BY a.id"
+        } else {
+            "SELECT a.id, a.report_id, a.recipient, a.attempted_at, a.summary,
+                    a.calendar_label, a.outcome, m.planned, m.dispatch,
+                    (SELECT outcome FROM file_calls WHERE attempt=a.id ORDER BY id DESC LIMIT 1)
+             FROM attempts a JOIN reports r ON r.id=a.report_id
+             LEFT JOIN members m ON m.attempt=a.id
+             WHERE r.hearing=?1 ORDER BY a.id"
+        };
+        let mut statement = db.prepare(sql)?;
         let mut rows = statement.query([key])?;
         while let Some(row) = rows.next()? {
+            let outcome = Outcome::read(row.get(6)?)?;
+            let calendar_label: Option<String> = row.get(5)?;
+            let dispatch: Option<i64> = row.get(8)?;
+            let file = if dispatch.is_none() {
+                calendar_label.as_ref().map(|_| outcome)
+            } else {
+                row.get::<_, Option<String>>(9)?
+                    .map(Outcome::read)
+                    .transpose()?
+            };
             attempts.push(Attempt {
                 id: row.get(0)?,
                 job: row.get(1)?,
                 recipient: row.get(2)?,
                 at: row.get(3)?,
                 summary: row.get(4)?,
-                calendar_label: row.get(5)?,
-                outcome: match row.get::<_, String>(6)?.as_str() {
-                    "accepted" => Outcome::Accepted,
-                    "rejected" => Outcome::Rejected,
-                    "unknown" => Outcome::Unknown,
-                    _ => return Err("Неизвестный результат доставки".into()),
-                },
+                calendar_label,
+                outcome,
+                planned: row.get(7)?,
+                dispatch,
+                file,
             });
         }
     }
@@ -96,15 +113,7 @@ pub(super) fn remove_pending(db: &Connection, key: &str) -> Result<()> {
     Ok(())
 }
 
-impl Delivery<'_> {
-    pub fn load_case(&self, key: &str) -> Result<Option<String>> {
-        super::cases::payload(&self.tx, key)
-    }
-
-    pub fn history_at(&self, job: i64) -> Result<History> {
-        super::cases::history_at(&self.tx, self.history.hearing().identity(), job)
-    }
-
+impl Delivery {
     pub fn history(&self) -> &History {
         &self.history
     }
@@ -116,67 +125,23 @@ impl Delivery<'_> {
     pub fn attempts(&self) -> &[Attempt] {
         &self.attempts
     }
+}
 
-    fn remove_pending(&self) -> Result<()> {
-        remove_pending(&self.tx, &self.history.hearing().identity().key())
-    }
-
-    pub fn retire(self) -> Result<()> {
-        self.remove_pending()?;
-        self.tx.commit()?;
-        Ok(())
-    }
-
-    /// Заменить выбранную очередь одной попыткой до обращения к каналу.
-    pub fn start(
-        self,
-        job: i64,
-        recipient: &str,
-        at: &str,
-        summary: &str,
-        calendar_label: Option<&str>,
-    ) -> Result<i64> {
-        if !self.pending.contains(&job) {
-            return Err("Задание отсутствует в очереди заседания".into());
+impl Outcome {
+    pub(super) fn read(value: String) -> Result<Self> {
+        match value.as_str() {
+            "accepted" => Ok(Self::Accepted),
+            "rejected" => Ok(Self::Rejected),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("Неизвестный результат доставки".into()),
         }
-        self.remove_pending()?;
-        self.tx.execute(
-            "INSERT INTO attempts(report_id, recipient, attempted_at, summary, calendar_label, outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'unknown')",
-            params![job, recipient, at, summary, calendar_label],
-        )?;
-        let attempt = self.tx.last_insert_rowid();
-        self.tx.commit()?;
-        Ok(attempt)
     }
 
-    /// Граница фиксации ответа. При потере транзакции остаётся неизвестный исход.
-    pub fn finish(
-        self,
-        id: i64,
-        outcome: Outcome,
-        summary: &str,
-        calendar_label: Option<&str>,
-    ) -> Result<()> {
-        let attempt = self
-            .attempts
-            .last()
-            .filter(|a| a.id == id && a.outcome == Outcome::Unknown)
-            .ok_or("Попытка не найдена или уже завершена")?;
-        let value = match outcome {
-            Outcome::Accepted => "accepted",
-            Outcome::Rejected => {
-                self.tx
-                    .execute("INSERT INTO pending(report_id) VALUES (?1)", [attempt.job])?;
-                "rejected"
-            }
-            Outcome::Unknown => "unknown",
-        };
-        self.tx.execute(
-            "UPDATE attempts SET outcome=?2, summary=?3, calendar_label=?4 WHERE id=?1",
-            params![id, value, summary, calendar_label],
-        )?;
-        self.tx.commit()?;
-        Ok(())
+    pub(super) fn value(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::Unknown => "unknown",
+        }
     }
 }

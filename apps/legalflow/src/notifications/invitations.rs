@@ -12,7 +12,7 @@ pub fn previous(
     attempts
         .iter()
         .rev()
-        .find(|a| a.outcome != Outcome::Rejected && a.calendar_label.is_some())
+        .find(|a| matches!(a.file, Some(Outcome::Accepted | Outcome::Unknown)))
         .map(|a| read(a.job))
         .transpose()
 }
@@ -31,9 +31,17 @@ pub fn due(
     let Some(previous) = previous(attempts, read)? else {
         return Ok(true);
     };
-    let old = previous.hearing();
-    Ok(old.upcoming(now).is_none_or(|s| s.start != slot.start)
-        || hearing.cancelled_after(old.current_order()))
+    Ok(changed(hearing, previous.hearing(), slot.start, now))
+}
+
+pub(super) fn changed(
+    hearing: &Hearing,
+    old: &Hearing,
+    start: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    old.upcoming(now).is_none_or(|s| s.start != start)
+        || hearing.cancelled_after(old.current_order())
 }
 
 pub fn label(
