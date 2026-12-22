@@ -28,18 +28,23 @@ pub fn authorized(tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
 // При потере связи с источником прав во время приёма акта сохраняем
 // задание. Отправить его можно только после положительной проверки.
 pub fn queue_updates(tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
-    Ok(chat.permitted() && owner(tx, chat)?.is_none_or(|current| current.permitted()))
+    // Явный отзыв доступа прекращает подписку даже при старом флаге.
+    let Some(current) = policy(tx)? else {
+        return Ok(chat.permitted());
+    };
+    let subscribed = current.recipient == chat.recipient && current.access && current.subscribed;
+    Ok(chat.permitted() && subscribed)
+}
+
+fn policy(tx: &CaseSession<'_>) -> Result<Option<Chat>> {
+    let record = tx.demo_access()?;
+    Ok(record.and_then(|data| serde_json::from_str(&data).ok()))
 }
 
 pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
-    let Some(policy) = tx.demo_access()? else {
-        return Ok(None);
-    };
-    Ok(serde_json::from_str::<Chat>(&policy)
-        .ok()
-        .filter(|current| {
-            chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient
-        }))
+    Ok(policy(tx)?.filter(|current| {
+        chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient
+    }))
 }
 
 pub enum Selection {

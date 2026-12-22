@@ -239,6 +239,13 @@ fn rejected_alert_does_not_report_a_pause_after_recovery() -> Result<()> {
 
 #[test]
 fn trusted_unsubscribe_preserves_the_plan_without_catch_up() -> Result<()> {
+    for (access, subscribed) in [(true, false), (false, true), (false, false)] {
+        check_resubscription(access, subscribed)?;
+    }
+    Ok(())
+}
+
+fn check_resubscription(access: bool, subscribed: bool) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut db = Store::open(&tmp.path().join("case.sqlite"))?;
     let mut received = Vec::new();
@@ -248,16 +255,22 @@ fn trusted_unsubscribe_preserves_the_plan_without_catch_up() -> Result<()> {
     req.query = first["link"].as_str().unwrap().to_owned();
     req.as_of = "2030-01-15T06:01:00Z".parse()?;
     let mut muted = json!(req.chat);
-    muted["subscribed"] = json!(false);
+    muted["subscribed"] = json!(subscribed);
+    muted["access"] = json!(access);
     let tx = db.case_session()?;
     tx.set_demo_access(&muted.to_string())?;
     tx.finish()?;
     let view = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
-    assert_eq!(view["plan"][0]["start"], "2030-01-30T08:00:00Z");
+    if access {
+        assert_eq!(view["plan"][0]["start"], "2030-01-30T08:00:00Z");
+    } else {
+        assert!(view["plan"].is_null());
+    }
     let tx = db.case_session()?;
     tx.set_demo_access(&serde_json::to_string(&req.chat)?)?;
     tx.finish()?;
-    req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    let after = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+    assert_eq!(after["plan"][0]["start"], "2030-01-30T08:00:00Z");
     assert_eq!(received.len(), 1);
     Ok(())
 }
