@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 pub(super) fn rounds(now: DateTime<Utc>) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
     // Москва в период пилота - UTC+03:00. Все три обхода в те же сутки UTC.
     let day = now.date_naive();
-    let [morning, noon, evening] = [(3, 30), (9, 0), (15, 0)]
-        .map(|(h, m)| day.and_hms_opt(h, m, 0).unwrap().and_utc());
+    let [morning, noon, evening] =
+        [(3, 30), (9, 0), (15, 0)].map(|(h, m)| day.and_hms_opt(h, m, 0).unwrap().and_utc());
     let day = chrono::Days::new(1);
     let error = "Не удалось определить день обхода";
     if now < morning {

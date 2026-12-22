@@ -79,9 +79,13 @@ impl Service<'_> {
             if req.cards.is_none() {
                 warnings.push("Нет учебного ответа КАД.");
             } else if req
-                .sweep(self.db, &mut self.store, &mut calls, &mut Vec::new(), || {
-                    stopping.load(Ordering::Relaxed)
-                })
+                .sweep(
+                    self.db,
+                    &mut self.store,
+                    &mut calls,
+                    &mut Vec::new(),
+                    || stopping.load(Ordering::Relaxed),
+                )
                 .is_err()
             {
                 warnings.push("Не завершён обход КАД.");
@@ -104,7 +108,9 @@ impl Service<'_> {
         req.action = Action::Schedule;
         let mut received = Vec::new();
         for id in self.replies.drain(..) {
-            self.store.case_session()?.text_reply(id, Outcome::Accepted)?;
+            self.store
+                .case_session()?
+                .text_reply(id, Outcome::Accepted)?;
         }
         let tx = self.store.case_session()?;
         let links = tx.keys()?;

@@ -1,6 +1,6 @@
 //! На время получения и сравнения файлов освобождаем базу и проверку карточек.
 use super::{Case, Document, Mode, Pages, Request, Result, pdf};
-use crate::cases::{Receipt, recovery, schedule};
+use crate::cases::{Receipt, inbox, recovery, schedule};
 use legalflow_archive::{Plan, prepare, recover};
 use legalflow_kad::Failure;
 use legalflow_mail::{Mailbox, Original};
@@ -252,7 +252,7 @@ impl Request {
         let mut request = self.clone();
         if doc.mail.is_some()
             && let Some(dir) = &self.mail_root
-            && !case.archive.overlaps(dir)
+            && !inbox::overlaps_archive(&tx, dir)?
         {
             request.pages = Some(Pages::Local(dir.clone()));
         }

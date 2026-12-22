@@ -218,7 +218,10 @@ fn delivery_retry_respects_current_rights_and_an_unknown_result_is_final() {
         input["reply"] = json!(reply);
         let mut service = Service::start(root, &input);
         let first = service.at("2030-01-15T12:00:00Z");
-        assert_eq!(first["cases"][0]["plan"][0]["start"], "2030-01-30T08:00:00Z");
+        assert_eq!(
+            first["cases"][0]["plan"][0]["start"],
+            "2030-01-30T08:00:00Z"
+        );
         input["reply"] = json!("accepted");
         fs::write(root.join("source"), input.to_string()).unwrap();
         let mut db = legalflow_storage::Store::open(&root.join("db")).unwrap();

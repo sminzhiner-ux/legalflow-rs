@@ -66,6 +66,10 @@ pub(super) fn separate(db: &Path, root: &Path) -> Result<bool> {
         && !db.canonicalize().is_ok_and(|path| path.starts_with(root)))
 }
 
+pub(super) fn overlaps_archive(tx: &CaseSession<'_>, root: &Path) -> Result<bool> {
+    Ok(active(tx)?.iter().any(|c| c.archive.overlaps(root)))
+}
+
 fn active(tx: &CaseSession<'_>) -> Result<Vec<Case>> {
     let mut cases = Vec::new();
     for key in tx.keys()? {
@@ -108,7 +112,7 @@ impl Request {
         if !self.chat.can_collect(&tx)? {
             return Ok(super::denied());
         }
-        if active(&tx)?.iter().any(|c| c.archive.overlaps(&root)) {
+        if overlaps_archive(&tx, &root)? {
             return Ok(unsafe_path);
         }
         tx.finish()?;
