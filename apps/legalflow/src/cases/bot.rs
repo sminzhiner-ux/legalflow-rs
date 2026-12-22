@@ -73,6 +73,7 @@ struct State {
     mock: bool,
     used: BTreeMap<String, String>,
     requests: Vec<Value>,
+    awaiting_text: BTreeMap<String, i64>,
     offset: i64,
     serial: u64,
     policy: Option<Policy>,
@@ -205,7 +206,9 @@ impl State {
             return None;
         }
         let date = msg["date"].as_i64()?;
-        if date < policy.since || date > req.as_of.timestamp() {
+        // Во время getUpdates Telegram может уже перейти на следующую
+        // секунду. Начало опроса не является верхней границей даты команды.
+        if date < policy.since {
             return None;
         }
         if callback.is_object() {
@@ -326,8 +329,18 @@ impl State {
         };
         self.pending = None;
         if self.used.get(key) == Some(&label) {
-            return self.save(tx);
+            // Кнопку нажали до попытки отправить перенос. Если ответ на текст
+            // потерян, автоматического файла не было. Разрешаем явный запрос.
+            let retry = self.awaiting_text.get(key).is_some_and(|before| {
+                attempts.last().is_some_and(|a| {
+                    a.id > *before && a.outcome == Outcome::Unknown && a.file.is_none()
+                })
+            });
+            if !retry {
+                return self.save(tx);
+            }
         }
+        self.awaiting_text.remove(key);
         self.used.insert(key.into(), label.clone());
         // Если очередь ещё должна выдать эту версию, кнопка использует
         // ту же попытку. Отказ или потеря ответа останутся в file_calls.
@@ -337,13 +350,16 @@ impl State {
             delayed: None,
             send: &mut |_| None,
         };
-        if file.is_some()
-            && channel.policy.allows(link, true)
-            && authorized(&tx, &req.chat)?
-            && (sender.waiting_file(&tx, &history, &attempts)?.is_some()
-                || !tx.pending(id)?.is_empty())
-        {
-            return self.save(tx);
+        let subscribed = channel.policy.allows(link, true);
+        if file.is_some() && subscribed && authorized(&tx, &req.chat)? {
+            if !tx.pending(id)?.is_empty() {
+                let before = attempts.last().map_or(0, |a| a.id);
+                self.awaiting_text.insert(key.into(), before);
+                return self.save(tx);
+            }
+            if sender.waiting_file(&tx, &history, &attempts)?.is_some() {
+                return self.save(tx);
+            }
         }
         let prior = self.uncertain;
         self.uncertain = true;
@@ -448,7 +464,7 @@ impl State {
         let prior = self.uncertain;
         self.pending = None;
         self.uncertain = true;
-        self.save(db.case_session()?)?;
+        self.save(tx)?;
         let outcome = if !req.can_view(db) || !channel.current(link, false) {
             Outcome::Rejected
         } else {

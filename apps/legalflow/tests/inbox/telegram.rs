@@ -237,13 +237,10 @@ fn prepare(tmp: &tempfile::TempDir) -> (Service, String) {
     group["message"]["chat"]["type"] = json!("group");
     let mut old = command(3, LINK);
     old["message"]["date"] = json!(99);
-    bot.updates(json!([
-        stranger,
-        group,
-        old,
-        button(4, "monitor"),
-        command(5, "Д-011/2030")
-    ]));
+    let mut next = command(5, "Д-011/2030");
+    let start = EARLY.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    next["message"]["date"] = json!(start.timestamp() + 1);
+    bot.updates(json!([stranger, group, old, button(4, "monitor"), next]));
     bot.answer();
     let party = key(&bot.text(), "Ромашка");
     bot.done();
@@ -524,4 +521,46 @@ fn future_grant_does_not_authorize_the_queue() {
     bot.updates(json!([]));
     bot.done();
     bot.stop();
+}
+
+#[test]
+fn uncertain_text_allows_explicit_calendar_request_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut bot, calendar, _) = monitor(&tmp);
+    bot.change(false);
+    bot.tick(NOON);
+    bot.updates(json!([button(9, &calendar)]));
+    bot.answer();
+    drop(bot.request("sendMessage"));
+    assert_eq!(bot.report()["telegram"], true);
+    let mut bot = Service::start(bot.stop());
+    bot.tick(NOON);
+    bot.updates(json!([button(10, &calendar), button(11, &calendar)]));
+    bot.answer();
+    bot.file("DTSTART:20300130T080000Z");
+    bot.answer();
+    assert_eq!(bot.report()["telegram"], true);
+    bot.stop();
+}
+
+#[test]
+fn changed_party_needs_a_fresh_choice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut data = example();
+    fs::write(root.join("source"), data.to_string()).unwrap();
+    fs::write(root.join("rights"), policy().to_string()).unwrap();
+    let mut bot = Service::start(root.into());
+    bot.tick(EARLY);
+    bot.updates(json!([command(1, LINK)]));
+    let party = key(&bot.text(), "Ромашка");
+    bot.done();
+    data["cards"][0]["parties"][0]["name"] = json!("ООО «Василёк»");
+    fs::write(root.join("source"), data.to_string()).unwrap();
+    bot.click(2, &party);
+    key(&bot.text(), "Василёк");
+    bot.done();
+    let root = bot.stop();
+    let mut db = Store::open(&root.join("db")).unwrap();
+    assert!(db.case_session().unwrap().load(LINK).unwrap().is_none());
 }
