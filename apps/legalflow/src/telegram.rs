@@ -1,4 +1,6 @@
-//! Учебный канал возвращает только нормализованный исход каждой передачи.
+//! Оба канала возвращают только нормализованный исход каждой передачи.
+pub(crate) mod api;
+
 use crate::notifications::{Context, Part, Sender, attempt_view, authorized};
 use legalflow_storage::{Outcome, Store};
 use serde::Deserialize;

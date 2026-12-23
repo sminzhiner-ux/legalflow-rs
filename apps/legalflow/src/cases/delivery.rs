@@ -1,7 +1,7 @@
 //! В транзакции приёма остаются только задания. Сводку и отдельные
 //! уведомления собираем по свежей карточке, в том числе после перезапуска.
 use super::{Action, Case, Receipt, Request, Result};
-use crate::notifications::{Chat, Context, Sender, attempt_view, authorized, owner, result};
+use crate::notifications::{Chat, Context, Part, Sender, attempt_view, authorized, owner, result};
 use crate::telegram::Telegram;
 use chrono::{DateTime, Utc};
 use legalflow_hearings::Identity;
@@ -72,6 +72,13 @@ impl Case {
 }
 
 impl Request {
+    fn transmit(&self, demo: &mut Telegram, link: &str, part: Part<'_>) -> Option<Outcome> {
+        match &self.network {
+            Some(channel) => Some(channel.send(self, link, part).unwrap_or(Outcome::Rejected)),
+            None => demo.send(self.reply, part),
+        }
+    }
+
     pub(super) fn can_view(&self, store: &mut Store) -> bool {
         store
             .case_session()
@@ -126,7 +133,7 @@ impl Request {
                 chat: &self.chat,
                 now: self.as_of,
                 delayed: self.delayed.as_ref(),
-                send: &mut |part| telegram.send(self.reply, part),
+                send: &mut |part| self.transmit(&mut telegram, "", part),
             };
             sender.text(store, dispatch, &body, false)?;
             if telegram.received() {
@@ -194,7 +201,7 @@ impl Request {
                 chat: &self.chat,
                 now,
                 delayed: self.delayed.as_ref(),
-                send: &mut |part| telegram.send(self.reply, part),
+                send: &mut |part| self.transmit(&mut telegram, &link, part),
             };
             summary |= notice.body.is_none();
             self.notice(store, &mut sender, &link, notice.id)?;
@@ -209,7 +216,7 @@ impl Request {
                     chat: &self.chat,
                     now,
                     delayed: self.delayed.as_ref(),
-                    send: &mut |part| telegram.send(self.reply, part),
+                    send: &mut |part| self.transmit(&mut telegram, &link, part),
                 };
                 let context = case.context(id, now, &self.chat);
                 sender.deliver(store, &context, files)?;

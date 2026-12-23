@@ -51,6 +51,9 @@ impl Chat {
 }
 
 pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
+    if tx.telegram()?.is_some() != chat.network {
+        return Ok(None);
+    }
     Ok(policy(tx)?.filter(|current| {
         chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient
     }))
@@ -168,6 +171,7 @@ impl Sender<'_> {
             || attempt.outcome != Outcome::Accepted
             || !matches!(attempt.file, None | Some(Outcome::Rejected))
             || attempt.planned.is_none()
+            || tx.skipped(attempt.id)?
             || !tx.pending(id)?.is_empty()
             || output::delayed(tx, history, self.now)?
         {

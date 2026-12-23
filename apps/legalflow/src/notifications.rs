@@ -32,6 +32,8 @@ pub struct Context {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chat {
+    #[serde(skip)]
+    pub network: bool,
     pub recipient: String,
     confirmed_private_chat: bool,
     access: bool,

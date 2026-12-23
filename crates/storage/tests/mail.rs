@@ -13,6 +13,30 @@ fn version(path: &Path) -> i64 {
 }
 
 #[test]
+fn telegram_upgrade_preserves_positions_and_rolls_back_on_conflict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("v14.db");
+    let mut db = Store::open(&path).unwrap();
+    let tx = db.case_session().unwrap();
+    tx.record_mail(17, None).unwrap();
+    tx.finish().unwrap();
+    drop(db);
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch("DROP TABLE telegram; PRAGMA user_version=14")
+        .unwrap();
+    assert!(Store::open(&path).is_err());
+    assert_eq!(version(&path), 14);
+    assert!(sql.prepare("SELECT * FROM telegram").is_err());
+    sql.execute_batch("DROP TABLE skipped_files").unwrap();
+    drop(sql);
+    let mut db = Store::open(&path).unwrap();
+    assert_eq!(version(&path), 15);
+    let tx = db.case_session().unwrap();
+    assert_eq!(tx.mail_receipts().unwrap(), [(17, None)]);
+    assert!(tx.telegram().unwrap().is_none());
+}
+
+#[test]
 fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("mail.db");
@@ -36,7 +60,7 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     assert_eq!(version(&path), 10);
     {
         let mut db = Store::open(&path).unwrap();
-        assert_eq!(version(&path), 14);
+        assert_eq!(version(&path), 15);
         let tx = db.case_session().unwrap();
         tx.record_mail(11, None).unwrap();
         tx.record_mail(12, None).unwrap();

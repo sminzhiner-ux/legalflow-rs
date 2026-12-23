@@ -16,12 +16,22 @@ fn main() -> ExitCode {
         (Some("service"), [path, db_flag, db, mail_flag, mail, options @ ..])
             if db_flag == "--db" && mail_flag == "--mail-dir" =>
         {
-            let controlled = match options {
-                [] => false,
-                [flag] if flag == "--clock-stdin" => true,
+            let (controlled, bot) = match options {
+                [] => (false, None),
+                [flag] if flag == "--clock-stdin" => (true, None),
+                [flag, policy] if flag == "--telegram" => (false, Some((policy.as_ref(), None))),
+                [clock, flag, policy, port]
+                    if clock == "--clock-stdin" && flag == "--telegram-mock" =>
+                {
+                    let Some(port) = port.to_str().and_then(|s| s.parse::<u16>().ok()) else {
+                        return usage_error();
+                    };
+                    (true, Some((policy.as_ref(), Some(port))))
+                }
                 _ => return usage_error(),
             };
-            if cases::service::run(path.as_ref(), db.as_ref(), mail.as_ref(), controlled).is_err() {
+            let paths = (path.as_ref(), db.as_ref(), mail.as_ref());
+            if cases::service::run(paths, controlled, bot).is_err() {
                 eprintln!("Не удалось запустить или продолжить учебную службу.");
                 return ExitCode::FAILURE;
             }
@@ -80,6 +90,7 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!("  service ФАЙЛ --db БАЗА --mail-dir ЯЩИК    Работать до команды stop");
+            println!("    --telegram ПРАВА    Только после передачи бота владельцем");
             println!(
                 "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  deliver ФАЙЛ --db БАЗА      Передать итог в имитацию Telegram\n  case ФАЙЛ --db БАЗА         Добавить дело или проверить учебный источник\n    --kad-pages ПАПКА         Читать учебные HTML-страницы через Chromium\n    --kad-live                Открыть публичную карточку КАД через Chromium\n    --mail-dir ПАПКА         Прочитать учебный ящик или повторить получение PDF\n    --case-dir ПАПКА          Связать папку дела для сохранения PDF\n  --version                   Показать версию и платформу"
             );
