@@ -121,16 +121,28 @@ impl Request {
                 &body,
             )?;
             tx.finish()?;
-            let mut telegram = Telegram::default();
-            let mut sender = Sender {
-                chat: &self.chat,
-                now: self.as_of,
-                delayed: self.delayed.as_ref(),
-                send: &mut |part| telegram.send(self.reply, part),
-            };
-            sender.text(store, dispatch, &body, false)?;
-            if telegram.received() {
-                received.push(self.receipt(telegram.text, telegram.files));
+            if let Some(api) = &self.bot {
+                let chat_id = self.chat.chat_id.unwrap_or(0);
+                let mut send = |part| api.send_part(chat_id, part);
+                Sender {
+                    chat: &self.chat,
+                    now: self.as_of,
+                    delayed: self.delayed.as_ref(),
+                    send: &mut send,
+                }
+                .text(store, dispatch, &body, false)?;
+            } else {
+                let mut telegram = Telegram::default();
+                let mut sender = Sender {
+                    chat: &self.chat,
+                    now: self.as_of,
+                    delayed: self.delayed.as_ref(),
+                    send: &mut |part| telegram.send(self.reply, part),
+                };
+                sender.text(store, dispatch, &body, false)?;
+                if telegram.received() {
+                    received.push(self.receipt(telegram.text, telegram.files));
+                }
             }
         }
         Ok(received)
@@ -189,32 +201,64 @@ impl Request {
 
         let mut summary = false;
         for notice in notices {
-            let mut telegram = Telegram::default();
-            let mut sender = Sender {
-                chat: &self.chat,
-                now,
-                delayed: self.delayed.as_ref(),
-                send: &mut |part| telegram.send(self.reply, part),
-            };
             summary |= notice.body.is_none();
-            self.notice(store, &mut sender, &link, notice.id)?;
-            if telegram.received() {
-                received.push(self.receipt(telegram.text, telegram.files));
+            if let Some(api) = &self.bot {
+                let chat_id = self.chat.chat_id.unwrap_or(0);
+                let mut send = |part| api.send_part(chat_id, part);
+                self.notice(
+                    store,
+                    &mut Sender {
+                        chat: &self.chat,
+                        now,
+                        delayed: self.delayed.as_ref(),
+                        send: &mut send,
+                    },
+                    &link,
+                    notice.id,
+                )?;
+            } else {
+                let mut telegram = Telegram::default();
+                self.notice(
+                    store,
+                    &mut Sender {
+                        chat: &self.chat,
+                        now,
+                        delayed: self.delayed.as_ref(),
+                        send: &mut |part| telegram.send(self.reply, part),
+                    },
+                    &link,
+                    notice.id,
+                )?;
+                if telegram.received() {
+                    received.push(self.receipt(telegram.text, telegram.files));
+                }
             }
         }
         if !summary {
             for id in ids {
-                let mut telegram = Telegram::default();
-                let mut sender = Sender {
-                    chat: &self.chat,
-                    now,
-                    delayed: self.delayed.as_ref(),
-                    send: &mut |part| telegram.send(self.reply, part),
-                };
                 let context = case.context(id, now, &self.chat);
-                sender.deliver(store, &context, files)?;
-                if telegram.received() {
-                    received.push(self.receipt(telegram.text, telegram.files));
+                if let Some(api) = &self.bot {
+                    let chat_id = self.chat.chat_id.unwrap_or(0);
+                    let mut send = |part| api.send_part(chat_id, part);
+                    Sender {
+                        chat: &self.chat,
+                        now,
+                        delayed: self.delayed.as_ref(),
+                        send: &mut send,
+                    }
+                    .deliver(store, &context, files)?;
+                } else {
+                    let mut telegram = Telegram::default();
+                    Sender {
+                        chat: &self.chat,
+                        now,
+                        delayed: self.delayed.as_ref(),
+                        send: &mut |part| telegram.send(self.reply, part),
+                    }
+                    .deliver(store, &context, files)?;
+                    if telegram.received() {
+                        received.push(self.receipt(telegram.text, telegram.files));
+                    }
                 }
             }
         }

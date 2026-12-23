@@ -2,6 +2,7 @@ mod cases;
 mod notifications;
 mod replay;
 mod telegram;
+mod telegram_bot;
 
 use std::env;
 use std::io::{self, Write};

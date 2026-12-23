@@ -2,7 +2,7 @@
 mod dispatch;
 pub mod invitations;
 pub use dispatch::{
-    Part, Selection, Sender, attempt_view, authorized, owner, queue_updates, result, select,
+    Part, Selection, Sender, attempt_view, authorized, binding_active, owner, queue_updates, result, select,
 };
 
 #[cfg(test)]
@@ -33,10 +33,14 @@ pub struct Context {
 #[serde(deny_unknown_fields)]
 pub struct Chat {
     pub recipient: String,
-    confirmed_private_chat: bool,
-    access: bool,
-    subscribed: bool,
-    channel_allowed: bool,
+    #[serde(default)]
+    pub chat_id: Option<i64>,
+    #[serde(default)]
+    pub user_id: Option<i64>,
+    pub confirmed_private_chat: bool,
+    pub access: bool,
+    pub subscribed: bool,
+    pub channel_allowed: bool,
 }
 
 impl Context {
@@ -229,3 +233,5 @@ pub fn explain(text: &mut String, hearing: &Hearing, now: DateTime<Utc>) {
         text.push_str("Исчерпаны номера версий календаря. Файл не сформирован.");
     }
 }
+
+

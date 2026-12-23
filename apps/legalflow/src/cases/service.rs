@@ -34,9 +34,21 @@ impl Service<'_> {
         // выбора режима и восстановления из него не выполняем.
         let delay = data["delay_text"] == true;
         data.as_object_mut().unwrap().remove("delay_text");
+        let telegram = data.as_object_mut().and_then(|o| o.remove("telegram"));
+        let binding = data.as_object_mut().and_then(|o| o.remove("binding"));
         data["action"] = json!("schedule");
         data["as_of"] = json!(now);
         let mut req: Request = serde_json::from_value(data)?;
+        req.bot = telegram.as_ref().and_then(|v| crate::telegram_bot::BotApi::from_value(v).ok().flatten());
+        if req.bot.is_none() && telegram.is_some() {
+            return Err("Проверьте настройки Telegram.".into());
+        }
+        if let Some(b) = binding.as_ref().and_then(|v| v.as_object()) {
+            req.binding = match (b.get("chat_id").and_then(|v| v.as_i64()), b.get("user_id").and_then(|v| v.as_i64())) {
+                (Some(c), Some(u)) => Some((c, u)),
+                _ => return Err("Проверьте привязку чата.".into()),
+            };
+        }
         req.query.clear();
         req.batch = None;
         req.restore = restore;
@@ -103,6 +115,20 @@ impl Service<'_> {
         req.intake_only = false;
         if !req.can_view(&mut self.store) {
             return Err("Нет доступа.".into());
+        }
+        // Привязка задаётся только доверенным источником в настройках службы,
+        // а не сообщением из чата. Затем принимаем входящие обновления.
+        if let (Some(api), Some((chat_id, user_id))) = (&req.bot, req.binding) {
+            let tx = self.store.case_session()?;
+            tx.bind_chat(chat_id, user_id, &now.to_rfc3339())?;
+            tx.finish()?;
+            if let Err(_) = super::telegram::poll(&mut self.store, api, &req.chat, now) {
+                warnings.push("Telegram временно недоступен.");
+            }
+        } else if let Some(api) = &req.bot {
+            if let Err(_) = super::telegram::poll(&mut self.store, api, &req.chat, now) {
+                warnings.push("Telegram временно недоступен.");
+            }
         }
         // Передаём и задания КАД, в том числе при ошибке ящика.
         req.action = Action::Schedule;

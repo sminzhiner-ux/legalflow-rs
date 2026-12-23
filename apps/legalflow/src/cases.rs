@@ -13,6 +13,7 @@ pub(crate) mod service;
 mod session;
 mod source;
 mod summary;
+mod telegram;
 
 use crate::notifications::{Chat, source_name};
 use card::{Profile, valid_link, valid_number};
@@ -24,6 +25,7 @@ use legalflow_storage::{CaseSession, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -87,6 +89,10 @@ struct Request {
     #[serde(skip)]
     delayed: Option<std::cell::RefCell<Vec<i64>>>,
     batch: Option<(u64, usize)>,
+    #[serde(skip)]
+    bot: Option<crate::telegram_bot::BotApi>,
+    #[serde(skip)]
+    binding: Option<(i64, i64)>,
 }
 
 #[derive(Deserialize)]
@@ -559,13 +565,27 @@ pub fn run(
     mail: Option<&Path>,
 ) -> std::result::Result<String, String> {
     let worker = path == "-";
-    let mut req: Request = if worker {
-        serde_json::from_reader(std::io::stdin().lock())
+    let raw = if worker {
+        let mut buf = Vec::new();
+        std::io::stdin().lock().read_to_end(&mut buf).map_err(|_| "Проверьте формат примера дела.")?;
+        buf
     } else {
-        let file = std::fs::File::open(path).map_err(|_| "Не удалось открыть пример дела.")?;
-        serde_json::from_reader(std::io::BufReader::new(file))
+        std::fs::read(path).map_err(|_| "Не удалось открыть пример дела.")?
+    };
+    let mut value: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| "Проверьте формат примера дела.")?;
+    let telegram = value.as_object_mut().and_then(|o| o.remove("telegram"));
+    let binding = value.as_object_mut().and_then(|o| o.remove("binding"));
+    let mut req: Request = serde_json::from_value(value).map_err(|_| "Проверьте формат примера дела.")?;
+    req.bot = telegram.as_ref().and_then(|v| crate::telegram_bot::BotApi::from_value(v).ok().flatten());
+    if req.bot.is_none() && telegram.is_some() {
+        return Err("Проверьте настройки Telegram.".into());
     }
-    .map_err(|_| "Проверьте формат примера дела.")?;
+    if let Some(b) = binding.as_ref().and_then(|v| v.as_object()) {
+        req.binding = match (b.get("chat_id").and_then(|v| v.as_i64()), b.get("user_id").and_then(|v| v.as_i64())) {
+            (Some(c), Some(u)) => Some((c, u)),
+            _ => return Err("Проверьте привязку чата.".into()),
+        };
+    }
     if worker != req.batch.is_some() || (worker && req.action != Action::Documents) {
         return Err("Неизвестное задание загрузки.".into());
     }

@@ -50,6 +50,13 @@ impl Chat {
     }
 }
 
+// Активная привязка доверенного источника. Отзыв между текстом и файлом запрещает файл.
+pub fn binding_active(tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
+    let Some(chat_id) = chat.chat_id else { return Ok(true); };
+    let Some(binding) = tx.binding(chat_id)? else { return Ok(false) };
+    Ok(!binding.revoked && chat.user_id.is_some_and(|user| binding.user_id == user))
+}
+
 pub fn owner(tx: &CaseSession<'_>, chat: &Chat) -> Result<Option<Chat>> {
     Ok(policy(tx)?.filter(|current| {
         chat.owner_channel() && current.owner_channel() && current.recipient == chat.recipient
@@ -116,7 +123,7 @@ impl Sender<'_> {
         let id = &context.hearing;
         let tx = store.case_session()?;
         let link = output::link(id);
-        if !authorized(&tx, self.chat)? || tx.notices(&link)?.iter().any(|n| n.body.is_none()) {
+        if !authorized(&tx, self.chat)? || !binding_active(&tx, self.chat)? || tx.notices(&link)?.iter().any(|n| n.body.is_none()) {
             return Ok(());
         }
         let Some(&job) = tx.pending(id)?.last() else {
@@ -188,7 +195,7 @@ impl Sender<'_> {
         dispatch: Option<i64>,
     ) -> Result<bool> {
         let tx = store.case_session()?;
-        if !authorized(&tx, self.chat)? {
+        if !authorized(&tx, self.chat)? || !binding_active(&tx, self.chat)? {
             return Ok(true);
         }
         let (history, attempts) = tx.hearing(id)?;
