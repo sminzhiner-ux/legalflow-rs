@@ -101,6 +101,14 @@ impl Sender<'_> {
         body: &str,
         attachments: bool,
     ) -> Result<()> {
+        // Повторная проверка перед текстом: отзыв между выбором и отправкой
+        // не должен давать текст, а файл перепроверит привязку отдельно.
+        let tx = store.case_session()?;
+        let active = binding_active(&tx, self.chat)?;
+        tx.finish()?;
+        if !active {
+            return Ok(());
+        }
         if let Some(reply) = (self.send)(Part::Text(body, attachments)) {
             // Учебный канал вернёт подтверждение после следующего приёма актов.
             if let Some(queue) = self.delayed
