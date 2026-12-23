@@ -2,6 +2,7 @@
 mod cases;
 mod delivery;
 mod dispatch;
+mod telegram;
 
 pub use dispatch::{Dispatch, Notice};
 
@@ -62,7 +63,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (id, 1..=14) if id == expected => {}
+            (id, 1..=15) if id == expected => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -116,6 +117,9 @@ impl Store {
         }
         if writable && version < 14 {
             tx.execute_batch(include_str!("dispatch.sql"))?;
+        }
+        if writable && version < 15 {
+            tx.execute_batch(include_str!("telegram.sql"))?;
         }
         tx.commit()?;
         Ok(Self(db))
@@ -351,3 +355,5 @@ fn replay_reports(db: &Connection, key: &str, history: &mut History, through: i6
     }
     Ok(())
 }
+
+

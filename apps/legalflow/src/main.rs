@@ -2,6 +2,7 @@ mod cases;
 mod notifications;
 mod replay;
 mod telegram;
+mod telegram_api;
 
 use std::env;
 use std::io::{self, Write};
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
             let output = match (command, db) {
                 ("case", Some(file)) => cases::run(path, file, pages, folder, mail),
                 ("deliver", Some(file)) => telegram::run(path, file),
+            ("bot", Some(file)) => telegram_api::run(path, file),
                 _ => replay::run(path, command == "calendar", db),
             };
             let result = match output {
@@ -93,3 +95,5 @@ fn usage_error() -> ExitCode {
     eprintln!("Список команд доступен по --help.");
     ExitCode::from(2)
 }
+
+
