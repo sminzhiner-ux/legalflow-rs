@@ -19,6 +19,7 @@ struct Service<'a> {
     db: &'a Path,
     mail: &'a Path,
     store: Store,
+    telegram: Option<PathBuf>,
     round: Option<Time>,
     replies: Vec<i64>,
     stopping: Arc<AtomicBool>,
@@ -105,6 +106,7 @@ impl Service<'_> {
             return Err("Нет доступа.".into());
         }
         // Передаём и задания КАД, в том числе при ошибке ящика.
+        let telegram_sent = match &self.telegram { Some(path) => crate::telegram_api::poll_file(&mut self.store, path, now).unwrap_or_default(), None => Vec::new() };
         req.action = Action::Schedule;
         let mut received = Vec::new();
         for id in self.replies.drain(..) {
@@ -139,7 +141,7 @@ impl Service<'_> {
         report["calls"] = json!(calls);
         report["received"] = json!(received);
         report["waiting_text"] = json!(self.replies.len());
-        report["warnings"] = json!(warnings);
+        report["warnings"] = json!(warnings); report["telegram_sent"] = json!(telegram_sent);
         for key in ["warning", "review", "mail_results", "mail_log"] {
             report[key] = mail[key].clone();
         }
@@ -170,7 +172,7 @@ impl Service<'_> {
     }
 }
 
-pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool) -> Result<()> {
+pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool, telegram: Option<&Path>) -> Result<()> {
     // Отсутствующий каталог не создаём. При появлении ящика read_mail
     // заново сверит его с базой и всеми архивами перед чтением.
     match mail.canonicalize() {
@@ -192,7 +194,7 @@ pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool) -> Re
         .open(path)?;
     lock.try_lock()?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let mut service = Service {
+    let mut service = Service { telegram: telegram.map(Path::to_owned),
         source,
         db,
         mail,
