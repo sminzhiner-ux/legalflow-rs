@@ -17,17 +17,23 @@ fn main() -> ExitCode {
         (Some("service"), [path, db_flag, db, mail_flag, mail, options @ ..])
             if db_flag == "--db" && mail_flag == "--mail-dir" =>
         {
-            let controlled = match options {
-                [] => false,
-                [flag] if flag == "--clock-stdin" => true,
+            let (controlled, telegram) = match options {
+                [] => (false, None),
+                [flag] if flag == "--clock-stdin" => (true, None),
+                [flag, flag2, file] if flag == "--clock-stdin" && flag2 == "--telegram-config" => {
+                    (true, Some(std::path::Path::new(file)))
+                }
+                [flag, file] if flag == "--telegram-config" => {
+                    (false, Some(std::path::Path::new(file)))
+                }
                 _ => return usage_error(),
             };
-            if cases::service::run(path.as_ref(), db.as_ref(), mail.as_ref(), controlled).is_err() {
+            if cases::service::run(path.as_ref(), db.as_ref(), mail.as_ref(), controlled, telegram).is_err() {
                 eprintln!("Не удалось запустить или продолжить учебную службу.");
                 return ExitCode::FAILURE;
             }
         }
-        (Some(command @ ("replay" | "calendar" | "deliver" | "case")), [path, options @ ..]) => {
+        (Some(command @ ("replay" | "calendar" | "deliver" | "case" | "bot")), [path, options @ ..]) => {
             let (options, folder) = match options {
                 [rest @ .., flag, dir] if command == "case" && flag == "--case-dir" => {
                     (rest, Some(std::path::Path::new(dir)))
