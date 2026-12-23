@@ -22,6 +22,7 @@ struct Service<'a> {
     round: Option<Time>,
     replies: Vec<i64>,
     stopping: Arc<AtomicBool>,
+    bound: bool,
 }
 
 impl Service<'_> {
@@ -45,7 +46,11 @@ impl Service<'_> {
         }
         if let Some(b) = binding.as_ref().and_then(|v| v.as_object()) {
             req.binding = match (b.get("chat_id").and_then(|v| v.as_i64()), b.get("user_id").and_then(|v| v.as_i64())) {
-                (Some(c), Some(u)) => Some((c, u)),
+                (Some(c), Some(u)) => Some((
+                    c,
+                    u,
+                    b.get("rebind").and_then(|v| v.as_bool()).unwrap_or(false),
+                )),
                 _ => return Err("Проверьте привязку чата.".into()),
             };
         }
@@ -117,16 +122,39 @@ impl Service<'_> {
             return Err("Нет доступа.".into());
         }
         // Привязка задаётся только доверенным источником в настройках службы,
-        // а не сообщением из чата. Затем принимаем входящие обновления.
-        if let (Some(api), Some((chat_id, user_id))) = (&req.bot, req.binding) {
-            let tx = self.store.case_session()?;
-            tx.bind_chat(chat_id, user_id, &now.to_rfc3339())?;
-            tx.finish()?;
-            if let Err(_) = super::telegram::poll(&mut self.store, api, &req.chat, now) {
+        // а не сообщением из чата. Применяем её один раз за запуск: повторный
+        // вызов в каждом цикле не должен отменять отзыв. Явная повторная
+        // привязка возможна только флагом rebind в том же доверенном файле.
+        if let (Some(api), Some((chat_id, user_id, rebind))) = (&req.bot, req.binding) {
+            if !self.bound {
+                let tx = self.store.case_session()?;
+                let existing = tx.binding(chat_id)?;
+                tx.finish()?;
+                if existing.is_none() || rebind {
+                    let tx = self.store.case_session()?;
+                    tx.bind_chat(chat_id, user_id, &now.to_rfc3339())?;
+                    tx.finish()?;
+                }
+                // Только после успешного решения: сбой не должен скрыть привязку.
+                self.bound = true;
+            }
+            if let Err(_) = super::telegram::poll(
+                &mut self.store,
+                api,
+                &req.chat,
+                now,
+                req.cards.as_ref(),
+            ) {
                 warnings.push("Telegram временно недоступен.");
             }
         } else if let Some(api) = &req.bot {
-            if let Err(_) = super::telegram::poll(&mut self.store, api, &req.chat, now) {
+            if let Err(_) = super::telegram::poll(
+                &mut self.store,
+                api,
+                &req.chat,
+                now,
+                req.cards.as_ref(),
+            ) {
                 warnings.push("Telegram временно недоступен.");
             }
         }
@@ -226,6 +254,7 @@ pub(crate) fn run(source: &Path, db: &Path, mail: &Path, controlled: bool) -> Re
         round: None,
         replies: Vec::new(),
         stopping: stopping.clone(),
+        bound: false,
     };
     if controlled {
         for line in io::stdin().lock().lines() {

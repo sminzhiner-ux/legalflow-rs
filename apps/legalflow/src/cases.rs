@@ -44,7 +44,7 @@ enum Action {
     MailFiles,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Mode {
     MailOnly,
@@ -92,7 +92,7 @@ struct Request {
     #[serde(skip)]
     bot: Option<crate::telegram_bot::BotApi>,
     #[serde(skip)]
-    binding: Option<(i64, i64)>,
+    binding: Option<(i64, i64, bool)>,
 }
 
 #[derive(Deserialize)]
@@ -582,7 +582,11 @@ pub fn run(
     }
     if let Some(b) = binding.as_ref().and_then(|v| v.as_object()) {
         req.binding = match (b.get("chat_id").and_then(|v| v.as_i64()), b.get("user_id").and_then(|v| v.as_i64())) {
-            (Some(c), Some(u)) => Some((c, u)),
+            (Some(c), Some(u)) => Some((
+                c,
+                u,
+                b.get("rebind").and_then(|v| v.as_bool()).unwrap_or(false),
+            )),
             _ => return Err("Проверьте привязку чата.".into()),
         };
     }

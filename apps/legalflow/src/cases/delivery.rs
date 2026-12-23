@@ -1,7 +1,7 @@
 //! В транзакции приёма остаются только задания. Сводку и отдельные
 //! уведомления собираем по свежей карточке, в том числе после перезапуска.
 use super::{Action, Case, Receipt, Request, Result};
-use crate::notifications::{Chat, Context, Sender, attempt_view, authorized, owner, result};
+use crate::notifications::{Chat, Context, Sender, attempt_view, authorized, binding_active, owner, result};
 use crate::telegram::Telegram;
 use chrono::{DateTime, Utc};
 use legalflow_hearings::Identity;
@@ -113,6 +113,10 @@ impl Request {
                 }
                 Alert::Elapsed(text) => text,
             };
+            if !binding_active(&tx, &self.chat)? {
+                tx.finish()?;
+                continue;
+            }
             let dispatch = tx.begin_text(
                 "",
                 Some(job.id),
@@ -121,8 +125,7 @@ impl Request {
                 &body,
             )?;
             tx.finish()?;
-            if let Some(api) = &self.bot {
-                let chat_id = self.chat.chat_id.unwrap_or(0);
+            if let (Some(api), Some(chat_id)) = (&self.bot, self.chat.chat_id) {
                 let mut send = |part| api.send_part(chat_id, part);
                 Sender {
                     chat: &self.chat,
@@ -202,8 +205,7 @@ impl Request {
         let mut summary = false;
         for notice in notices {
             summary |= notice.body.is_none();
-            if let Some(api) = &self.bot {
-                let chat_id = self.chat.chat_id.unwrap_or(0);
+            if let (Some(api), Some(chat_id)) = (&self.bot, self.chat.chat_id) {
                 let mut send = |part| api.send_part(chat_id, part);
                 self.notice(
                     store,
@@ -237,8 +239,7 @@ impl Request {
         if !summary {
             for id in ids {
                 let context = case.context(id, now, &self.chat);
-                if let Some(api) = &self.bot {
-                    let chat_id = self.chat.chat_id.unwrap_or(0);
+                if let (Some(api), Some(chat_id)) = (&self.bot, self.chat.chat_id) {
                     let mut send = |part| api.send_part(chat_id, part);
                     Sender {
                         chat: &self.chat,
@@ -285,6 +286,7 @@ impl Request {
             return Ok(());
         };
         if !authorized(&tx, sender.chat)?
+            || !binding_active(&tx, sender.chat)?
             || case.kad.success().max(case.mail.success()) > Some(sender.now)
         {
             return Ok(());

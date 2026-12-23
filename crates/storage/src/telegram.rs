@@ -49,6 +49,14 @@ impl CaseSession<'_> {
         )? == 1)
     }
 
+    pub fn unmark_update(&self, update_id: i64) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM telegram_updates WHERE update_id=?1",
+            params![update_id],
+        )?;
+        Ok(())
+    }
+
     pub fn last_update_id(&self) -> Result<i64> {
         Ok(self.0.query_row(
             "SELECT coalesce(max(update_id),0) FROM telegram_updates",

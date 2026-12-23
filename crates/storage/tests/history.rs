@@ -301,13 +301,13 @@ fn upgrade_recovers_only_unambiguous_positions_and_preserves_a_copy() {
 #[test]
 fn unknown_or_unrelated_database_is_not_modified() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [0, 15] {
+    for version in [0, 16] {
         let path = dir.path().join(format!("{version}.db"));
         let sql = if version == 0 {
             "CREATE TABLE other (id INTEGER)"
         } else {
             Store::open(&path).unwrap();
-            "PRAGMA user_version=15"
+            "PRAGMA user_version=16"
         };
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -534,7 +534,7 @@ fn version_two_preserves_payload_positions_and_backup() {
     assert_eq!(updated.records().count(), 1);
     assert_eq!(saved(&copy), (1, 1, 1, 2));
     assert_eq!(saved(&path), (1, 2, 2, 3));
-    for (file, expected) in [(&copy, 2), (&path, 14)] {
+    for (file, expected) in [(&copy, 2), (&path, 15)] {
         let version: i64 = Connection::open(file)
             .unwrap()
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -1100,4 +1100,65 @@ fn version_thirteen_preserves_receipts_manual_time_and_pending_on_failed_upgrade
         assert!(batch.history().hearing().selected().is_some());
     }
     assert_eq!(std::fs::read(&backup).unwrap(), original);
+}
+
+#[test]
+fn version_fourteen_upgrade_preserves_pending_and_refuses_wrong_telegram_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("telegram.db");
+    let backup = dir.path().join("before.db");
+    let id = identity("a");
+    {
+        let mut db = Store::open(&path).unwrap();
+        db.record(&id, 1, &scheduled(Source::Kad, 1, 25)).unwrap();
+        drop(db);
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE telegram_actions; DROP TABLE telegram_updates; DROP TABLE telegram_bindings; PRAGMA user_version=14")
+        .unwrap();
+    std::fs::copy(&path, &backup).unwrap();
+    let mut db = Store::open(&path).unwrap();
+    let batch = db.delivery(&id).unwrap();
+    assert_eq!(batch.pending(), [1]);
+    let version: i64 = Connection::open(&path)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 15);
+    drop(db);
+    {
+        let mut db = Store::open(&path).unwrap();
+        let tx = db.case_session().unwrap();
+        tx.bind_chat(42, 42, "2030-01-15T06:00:00Z").unwrap();
+        tx.finish().unwrap();
+    }
+    // Прерывание обновления: чужой telegram_bindings вместо настоящей таблицы.
+    {
+        let mut db = Store::open(&path).unwrap();
+        let tx = db.case_session().unwrap();
+        tx.revoke_chat(42, "2030-01-15T06:01:00Z").unwrap();
+        tx.finish().unwrap();
+        drop(db);
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE telegram_bindings; CREATE TABLE telegram_bindings(other TEXT); PRAGMA user_version=14")
+        .unwrap();
+    assert!(Store::open(&path).is_err());
+    let version: i64 = Connection::open(&path)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 14);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE telegram_bindings; DROP TABLE telegram_updates; DROP TABLE telegram_actions")
+        .unwrap();
+    let mut db = Store::open(&path).unwrap();
+    assert_eq!(db.delivery(&id).unwrap().pending(), [1]);
+    let tx = db.case_session().unwrap();
+    assert!(tx.binding(42).unwrap().is_none());
+    tx.finish().unwrap();
+    assert_ne!(std::fs::read(&backup), std::fs::read(&path));
 }
