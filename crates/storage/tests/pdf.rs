@@ -96,7 +96,7 @@ fn failed_queue_insert_rolls_back_the_card_fact_and_time_then_retries_once() {
         let failure = tx.record_text(&matched, true).unwrap_err();
         assert!(failure.to_string().contains("stop"));
     }
-    assert_eq!(version(&path), 14);
+    assert_eq!(version(&path), 15);
     assert_eq!(time(&path, &id), "20300128T070000Z");
     Connection::open(&path)
         .unwrap()
