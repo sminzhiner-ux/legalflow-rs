@@ -30,6 +30,9 @@ jobs:
         run: cargo +stable fmt --all -- --check
       - name: Проверить компиляцию всех пакетов и тестов на Linux
         run: cargo +stable check --workspace --all-targets --locked
+      - name: Диагностика эксперимента после отказа ранней проверки
+        if: failure() && github.event_name == 'workflow_dispatch'
+        run: cargo +stable check --workspace --all-targets --locked --keep-going
 
   native:
     needs: architecture
