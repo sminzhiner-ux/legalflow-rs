@@ -69,7 +69,9 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
             let mut reader = BufReader::new(socket.try_clone().unwrap());
             let mut request = String::new();
             reader.read_line(&mut request).unwrap();
@@ -87,7 +89,13 @@ mod tests {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             if !status.is_empty() {
-                write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .unwrap();
             }
             (request, body)
         });
@@ -116,16 +124,25 @@ mod tests {
 
     #[test]
     fn explicit_refusal_and_lost_confirmation_are_different() {
-        let (port, handle) = server("429 Too Many Requests", r#"{"ok":false,"error_code":429}"#);
+        let (port, handle) = server(
+            "429 Too Many Requests",
+            r#"{"ok":false,"error_code":429}"#,
+        );
         let bot = Bot::new("123:demo".into(), Some(port)).unwrap();
         assert_eq!(bot.text(101, "Учебная сводка", None), Outcome::Rejected);
         let (request, body) = handle.join().unwrap();
         assert!(request.contains("/sendMessage"));
-        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["text"], "Учебная сводка");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["text"],
+            "Учебная сводка"
+        );
 
         let (port, handle) = server("", "");
         let bot = Bot::new("123:demo".into(), Some(port)).unwrap();
-        assert_eq!(bot.document(101, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"), Outcome::Unknown);
+        assert_eq!(
+            bot.document(101, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"),
+            Outcome::Unknown
+        );
         handle.join().unwrap();
     }
 
@@ -138,7 +155,10 @@ mod tests {
             "chat":{"id":101,"type":"private"},"text":"/case Д-011/2030"}});
         assert!(incoming(&tx, &update).is_none());
         tx.telegram_bind(101, 101).unwrap();
-        assert!(matches!(incoming(&tx, &update), Some(Incoming::Command(_))));
+        assert!(matches!(
+            incoming(&tx, &update),
+            Some(Incoming::Command(_))
+        ));
         update["message"]["from"]["id"] = json!(102);
         assert!(incoming(&tx, &update).is_none());
         update["message"]["from"]["id"] = json!(101);
@@ -149,7 +169,13 @@ mod tests {
         assert!(incoming(&tx, &callback).is_none());
         let mut current = callback;
         current["callback_query"]["data"] = json!("lf1:abc");
-        assert_eq!(incoming(&tx, &current), Some(Incoming::Button { token:"abc".into(), callback:"cb".into() }));
+        assert_eq!(
+            incoming(&tx, &current),
+            Some(Incoming::Button {
+                token: "abc".into(),
+                callback: "cb".into()
+            })
+        );
         tx.telegram_revoke_binding().unwrap();
         assert!(incoming(&tx, &current).is_none());
         tx.finish().unwrap();
@@ -185,11 +211,14 @@ impl Bot {
         let Ok(mut child) = child else {
             return json!({"state":"unknown"});
         };
-        let request = json!({"token":self.token,"base":self.base,"method":method,"fields":fields});
+        let request =
+            json!({"token":self.token,"base":self.base,"method":method,"fields":fields});
         let sent = child
             .stdin
             .take()
-            .is_some_and(|mut input| serde_json::to_writer(&mut input, &request).is_ok() && input.flush().is_ok());
+            .is_some_and(|mut input| {
+                serde_json::to_writer(&mut input, &request).is_ok() && input.flush().is_ok()
+            });
         if !sent {
             let _ = child.kill();
         }

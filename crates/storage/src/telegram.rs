@@ -22,20 +22,46 @@ impl CaseSession<'_> {
         if user_id <= 0 || chat_id <= 0 || user_id != chat_id {
             return Err("Нужна подтверждённая личная привязка".into());
         }
+        // При прямой смене владельца права прежнего пользователя не переходят
+        // новому. Первоначально подготовленные права при первой привязке остаются.
+        self.0.execute(
+            "UPDATE telegram_case_access SET allowed=0,revision=revision+1
+             WHERE allowed=1 AND EXISTS (SELECT 1 FROM telegram_binding
+                 WHERE id=1 AND user_id IS NOT NULL AND (user_id<>?1 OR chat_id<>?2))",
+            params![user_id, chat_id],
+        )?;
         self.0.execute(
             "UPDATE telegram_binding SET generation=generation+1,user_id=?1,chat_id=?2 WHERE id=1",
             params![user_id, chat_id],
         )?;
-        self.0.execute("UPDATE telegram_buttons SET consumed=1", [])?;
+        self.0
+            .execute("UPDATE telegram_buttons SET consumed=1", [])?;
+        // Обновление, полученное до подтверждения новой привязки, не может
+        // стать доверенным из-за последующего изменения владельца.
+        self.0.execute(
+            "UPDATE telegram_updates SET completed=1,payload='null' WHERE completed=0",
+            [],
+        )?;
         Ok(())
     }
 
     pub fn telegram_revoke_binding(&self) -> Result<()> {
+        // Отзыв уничтожает действующие разрешения даже тогда, когда новая
+        // привязка будет создана после перезапуска и её владелец неизвестен.
+        self.0.execute(
+            "UPDATE telegram_case_access SET allowed=0,revision=revision+1 WHERE allowed=1",
+            [],
+        )?;
         self.0.execute(
             "UPDATE telegram_binding SET generation=generation+1,user_id=NULL,chat_id=NULL WHERE id=1",
             [],
         )?;
-        self.0.execute("UPDATE telegram_buttons SET consumed=1", [])?;
+        self.0
+            .execute("UPDATE telegram_buttons SET consumed=1", [])?;
+        self.0.execute(
+            "UPDATE telegram_updates SET completed=1,payload='null' WHERE completed=0",
+            [],
+        )?;
         Ok(())
     }
 
@@ -68,7 +94,10 @@ impl CaseSession<'_> {
         )?;
         // После отзыва даже повторная выдача права не оживляет старые кнопки.
         if !allowed {
-            self.0.execute("UPDATE telegram_buttons SET consumed=1 WHERE card=?1", [card])?;
+            self.0.execute(
+                "UPDATE telegram_buttons SET consumed=1 WHERE card=?1",
+                [card],
+            )?;
         }
         Ok(())
     }
@@ -148,23 +177,28 @@ impl CaseSession<'_> {
         if !private {
             return Ok(None);
         }
-        let button: Option<(String, String)> = self.0.query_row(
-            "UPDATE telegram_buttons SET consumed=1 WHERE token=?1 AND consumed=0
+        let button: Option<(String, String)> = self
+            .0
+            .query_row(
+                "UPDATE telegram_buttons SET consumed=1 WHERE token=?1 AND consumed=0
              AND EXISTS (SELECT 1 FROM telegram_binding b JOIN telegram_case_access a
                  ON a.card=telegram_buttons.card AND a.allowed=1
                  WHERE b.id=1 AND b.user_id=?2 AND b.chat_id=?3
                    AND b.generation=telegram_buttons.generation)
              RETURNING card,action",
-            params![token, user_id, chat_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?;
+                params![token, user_id, chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
         Ok(button)
     }
 
     pub fn telegram_offset(&self) -> Result<i64> {
-        Ok(self
-            .0
-            .query_row("SELECT next_id FROM telegram_offset WHERE id=1", [], |r| r.get(0))?)
+        Ok(self.0.query_row(
+            "SELECT next_id FROM telegram_offset WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// Сохранение всех обновлений и позиции должно фиксироваться одной транзакцией.
@@ -187,8 +221,28 @@ impl CaseSession<'_> {
             )?;
             next = next.max(id + 1);
         }
-        self.0.execute("UPDATE telegram_offset SET next_id=?1 WHERE id=1", [next])?;
+        self.0.execute(
+            "UPDATE telegram_offset SET next_id=?1 WHERE id=1",
+            [next],
+        )?;
         Ok(())
+    }
+
+    /// Пакет, запрошенный до смены привязки, нельзя принять от её имени.
+    /// Сверка поколения и запись пакета находятся в одной транзакции.
+    pub fn telegram_accept_updates_for_binding(
+        &self,
+        generation: i64,
+        updates: &[(i64, String)],
+    ) -> Result<bool> {
+        if !self
+            .telegram_binding()?
+            .is_some_and(|binding| binding.generation == generation)
+        {
+            return Ok(false);
+        }
+        self.telegram_accept_updates(updates)?;
+        Ok(true)
     }
 
     pub fn telegram_pending_updates(&self) -> Result<Vec<TelegramUpdate>> {

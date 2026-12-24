@@ -7,6 +7,37 @@ use serde_json::json;
 use std::ffi::OsStr;
 use std::path::Path;
 
+type AdminResult = Result<(), Box<dyn std::error::Error>>;
+
+// Эти операции доступны только локальному администратору процесса. Данные
+// входящих обновлений Telegram не могут подтверждать собственную привязку.
+pub(crate) fn bind(db: &Path, user: i64, chat: i64) -> AdminResult {
+    let mut store = Store::open(db)?;
+    let tx = store.case_session()?;
+    tx.telegram_bind(user, chat)?;
+    tx.finish()
+}
+
+pub(crate) fn revoke(db: &Path) -> AdminResult {
+    let mut store = Store::open(db)?;
+    let tx = store.case_session()?;
+    tx.telegram_revoke_binding()?;
+    tx.finish()
+}
+
+pub(crate) fn case_access(db: &Path, card: &str, allowed: bool) -> AdminResult {
+    if legalflow_kad::key(card).is_none() {
+        return Err("Нужна ссылка на производство".into());
+    }
+    let mut store = Store::open(db)?;
+    let tx = store.case_session()?;
+    if allowed && tx.telegram_binding()?.is_none() {
+        return Err("Сначала подтвердите привязку".into());
+    }
+    tx.telegram_set_case_access(card, allowed)?;
+    tx.finish()
+}
+
 #[derive(Deserialize)]
 struct Scenario {
     #[serde(flatten)]

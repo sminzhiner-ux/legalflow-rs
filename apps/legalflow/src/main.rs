@@ -13,6 +13,43 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        (Some("telegram-bind"), [db_flag, db, user_flag, user, chat_flag, chat])
+            if db_flag == "--db" && user_flag == "--user" && chat_flag == "--chat" =>
+        {
+            let ids = user
+                .to_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .zip(chat.to_str().and_then(|s| s.parse::<i64>().ok()));
+            let Some((user, chat)) = ids else {
+                return usage_error();
+            };
+            if telegram::bind(db.as_ref(), user, chat).is_err() {
+                eprintln!("Не удалось подтвердить привязку.");
+                return ExitCode::FAILURE;
+            }
+        }
+        (Some("telegram-revoke"), [db_flag, db]) if db_flag == "--db" => {
+            if telegram::revoke(db.as_ref()).is_err() {
+                eprintln!("Не удалось отозвать привязку.");
+                return ExitCode::FAILURE;
+            }
+        }
+        (Some("telegram-access"), [db_flag, db, case_flag, card, decision])
+            if db_flag == "--db" && case_flag == "--case" =>
+        {
+            let allowed = match decision.to_str() {
+                Some("--allow") => true,
+                Some("--revoke") => false,
+                _ => return usage_error(),
+            };
+            let Some(card) = card.to_str() else {
+                return usage_error();
+            };
+            if telegram::case_access(db.as_ref(), card, allowed).is_err() {
+                eprintln!("Не удалось изменить доступ к делу.");
+                return ExitCode::FAILURE;
+            }
+        }
         (Some("service"), [path, db_flag, db, mail_flag, mail, options @ ..])
             if db_flag == "--db" && mail_flag == "--mail-dir" =>
         {
@@ -80,6 +117,11 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!("  service ФАЙЛ --db БАЗА --mail-dir ЯЩИК    Работать до команды stop");
+            println!("  telegram-bind --db БАЗА --user ID --chat ID    Подтвердить личный чат");
+            println!("  telegram-revoke --db БАЗА                       Отозвать привязку");
+            println!(
+                "  telegram-access --db БАЗА --case ССЫЛКА --allow|--revoke    Изменить доступ"
+            );
             println!(
                 "LegalFlow · локальная проверка заседания\n  replay ФАЙЛ [--db БАЗА]     Принять сведения и показать план\n  calendar ФАЙЛ [--db БАЗА]   Вывести .ics из базы или, без базы, из JSON\n  deliver ФАЙЛ --db БАЗА      Передать итог в имитацию Telegram\n  case ФАЙЛ --db БАЗА         Добавить дело или проверить учебный источник\n    --kad-pages ПАПКА         Читать учебные HTML-страницы через Chromium\n    --kad-live                Открыть публичную карточку КАД через Chromium\n    --mail-dir ПАПКА         Прочитать учебный ящик или повторить получение PDF\n    --case-dir ПАПКА          Связать папку дела для сохранения PDF\n  --version                   Показать версию и платформу"
             );
