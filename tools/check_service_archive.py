@@ -1,4 +1,5 @@
 """От пустой базы и команды владельца до сохранённого определения и календаря."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -123,7 +124,7 @@ def wait_for(ready):
     raise AssertionError("Не выполнено фоновое задание по оригиналу")
 
 
-def recovery(exe, root, chat):
+def recovery(exe, root, chat, mode):
     env = fresh(root)
     with chat.run(exe, root, env):
         party, = chat.tick("/lf40 Д-011/2030")
@@ -137,10 +138,19 @@ def recovery(exe, root, chat):
     doc = dict(event="a38", original_name="old.pdf", folder="01 Первая инстанция",
                title="2029-12-19 Определение", published="2029-12-20",
                source="https://kad.arbitr.ru/PdfDocument/romashka11/a38/old.pdf")
+    data = demo(hearing=False)
+    if mode != "new":
+        # Файл опубликован. Зафиксировать результат чтения ещё не успели.
+        folder = root / "case" / "03 Суд" / doc["folder"]
+        folder.mkdir(parents=True)
+        path = folder / doc["original_name"]
+        path.write_bytes(data)
+        doc.update(file=dict(path=str(path.relative_to(root / "case")), size=len(data),
+                             sha256=hashlib.sha256(data).hexdigest()),
+                   error=None, received_at="2030-01-15T10:00:00Z")
     row["archive"]["entries"] = [doc]
     with sqlite3.connect(root / "db") as db:
         db.execute("UPDATE cases SET payload=?", (json.dumps(row),))
-    data = demo(hearing=False)
     source = root / "pages" / "romashka11" / "a38" / "old.pdf"
     source.parent.mkdir(parents=True)
     source.write_bytes(data)
@@ -152,7 +162,8 @@ def recovery(exe, root, chat):
                           "--mail-dir", "case", "--clock-stdin", "--telegram-mock",
                           "rights", str(chat.server_port)], cwd=root, text=True,
                          env=paths, input="2030-01-15T10:01:00Z\nstop\n", capture_output=True, timeout=12)
-    assert run.returncode and not run.stdout and not list((root / "case").rglob("*.pdf"))
+    assert run.returncode and not run.stdout
+    assert len(list((root / "case").rglob("*.pdf"))) == int(mode != "new")
     assert Path(bound(root)) == root / "case"
     # Удерживаем старый акт после публикации. До освобождения обязаны пройти
     # первая отправка и ещё одна проверка почты.
@@ -163,6 +174,8 @@ from pathlib import Path
 import sys
 import time
 root = Path(__file__).parent
+if (root / "busy").exists():
+    os.execv("/usr/bin/pdftotext", ["pdftotext", *sys.argv[1:]])
 (root / "busy").touch()
 for _ in range(600):
     if (root / "release").exists():
@@ -173,18 +186,35 @@ else:
 os.execv("/usr/bin/pdftotext", ["pdftotext", *sys.argv[1:]])
 """)
     helper.chmod(0o700)
+    manifest = root / "mail" / "inbox.json"
+    if mode == "offline":
+        manifest.rename(root / "receipt")
     with chat.run(exe, root, dict(paths, LEGALFLOW_PDFTOTEXT=str(helper))):
         try:
             first, = chat.tick(at="2030-01-15T10:01:00Z")
             assert "Первая сводка" in first["text"]
             assert len(chat.files) == 1 and "20300128T080000Z" in chat.files[0]
             wait_for((root / "busy").exists)
-            assert not chat.tick(at="2030-01-15T10:02:00Z") and not chat.files
+            if mode == "new":
+                assert not chat.tick(at="2030-01-15T10:02:00Z") and not chat.files
+            else:
+                mail = root / "mail"
+                shutil.copytree("examples/mail", mail, dirs_exist_ok=True)
+                linked = mail / "romashka11/a41/move.pdf"
+                linked.parent.mkdir(parents=True)
+                linked.write_bytes(demo(deadlines=True))
+                (mail / "2.pdf").write_bytes(linked.read_bytes())
+                moved, = chat.tick(at="2030-01-15T10:02:00Z")
+                assert "30.01.2030" in moved["text"] and "22.01.2030" in moved["text"]
+                assert len(chat.files) == 2 and "20300130T080000Z" in chat.files[0]
             assert case_row(root)["mail"]["progress"]["success"] == "2030-01-15T10:02:00Z"
             assert not (root / "timed-out").exists() and not old_case(root).get("pdf")
         finally:
             (root / "release").touch()
         wait_for(lambda: old_case(root).get("pdf"))
+    if mode != "new":
+        assert len(list((root / "case").rglob("*.pdf"))) == 2
+        return
     saved, = (root / "case").rglob("*.pdf")
     assert saved.read_bytes() == data
     renamed = saved.with_name("Прочитано.pdf")
@@ -222,8 +252,9 @@ os.execv("/usr/bin/pdftotext", ["pdftotext", *sys.argv[1:]])
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
-        recovery(sys.argv[1], Path(tmp), chat)
+    for mode in ("new", "published", "offline"):
+        with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
+            recovery(sys.argv[1], Path(tmp), chat, mode)
     for mode in ("valid", "offline", "other", "mail", "secret", "missing", "db", "redirect", "duplicate", "nested"):
         with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
             test(sys.argv[1], Path(tmp), chat, mode)

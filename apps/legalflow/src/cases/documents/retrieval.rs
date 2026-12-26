@@ -15,9 +15,19 @@ type Entry = (String, u64, usize);
 #[derive(Default)]
 pub(in crate::cases) struct Retrieval {
     tried: BTreeSet<Entry>,
+    reading: BTreeSet<Entry>,
 }
 
 impl Retrieval {
+    pub(in crate::cases) fn wake(&mut self, reset: bool) {
+        // Незавершённый разбор проверяем при следующем сигнале. Утерянный
+        // оригинал повторно запрашиваем только со следующего обхода.
+        self.reading.clear();
+        if reset {
+            self.tried.clear();
+        }
+    }
+
     fn newest(&self, req: &Request, store: &mut Store) -> Result<Option<(Entry, bool)>> {
         let runtime = req.chat.runtime.as_ref().ok_or("Нет службы.")?;
         let dir = req.isolated_pages().and_then(|path| {
@@ -54,7 +64,8 @@ impl Retrieval {
                     continue;
                 }
                 let entry = (link.clone(), case.archive.generation, index);
-                if self.tried.contains(&entry) {
+                let retry = doc.error.is_none() && doc.needs_reading();
+                if self.reading.contains(&entry) || self.tried.contains(&entry) && !retry {
                     continue;
                 }
                 let priority = match (&doc.file, &doc.error) {
@@ -93,6 +104,7 @@ impl Retrieval {
         let view = req.download(&runtime.db, store, &mut pdf_calls, &mut Vec::new(), None)?;
         calls.extend(pdf_calls.into_iter().map(str::to_owned));
         if view["archive_busy"] != true {
+            self.reading.insert(entry.clone());
             self.tried.insert(entry);
         }
         Ok(true)
@@ -117,9 +129,7 @@ pub(in crate::cases) fn serve(
         };
         match wake.recv_timeout(wait) {
             Ok((now, reset)) => {
-                if reset {
-                    queue = Retrieval::default();
-                }
+                queue.wake(reset);
                 pending = Some(now);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,

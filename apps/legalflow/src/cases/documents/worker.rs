@@ -47,7 +47,8 @@ fn exclusive(db: &Path, wait: bool) -> Result<Option<File>> {
 }
 
 impl Request {
-    /// Возобновляем уже сохранённые оригиналы даже при обрыве IMAP.
+    /// Возобновляем уже сохранённые вложения даже при обрыве IMAP.
+    /// Оригиналы КАД восстанавливает отдельный исполнитель.
     /// Этот путь сам не загружает файлы и не меняет позицию почты.
     pub(in crate::cases) fn resume_saved(&mut self, db: &Path, store: &mut Store) -> Result<()> {
         let Some(runtime) = &self.chat.runtime else {
@@ -71,7 +72,8 @@ impl Request {
             let Some(root) = case.archive.directory.as_ref() else {
                 continue;
             };
-            if case.mode.is_none() || !case.archive.entries.iter().any(Document::needs_reading) {
+            let waiting = |doc: &Document| doc.mail.is_some() && doc.needs_reading();
+            if case.mode.is_none() || !case.archive.entries.iter().any(waiting) {
                 continue;
             }
             let batch = Batch {
@@ -82,7 +84,7 @@ impl Request {
             tx.finish()?;
             self.query = link;
             for (index, doc) in case.archive.entries.iter().enumerate() {
-                if doc.needs_reading() {
+                if waiting(doc) {
                     self.recover_saved(store, &batch, index, doc)?;
                 }
             }
@@ -165,7 +167,7 @@ impl Request {
             self.dispatch(store, &mut view, received)?;
             return Ok(view);
         }
-        let lock = lock?;
+        let mut lock = lock?;
         if service_pdf && lock.is_none() {
             return Ok(json!({"archive_busy":true}));
         }
@@ -248,6 +250,10 @@ impl Request {
                 }
             }
         }
+        if service_pdf {
+            // Пока старый акт разбирается, новое вложение может попасть в дело.
+            drop(lock.take());
+        }
         let mut view = self.complete_files(store, &batch, None)?;
         drop(lock);
         self.dispatch(store, &mut view, received)?;
@@ -265,11 +271,39 @@ impl Request {
             return Ok(json!({"superseded": true}));
         };
         tx.finish()?;
-        let results = snapshot
-            .archive
-            .read_saved(&batch.root, batch.count, |sha, bytes| {
-                analysis::schedule(self, store, batch, &snapshot, sha, bytes)
-            })?;
+        let background =
+            recovery.is_none() && self.intake_only && self.action == super::Action::Documents;
+        let selected = |index, doc: &Document| {
+            if !self.intake_only {
+                true
+            } else if let Some((_, target)) = recovery {
+                index == target
+            } else if background {
+                index + 1 == batch.count
+            } else {
+                doc.mail.is_some()
+            }
+        };
+        let results = snapshot.archive.read_saved(
+            &batch.root,
+            batch.count,
+            selected,
+            |sha, bytes| analysis::schedule(self, store, batch, &snapshot, sha, bytes),
+        )?;
+        let _lock = if background {
+            let runtime = self.chat.runtime.as_ref().ok_or(DISK)?;
+            let lock = exclusive(&runtime.db, true)?;
+            let verified = results
+                .local()
+                .map(|(sha, _)| sha.to_owned())
+                .collect::<Vec<_>>();
+            if !snapshot.archive.unchanged(&verified) {
+                return Ok(json!({"archive_busy":true}));
+            }
+            lock
+        } else {
+            None
+        };
         let tx = store.case_session()?;
         let Some(mut current) = batch.current(&tx, &self.query)? else {
             return Ok(json!({"superseded": true}));
@@ -286,9 +320,13 @@ impl Request {
         }
         analysis::record_local(&tx, &current, &results)?;
         current.archive.attach(results, batch.count);
-        current.reconcile_pdfs(&tx, self)?;
+        let mut req = self.clone();
+        if background {
+            req.as_of = current.as_of(req.as_of);
+        }
+        current.reconcile_pdfs(&tx, &req)?;
         current.put(&tx)?;
-        let mut view = current.finish_files(&tx, self)?;
+        let mut view = current.finish_files(&tx, &req)?;
         if let Some(since) = tx.paused_since()? {
             view["paused_since"] = json!(since);
             view["pause"] = json!(recovery::warning(&tx, self.as_of)?);

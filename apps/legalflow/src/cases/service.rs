@@ -115,7 +115,6 @@ impl Service<'_> {
                 warnings.push("Не завершён обход КАД.");
             } else {
                 self.round = Some(round);
-                self.originals = Retrieval::default();
                 reset = true;
             }
         }
@@ -136,6 +135,7 @@ impl Service<'_> {
         {
             warnings.push("Проверьте чтение сохранённых актов.");
         }
+        self.originals.wake(reset);
         let failed = match &self.files {
             Some(wake) => wake.send((now, reset)).is_err(),
             None => self
@@ -354,10 +354,14 @@ fn drive(service: &mut Service<'_>, controlled: bool) -> Result<()> {
                 Err(RecvTimeoutError::Timeout) => (),
                 Err(RecvTimeoutError::Disconnected) => std::thread::sleep(wake),
             }
-            if service.runtime.queued.load(Ordering::Relaxed)
-                && service.resume(SystemTime::now().into()).is_err()
-            {
-                eprintln!("Проверьте чтение сохранённых актов.");
+            if service.runtime.queued.load(Ordering::Relaxed) {
+                let now = SystemTime::now().into();
+                if service.resume(now).is_err() {
+                    eprintln!("Проверьте чтение сохранённых актов.");
+                }
+                if let Some(wake) = &service.files {
+                    wake.send((now, false))?;
+                }
             }
         }
     }

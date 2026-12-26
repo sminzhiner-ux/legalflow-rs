@@ -168,6 +168,7 @@ impl Archive {
         &self,
         root: &Path,
         count: usize,
+        selected: impl Fn(usize, &super::Document) -> bool,
         mut defer: impl FnMut(&str, &[u8]) -> Result<bool>,
     ) -> Result<Readings> {
         let mut cache = BTreeMap::new();
@@ -190,7 +191,10 @@ impl Archive {
         }
         let mut results = BTreeMap::new();
         let mut deferred = BTreeSet::new();
-        for doc in &self.entries[..count] {
+        for (index, doc) in self.entries[..count].iter().enumerate() {
+            if !selected(index, doc) {
+                continue;
+            }
             let Some(file) = &doc.file else {
                 continue;
             };
