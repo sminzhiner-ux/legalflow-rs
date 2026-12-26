@@ -76,6 +76,12 @@ def test(exe, root, chat):
         assert not chat.files
     initial = readings(root)
     assert sum(bool(row and row.get("success") == at(0)) for row in initial.values()) == 2
+    # Отсутствие карточки в текущем ответе не исключает её из сверки.
+    (root / "source").write_text(json.dumps(dict(source, cards=source["cards"][1:2])))
+    with chat.run(exe, root, env):
+        assert not chat.tick("/lf40 Д-011/2030 проверки", at=at(2))
+        scoped, = chat.tick(f"/lf40 {LINK} проверки", at=at(2))
+        assert "не проверено 1 из 1" in scoped["text"] and "romashka11.first.demo" in scoped["text"]
     del source["cards"][0]["kad"]["confirmation_required"]
     (root / "source").write_text(json.dumps(source))
     with chat.run(exe, root, env):
@@ -105,6 +111,9 @@ def test(exe, root, chat):
         linked.parent.mkdir(parents=True)
         linked.write_bytes(demo())
         (mail / "2.pdf").write_bytes(linked.read_bytes())
+    with chat.run(exe, root, env):
+        held, = chat.tick(f"/lf40 {LINK} проверки", at=at(2))
+        assert "Нет подтверждения последнего приёма почты" in held["text"] and not chat.files
         moved, = chat.tick(at=at(4))
         assert "30.01.2030 11:00" in moved["text"] and len(chat.files) == 1
         assert "20300130T080000Z" in chat.files[0]
@@ -141,6 +150,64 @@ def test(exe, root, chat):
         assert not chat.files
 
 
+def upgrade(exe, root, chat):
+    env = fresh(root)
+    with chat.run(exe, root, env):
+        party, = chat.tick("/lf40 Д-011/2030")
+        button = key(party, "Ромашка")
+    with sqlite3.connect(root / "db") as db:
+        # До выбора стороны в очереди только кнопка прежней версии.
+        db.execute("PRAGMA user_version=22")
+    with chat.run(exe, root, env):
+        choice, = chat.tick(button)
+        assert key(choice, "Взять на контроль")
+        assert not chat.tick(button) and not chat.files
+    with sqlite3.connect(root / "db") as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (23,)
+
+
+def unreadable(exe, root, chat):
+    from reportlab.pdfgen.canvas import Canvas
+    env = fresh(root)
+    subprocess.check_output([exe, "case", root / "source", "--db", root / "db"])
+    mail = root / "mail"
+    shutil.copytree("examples/mail", mail, dirs_exist_ok=True)
+    pdf = Canvas(str(mail / "2.pdf"), invariant=True)
+    pdf.rect(50, 50, 80, 160)
+    pdf.showPage()
+    pdf.save()
+    linked = mail / "romashka11/a41/move.pdf"
+    linked.parent.mkdir(parents=True)
+    linked.write_bytes((mail / "2.pdf").read_bytes())
+    with chat.run(exe, root, env):
+        chat.tick(at=at(4))
+        for moment in (5, 6):
+            chat.tick(at=at(moment))
+        report, = chat.tick("Проверки", at=at(7))
+        assert "Откройте оригинал" in report["text"] and "Почта не проверена" not in report["text"]
+        assert ".pdf" not in report["text"]
+
+
+def elapsed(exe, root, chat):
+    env, grants, source = prepare(exe, root)
+    kad = source["cards"][0]["kad"]
+    del kad["confirmation_required"]
+    kad["retry_after_503"] = 600
+    (root / "source").write_text(json.dumps(source))
+    with chat.run(exe, root, env):
+        chat.reject = "КАД на паузе"
+        assert not chat.tick(at=at(0)) and chat.reject is None
+    del kad["retry_after_503"]
+    (root / "source").write_text(json.dumps(source))
+    del grants[LINK.replace("first", "z7")]
+    rights(root, grants)
+    with chat.run(exe, root, env):
+        note, = chat.tick(at=at(10))
+        assert note["text"] == "Срок ожидания КАД истёк. Запросите «Проверки» для сверки пропусков."
+        assert not chat.tick(at=at(11))
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
-        test(sys.argv[1], Path(tmp), chat)
+    for scenario in (test, unreadable, elapsed, upgrade):
+        with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
+            scenario(sys.argv[1], Path(tmp), chat)

@@ -278,7 +278,10 @@ impl State {
                 command: Command::Checks(0, date),
             });
         }
-        let (query, command) = checks::query(text).or_else(|| deadlines::query(text))?;
+        if let Some(check) = checks::query(text, date) {
+            return Some(check);
+        }
+        let (query, command) = deadlines::query(text)?;
         let mut matches = req.cards.as_ref()?.iter().filter_map(|raw| {
             let card = Card::deserialize(raw).ok()?;
             let p = card.profile;
@@ -687,9 +690,11 @@ impl Channel {
                 if id < state.offset {
                     continue;
                 }
-                state.pending = state.incoming(&update, &self.policy, req);
+                let task = state.incoming(&update, &self.policy, req);
+                let tx = db.case_session()?;
+                state.pending = checks::resolve(task, &tx, self)?;
                 state.offset = id.checked_add(1).ok_or("Проверьте позицию")?;
-                state.save(db.case_session()?)?;
+                state.save(tx)?;
                 if let Some(key) = update["callback_query"]["id"].as_str() {
                     self.api.answer(key);
                 }

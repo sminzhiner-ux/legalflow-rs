@@ -90,13 +90,13 @@ impl Recovery {
 }
 
 pub(super) fn warning(tx: &CaseSession<'_>, now: DateTime<Utc>) -> Result<String> {
-    scoped_warning(tx, now, None)
+    scoped_warning(tx, now, |_| true)
 }
 
 fn scoped_warning(
     tx: &CaseSession<'_>,
     now: DateTime<Utc>,
-    channel: Option<&super::bot::Channel>,
+    allowed: impl Fn(&str) -> bool,
 ) -> Result<String> {
     let Some(start) = tx.paused_since()? else {
         return Ok(String::new());
@@ -105,20 +105,18 @@ fn scoped_warning(
         return Ok("Пауза прежней версии. Укажите исходное дело для проверки доступа.".into());
     };
     let start = start.parse::<DateTime<Utc>>()?;
-    Ok(info.message(start, remaining(tx, now, channel)?))
+    Ok(info.message(start, remaining(tx, now, allowed)?))
 }
 
 fn remaining(
     tx: &CaseSession<'_>,
     at: DateTime<Utc>,
-    channel: Option<&super::bot::Channel>,
+    allowed: impl Fn(&str) -> bool,
 ) -> Result<usize> {
     let round = latest_round(at)?;
     let mut count = 0;
     for key in tx.keys()? {
-        if channel.is_none_or(|ch| ch.report_allowed(&key, at.timestamp()))
-            && Case::read(tx, &key)?.is_some_and(|c| c.behind(round))
-        {
+        if allowed(&key) && Case::read(tx, &key)?.is_some_and(|c| c.kad_gap(round)) {
             count += 1;
         }
     }
@@ -132,7 +130,9 @@ impl Request {
             .runtime
             .as_ref()
             .and_then(|rt| rt.channel.as_ref());
-        scoped_warning(tx, self.as_of, channel)
+        scoped_warning(tx, self.as_of, |key| {
+            channel.is_none_or(|ch| ch.report_allowed(key, self.as_of.timestamp()))
+        })
     }
 
     pub(super) fn pause(
@@ -159,7 +159,7 @@ impl Request {
             temporary: true,
         };
         recovery.update(self.as_of, block);
-        let mut count = remaining(tx, self.as_of, None)?;
+        let mut count = remaining(tx, self.as_of, |_| true)?;
         if self.new_monitor(tx, query, block)? {
             count += 1;
         }
@@ -313,6 +313,25 @@ impl Request {
 mod tests {
     use super::*;
     use crate::cases::Action;
+
+    #[test]
+    fn incomplete_after_success_counts_as_a_gap_without_repeating_the_round() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(&tmp.path().join("db"))?;
+        let sample = include_str!("../../../../examples/case.json");
+        let req: Request = serde_json::from_str(sample)?;
+        let view = req.process(&mut store, &mut vec![], &mut vec![], |_| unreachable!())?;
+        let tx = store.case_session()?;
+        let mut case = Case::read(&tx, view["link"].as_str().unwrap())?.unwrap();
+        let now = req.as_of + TimeDelta::minutes(5);
+        let failed = Page::failure("Неполный ответ");
+        case.kad.advance(&failed, Source::Kad, now)?;
+        case.put(&tx)?;
+        assert!(!case.behind(latest_round(now)?));
+        assert_eq!(remaining(&tx, now, |_| true)?, 1);
+        assert_eq!(remaining(&tx, now, |_| false)?, 0);
+        Ok(())
+    }
 
     #[test]
     fn legacy_pause_on_the_first_lookup_can_resume_without_a_saved_card() -> Result<()> {

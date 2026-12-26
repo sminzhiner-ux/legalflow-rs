@@ -163,9 +163,10 @@ impl Request {
         let mut calls = Vec::new();
         let mut review = Vec::new();
         let mut results = Vec::new();
+        let mut complete = false;
         if self.action == Action::Inbox {
             calls.push("Почта");
-            self.intake(&mut store, &mut mailbox, &mut review, &mut results)?;
+            complete = self.intake(&mut store, &mut mailbox, &mut review, &mut results)?;
         }
         // Приём зафиксирован. Теперь можно прочитать оригиналы вне транзакции.
         let tx = store.case_session()?;
@@ -205,7 +206,7 @@ impl Request {
         Ok(json!({
             "service_delivery":super::delivery::service_history(&mut store)?,
             "cases":views, "calls":calls, "mail_log":mailbox.log, "review":review,
-            "received":received, "mail_results":results,
+            "received":received, "mail_results":results, "mail_complete":complete,
         }))
     }
 
@@ -280,7 +281,7 @@ impl Request {
         mailbox: &mut Mailbox,
         review: &mut Vec<Value>,
         results: &mut Vec<Value>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let tx = store.case_session()?;
         tx.bind_mailbox(mailbox.stamp())?;
         let known: BTreeSet<_> = tx.mail_receipts()?.into_iter().map(|r| r.0).collect();
@@ -311,7 +312,8 @@ impl Request {
             && cases.iter().any(|c| c.mail.attempted() >= Some(self.as_of))
         {
             review.push(json!({"warning":"Повторите приём писем с более поздним временем."}));
-            return tx.finish();
+            tx.finish()?;
+            return Ok(false);
         }
         let mut queues: Vec<Vec<Item>> = cases.iter().map(|_| Vec::new()).collect();
         let mut outcomes = Vec::new();
@@ -380,6 +382,7 @@ impl Request {
         for outcome in outcomes {
             outcome.save(&tx, results, review)?;
         }
-        tx.finish()
+        tx.finish()?;
+        Ok(!incomplete)
     }
 }

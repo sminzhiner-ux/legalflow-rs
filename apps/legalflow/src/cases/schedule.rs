@@ -159,7 +159,7 @@ impl Request {
             if let Some(case) = Case::read(&tx, &link)?
                 && (case.mode == Some(Mode::Monitor) || include_mail && case.mode.is_some())
             {
-                remaining += usize::from(case.behind(round));
+                remaining += usize::from(case.kad_gap(round));
                 let mut view = case.view(&tx, self.as_of, case.behind(round))?;
                 if view["gap"].is_object() && paused.is_some() {
                     view["pause"] = json!(warning);
@@ -210,6 +210,10 @@ impl Request {
 }
 
 impl Case {
+    pub(super) fn kad_gap(&self, round: DateTime<Utc>) -> bool {
+        self.mode == Some(Mode::Monitor) && self.missing(self.behind(round))
+    }
+
     pub(super) fn behind(&self, round: DateTime<Utc>) -> bool {
         self.mode == Some(Mode::Monitor) && self.kad.success() < Some(round)
     }

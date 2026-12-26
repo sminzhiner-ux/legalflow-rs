@@ -103,6 +103,12 @@ impl Archive {
         &self.gaps
     }
 
+    pub(super) fn manual_review(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|doc| doc.pdf.as_ref().is_some_and(text::Reading::manual_review))
+    }
+
     pub(super) fn unverified(&self) -> usize {
         self.gaps.len()
             + self

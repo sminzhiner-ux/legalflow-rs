@@ -132,7 +132,7 @@ impl Service<'_> {
         };
         self.runtime
             .mail_failed
-            .store(!mail["warning"].is_null(), Ordering::Relaxed);
+            .store(mail["mail_complete"] != true, Ordering::Relaxed);
         if (!mail["warning"].is_null() || self.runtime.queued.load(Ordering::Relaxed))
             && self.resume(now).is_err()
         {

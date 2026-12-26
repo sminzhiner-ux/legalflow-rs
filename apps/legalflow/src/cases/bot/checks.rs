@@ -2,7 +2,7 @@
 use super::{Case, Channel, Command, Mode, Request, Result, State, Task};
 use crate::cases::{recovery::moscow, schedule::latest_round};
 use chrono::{DateTime, Utc};
-use legalflow_storage::{Outcome, Store};
+use legalflow_storage::{CaseSession, Outcome, Store};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
@@ -10,9 +10,54 @@ use std::sync::atomic::Ordering;
 
 const PAGE: usize = 4;
 
-pub(super) fn query(text: &str) -> Option<(&str, Command)> {
+pub(super) fn query(text: &str, date: i64) -> Option<Task> {
     let (case, request) = text.trim().strip_prefix("/lf40 ")?.trim().split_once(' ')?;
-    (request.trim().to_lowercase() == "проверки").then_some((case, Command::Checks(0, 0)))
+    (request.trim().to_lowercase() == "проверки").then(|| Task {
+        link: case.into(),
+        command: Command::Checks(0, date),
+    })
+}
+
+// Даже при недоступности источника ссылку и неоднозначность номера
+// определяем в той же базе, что и общий отчёт. Запрос в очередь не пишем.
+pub(super) fn resolve(
+    task: Option<Task>,
+    tx: &CaseSession<'_>,
+    channel: &Channel,
+) -> Result<Option<Task>> {
+    let Some(Task {
+        link: query,
+        command: Command::Checks(0, date),
+    }) = &task
+    else {
+        return Ok(task);
+    };
+    if query.is_empty() || *date == 0 {
+        return Ok(task);
+    }
+    let mut found = None;
+    for link in tx.keys()? {
+        if !channel.report_allowed(&link, *date) {
+            continue;
+        }
+        let Some(case) = Case::read(tx, &link)? else {
+            continue;
+        };
+        let p = case.profile;
+        if case.mode.is_some()
+            && link == p.link()
+            && (*query == p.number || *query == p.court_link() || *query == link)
+        {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(Task {
+                link,
+                command: Command::Checks(0, *date),
+            });
+        }
+    }
+    Ok(found)
 }
 
 fn note(title: &str) -> String {
@@ -91,14 +136,16 @@ impl Case {
                 "\nПроверьте получение и чтение оригиналов. Пропусков или ожидающих сверки - {count}."
             )?;
         }
+        if self.archive.manual_review() {
+            text.push_str("\nОткройте оригинал. Текст или привязка требуют сверки.");
+        }
         Ok(text)
     }
 }
 
 impl Channel {
     pub(in crate::cases) fn report_allowed(&self, key: &str, at: i64) -> bool {
-        self.policy.allows(key, false)
-            && self.policy.cases.get(key).is_some_and(|g| g.since <= at)
+        self.policy.allows(key, false) && self.policy.cases.get(key).is_some_and(|g| g.since <= at)
     }
 }
 
@@ -145,7 +192,7 @@ impl State {
                 continue;
             }
             let active = case.mode == Some(Mode::Monitor);
-            let gap = active && case.missing(case.behind(round));
+            let gap = case.kad_gap(round);
             monitored += usize::from(active);
             missing += usize::from(gap);
             cases.push((!gap, key, case.checks(now, gap, mail_failed)?));
