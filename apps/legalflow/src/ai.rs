@@ -1,4 +1,6 @@
 //! Проверка маршрута без передачи материалов. Опыт использует только встроенный пример.
+pub(crate) mod access;
+use access::Task;
 use legalflow_ai::Route;
 use legalflow_calendar::{Event, Expected, Start};
 use serde::Deserialize;
@@ -12,6 +14,23 @@ use std::time::Instant;
 struct Settings {
     calendar: Option<Route>,
     document: Option<Route>,
+}
+
+impl Settings {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() > 65536 {
+            return None;
+        }
+        let data = std::fs::read(path).ok()?;
+        let value = serde_json::from_slice::<Value>(&data).ok()?;
+        let routes = value.as_object()?;
+        if !routes.values().all(|v| v.is_object() || v.is_null()) {
+            return None;
+        }
+        // Повторные имена свойств выявляет чтение исходных байтов.
+        serde_json::from_slice(&data).ok()
+    }
 }
 
 fn stamp(route: &Route, task: &str) -> Option<String> {
@@ -43,21 +62,9 @@ fn prompt(expected: &Expected) -> String {
 }
 
 pub(crate) fn inspect(path: &Path, code: Option<&str>) -> Option<String> {
-    let meta = path.symlink_metadata().ok()?;
-    if !meta.is_file() || meta.len() > 65536 {
-        return None;
-    }
-    let config: Settings = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let calendar = show(
-        config.calendar.as_ref(),
-        "calendar",
-        "Реквизиты события, действие, время или день и основание",
-    )?;
-    let document = show(
-        config.document.as_ref(),
-        "document",
-        "Выбранные страницы судебного акта с номером и текстом",
-    )?;
+    let config = Settings::read(path)?;
+    let calendar = Task::Calendar.describe(config.calendar.as_ref())?;
+    let document = Task::Document.describe(config.document.as_ref())?;
     let Some(code) = code else {
         return serde_json::to_string_pretty(&json!({
             "календарь":calendar, "разбор":document, "обращений":0
