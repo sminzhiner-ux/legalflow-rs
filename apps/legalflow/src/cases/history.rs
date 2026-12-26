@@ -132,6 +132,10 @@ impl Stream {
         self.success().or(self.first_attempt).or(self.attempted())
     }
 
+    pub fn gap_end(&self, at: DateTime<Utc>) -> DateTime<Utc> {
+        self.attempted().unwrap_or(at).max(at)
+    }
+
     pub fn warning(&self) -> Option<&str> {
         self.progress.as_ref()?.error.as_deref()
     }

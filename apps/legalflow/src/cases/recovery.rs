@@ -23,7 +23,7 @@ pub(super) struct Recovery {
     temporary: bool,
 }
 
-fn moscow(at: DateTime<Utc>) -> String {
+pub(super) fn moscow(at: DateTime<Utc>) -> String {
     at.with_timezone(&FixedOffset::east_opt(10800).unwrap())
         .format("%d.%m.%Y %H:%M:%S МСК")
         .to_string()
@@ -56,7 +56,7 @@ impl Recovery {
 
     fn message(&self, start: DateTime<Utc>, count: usize) -> String {
         let mut text = format!(
-            "{}. Этап - {}. {}. КАД на паузе. Осталось проверить дел - {count}. Почта работает.",
+            "{}. Этап - {}. {}. КАД на паузе. Осталось проверить дел - {count}. Почта проверяется отдельно.",
             moscow(start),
             self.stage,
             self.reason
@@ -90,6 +90,14 @@ impl Recovery {
 }
 
 pub(super) fn warning(tx: &CaseSession<'_>, now: DateTime<Utc>) -> Result<String> {
+    scoped_warning(tx, now, None)
+}
+
+fn scoped_warning(
+    tx: &CaseSession<'_>,
+    now: DateTime<Utc>,
+    channel: Option<&super::bot::Channel>,
+) -> Result<String> {
     let Some(start) = tx.paused_since()? else {
         return Ok(String::new());
     };
@@ -97,14 +105,20 @@ pub(super) fn warning(tx: &CaseSession<'_>, now: DateTime<Utc>) -> Result<String
         return Ok("Пауза прежней версии. Укажите исходное дело для проверки доступа.".into());
     };
     let start = start.parse::<DateTime<Utc>>()?;
-    Ok(info.message(start, remaining(tx, now)?))
+    Ok(info.message(start, remaining(tx, now, channel)?))
 }
 
-fn remaining(tx: &CaseSession<'_>, at: DateTime<Utc>) -> Result<usize> {
+fn remaining(
+    tx: &CaseSession<'_>,
+    at: DateTime<Utc>,
+    channel: Option<&super::bot::Channel>,
+) -> Result<usize> {
     let round = latest_round(at)?;
     let mut count = 0;
     for key in tx.keys()? {
-        if Case::read(tx, &key)?.is_some_and(|c| c.behind(round)) {
+        if channel.is_none_or(|ch| ch.report_allowed(&key, at.timestamp()))
+            && Case::read(tx, &key)?.is_some_and(|c| c.behind(round))
+        {
             count += 1;
         }
     }
@@ -112,6 +126,15 @@ fn remaining(tx: &CaseSession<'_>, at: DateTime<Utc>) -> Result<usize> {
 }
 
 impl Request {
+    pub(super) fn pause_notice(&self, tx: &CaseSession<'_>) -> Result<String> {
+        let channel = self
+            .chat
+            .runtime
+            .as_ref()
+            .and_then(|rt| rt.channel.as_ref());
+        scoped_warning(tx, self.as_of, channel)
+    }
+
     pub(super) fn pause(
         &self,
         tx: &CaseSession<'_>,
@@ -136,7 +159,7 @@ impl Request {
             temporary: true,
         };
         recovery.update(self.as_of, block);
-        let mut count = remaining(tx, self.as_of)?;
+        let mut count = remaining(tx, self.as_of, None)?;
         if self.new_monitor(tx, query, block)? {
             count += 1;
         }

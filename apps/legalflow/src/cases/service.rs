@@ -130,6 +130,9 @@ impl Service<'_> {
             Ok(report) => report,
             Err(_) => json!({"warning":"Не удалось проверить учебную почту."}),
         };
+        self.runtime
+            .mail_failed
+            .store(!mail["warning"].is_null(), Ordering::Relaxed);
         if (!mail["warning"].is_null() || self.runtime.queued.load(Ordering::Relaxed))
             && self.resume(now).is_err()
         {
@@ -205,7 +208,10 @@ impl Service<'_> {
         let error = "Проверьте настройки службы, доступ владельца и базу.";
         let (report, next) = match self.tick(now, restore) {
             Ok((report, next)) => (report, Some(next)),
-            Err(_) => (json!({"as_of":now,"warning":error}), None),
+            Err(_) => {
+                self.runtime.mail_failed.store(true, Ordering::Relaxed);
+                (json!({"as_of":now,"warning":error}), None)
+            }
         };
         let mut out = io::stdout().lock();
         writeln!(out, "{report}")?;

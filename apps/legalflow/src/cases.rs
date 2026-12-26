@@ -168,8 +168,12 @@ impl Case {
             .transpose()?)
     }
 
+    fn missing(&self, behind: bool) -> bool {
+        behind || self.kad.warning().is_some()
+    }
+
     fn gap(&self, at: DateTime<Utc>) -> Value {
-        let end = self.kad.attempted().unwrap_or(at).max(at);
+        let end = self.kad.gap_end(at);
         json!({"from": self.kad.gap_start(), "to": end})
     }
 
@@ -193,7 +197,7 @@ impl Case {
             "archive_bound": self.archive.bound(),
             "generation": self.archive.generation,
         });
-        if behind || self.kad.warning().is_some() {
+        if self.missing(behind) {
             view["gap"] = self.gap(at);
         }
         if self.mode.is_none() {

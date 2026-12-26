@@ -1,5 +1,6 @@
 //! Один исполнитель команд на установку. До подтверждения позиции храним
 //! действие, до обращения в сеть - неопределённый исход. Тексты чата не нужны.
+mod checks;
 mod correction;
 mod deadlines;
 use super::{Action, Card, Case, Mode, Request, Result};
@@ -64,6 +65,7 @@ enum Command {
     Calendar(Identity, String),
     Deadlines(deadlines::Choice),
     Correction(correction::Choice),
+    Checks(usize, i64),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -167,6 +169,7 @@ impl State {
             }
             let changed = |link: &str| {
                 !policy.allows(link, false)
+                    || link.is_empty() && old.cases != policy.cases
                     || !old.bound()
                     || old.since != policy.since
                     || old.cases.get(link).map(|g| g.since)
@@ -228,7 +231,7 @@ impl State {
         if callback.is_object() {
             let key = callback["data"].as_str()?;
             let task = self.buttons.get(key)?;
-            if date < policy.cases.get(&task.link)?.since {
+            if !task.link.is_empty() && date < policy.cases.get(&task.link)?.since {
                 return None;
             }
             if self.waiting.values().any(|other| {
@@ -256,6 +259,9 @@ impl State {
                     command,
                 });
             }
+            if matches!(task.command, Command::Checks(..)) {
+                return self.buttons.remove(key);
+            }
             let selected = self.buttons.remove(key)?;
             self.clear_menu(&selected.link);
             return Some(selected);
@@ -265,7 +271,14 @@ impl State {
         {
             return Some(reply);
         }
-        let (query, command) = deadlines::query(msg["text"].as_str()?)?;
+        let text = msg["text"].as_str()?;
+        if text.trim().to_lowercase() == "проверки" {
+            return Some(Task {
+                link: String::new(),
+                command: Command::Checks(0, date),
+            });
+        }
+        let (query, command) = checks::query(text).or_else(|| deadlines::query(text))?;
         let mut matches = req.cards.as_ref()?.iter().filter_map(|raw| {
             let card = Card::deserialize(raw).ok()?;
             let p = card.profile;
@@ -497,6 +510,9 @@ impl State {
         if let Command::Correction(choice) = &task.command {
             return self.correct(db, req, channel, &task, choice);
         }
+        if let Command::Checks(page, asked) = task.command {
+            return self.checks(db, req, channel, &task, page, asked);
+        }
         let mut open = req.clone();
         open.query = link.clone();
         open.mode = None;
@@ -556,6 +572,9 @@ impl State {
             if case.mode != Some(Mode::MailOnly) {
                 let mail = Command::Set(Mode::MailOnly);
                 rows.push(self.button(link, "Только почта", mail));
+            }
+            if case.mode.is_some() {
+                rows.push(self.checks_button(link));
             }
             rows.extend(self.calendar(&tx, &case, req.as_of)?);
             let summary = case.summary(&tx, req.as_of)?;

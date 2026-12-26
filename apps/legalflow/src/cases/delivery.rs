@@ -126,7 +126,11 @@ impl Request {
                         tx.finish()?;
                         continue;
                     }
-                    super::recovery::warning(&tx, self.as_of)?
+                    self.pause_notice(&tx)?
+                }
+                // В старом тексте могут быть числа по уже отозванным делам.
+                Alert::Elapsed(_) if self.chat.network => {
+                    "Срок ожидания КАД истёк. Запросите «Проверки» для сверки пропусков.".into()
                 }
                 Alert::Elapsed(text) => text,
             };

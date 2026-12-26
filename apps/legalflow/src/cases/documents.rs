@@ -103,6 +103,15 @@ impl Archive {
         &self.gaps
     }
 
+    pub(super) fn unverified(&self) -> usize {
+        self.gaps.len()
+            + self
+                .entries
+                .iter()
+                .filter(|doc| doc.error.is_some() || doc.file.is_none() || doc.needs_reading())
+                .count()
+    }
+
     pub(super) fn stop(&mut self) {
         self.generation += 1;
     }

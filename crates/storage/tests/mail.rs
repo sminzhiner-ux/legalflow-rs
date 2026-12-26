@@ -53,7 +53,7 @@ fn telegram_upgrade_preserves_positions_and_rolls_back_on_conflict() {
     sql.execute_batch("DROP TABLE skipped_files").unwrap();
     drop(sql);
     let mut db = Store::open(&path).unwrap();
-    assert_eq!(version(&path), 22);
+    assert_eq!(version(&path), 23);
     let tx = db.case_session().unwrap();
     assert!(tx.bind_mailbox("other").is_err());
     tx.bind_mailbox("demo").unwrap();
@@ -85,7 +85,7 @@ fn version_ten_copy_and_both_cases_survive_interrupted_digest() {
     assert_eq!(version(&path), 10);
     {
         let mut db = Store::open(&path).unwrap();
-        assert_eq!(version(&path), 22);
+        assert_eq!(version(&path), 23);
         let tx = db.case_session().unwrap();
         tx.record_mail(11, None).unwrap();
         tx.record_mail(12, None).unwrap();
