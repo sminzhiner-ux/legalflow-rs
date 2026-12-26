@@ -39,6 +39,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.last_id += 1
                 msg["test_id"] = self.server.last_id
                 self.server.messages.append(msg)
+                if self.server.unknown and self.server.unknown in msg["text"]:
+                    self.server.unknown = None
+                    self.server.uncertain = True
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":true,"result":null}')
+                    return
             else:
                 assert method == "sendDocument" and 'name="chat_id"\r\n\r\n17\r\n' in data
                 if self.server.reject and self.server.reject in data:
@@ -87,7 +94,7 @@ class Chat(HTTPServer):
         self.service.stdin.flush()
         report = self.service.stdout.readline()
         assert "Д-011" not in report and json.loads(report)["as_of"] == at
-        assert json.loads(self.service.stdout.readline()) == {"telegram": False}
+        assert json.loads(self.service.stdout.readline()) == {"telegram": self.uncertain}
         return self.messages
 
     @contextmanager
@@ -110,6 +117,8 @@ def telegram():
         chat.last_id = 0
         chat.updates = []
         chat.reject = None
+        chat.unknown = None
+        chat.uncertain = False
         chat.on_poll = None
         worker = threading.Thread(target=chat.serve_forever, daemon=True)
         worker.start()

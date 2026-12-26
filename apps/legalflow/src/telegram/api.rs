@@ -86,7 +86,9 @@ impl Api {
             args["reply_markup"] = json!({"inline_keyboard":rows});
         }
         let reply = self.post("sendMessage", "application/json", &args.to_string());
-        let id = reply.as_ref().and_then(|v| v["result"]["message_id"].as_i64());
+        let id = reply
+            .as_ref()
+            .and_then(|v| v["result"]["message_id"].as_i64());
         let outcome = result(reply, chat);
         let id = id.filter(|id| *id > 0 && outcome == Outcome::Accepted);
         (outcome, id)

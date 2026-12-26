@@ -153,7 +153,7 @@ impl State {
                 let action = Command::Calendar(id, String::new());
                 rows.push(self.button(&link, &label, action));
             }
-            if let Some(edit) = self.correction_button(tx, &link, &history, now)? {
+            if let Some(edit) = self.correction_button(tx, &link, &history)? {
                 rows.push(edit);
             }
         }

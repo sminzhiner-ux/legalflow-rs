@@ -1,6 +1,7 @@
 """Личный ответ к конкретному заседанию, повтор и смена источника."""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -200,6 +201,131 @@ def interrupted(exe, root, chat):
         assert not chat.tick(at=at(4)) and not chat.files
 
 
+def permission(exe, root, chat, mode):
+    prepare(exe, root)
+    changed = threading.Event()
+
+    def switch():
+        # После getUpdates первые чтения разрешают принять и открыть
+        # команду. Смену прав видит следующая проверка внутри транзакции.
+        path = root / "rights"
+        raw = path.read_bytes()
+        new = json.loads(raw)
+        if mode == "withdraw":
+            new["cases"].clear()
+        else:
+            new["cases"][LINK.replace("first", "other")] = dict(since=100, subscribed=True)
+        count = 3 if mode == "permission" else 2
+        pipes = [root / str(i) for i in range(count + 1)]
+        for fifo in pipes[:-1]:
+            os.mkfifo(fifo)
+        pipes[-1].write_text(json.dumps(new))
+        pipes[0].replace(path)
+
+        def exchange():
+            for following in pipes[1:]:
+                with path.open("wb", buffering=0) as writer:
+                    following.replace(path)
+                    writer.write(raw)
+            changed.set()
+
+        threading.Thread(target=exchange, daemon=True).start()
+
+    with chat.run(exe, root):
+        chat.reject = "20300130"
+        move, = chat.tick()
+        assert all("20300130" not in file for file in chat.files)
+        chat.reject = "20300130"
+        prompt = ask(chat, move, 1)
+        chat.on_poll = switch
+        assert not chat.tick("30.01.2030 12:30", at=at(2), reply=prompt)
+        assert changed.wait(3) and not chat.files and not edits(root)
+        with sqlite3.connect(root / "db") as db:
+            pending = json.loads(db.execute("SELECT state FROM telegram").fetchone()[0])["pending"]
+            assert "Apply" in pending["command"]["Correction"]
+    with chat.run(exe, root):
+        if mode == "withdraw":
+            assert not chat.tick(at=at(3)) and not chat.files and not edits(root)
+            rights(root, {LINK: dict(since=101, subscribed=True)})
+            assert not chat.tick(at=at(4)) and not chat.files and not edits(root)
+        else:
+            confirmed, = chat.tick(at=at(3))
+            assert "30.01.2030 12:30" in confirmed["text"] and len(edits(root)) == 1
+            slot(chat, "30.01.2030 12:30")
+            assert not chat.tick(at=at(4)) and not chat.files
+
+
+def direct(exe, root, chat):
+    prepare(exe, root)
+    with chat.run(exe, root):
+        chat.tick()
+        rights(root, {LINK: dict(since=100, subscribed=False)})
+        card, = chat.tick("/lf40 Д-011/2030", at=at(1))
+        chat.reject = "Нажмите «Ответить»"
+        assert not chat.tick(key(card, "Исправить"), at=at(2))
+    with chat.run(exe, root):
+        prompt, = chat.tick(at=at(3))
+        assert "Ответить" in prompt["text"]
+        chat.reject = "Выбор сохранён"
+        assert not chat.tick("30.01.2030 12:30", at=at(4), reply=prompt)
+        assert not chat.files and len(edits(root)) == 1
+    with chat.run(exe, root):
+        saved, = chat.tick(at=at(5))
+        assert "Выбор сохранён" in saved["text"] and "30.01.2030 12:30" in saved["text"]
+        assert not chat.files and not chat.tick(at=at(6)) and len(edits(root)) == 1
+        undo = ask(chat, saved, 7)
+        chat.unknown = "Выбор сохранён"
+        sent, = chat.tick(key(undo, "Отменить правку"), at=at(8))
+        assert "30.01.2030 11:00" in sent["text"] and chat.uncertain
+    with chat.run(exe, root):
+        assert not chat.tick(at=at(9)) and not chat.files and len(edits(root)) == 2
+
+
+def unknown(exe, root, chat):
+    prepare(exe, root)
+    with chat.run(exe, root):
+        chat.unknown = "30.01.2030 11:00"
+        move, = chat.tick()
+        assert chat.uncertain
+        prompt = ask(chat, move, 1)
+        confirmed = confirm(chat, prompt, 2, "12:30")
+        assert "Правка времени юристом" in confirmed["text"]
+        for value in ("28.01.2030 11:00", "30.01.2030 11:00", "30.01.2030 12:30"):
+            assert value in confirmed["text"]
+        slot(chat, "30.01.2030 12:30")
+
+
+def elapsed(exe, root, chat):
+    prepare(exe, root)
+    with chat.run(exe, root):
+        chat.tick()
+        now = "2030-01-30T08:05:00Z"
+        card, = chat.tick("/lf40 Д-011/2030", at=now)
+        assert "В календарь · 30.01" not in str(card)
+        prompt, = chat.tick(key(card, "Исправить"), at=now)
+        edit, = chat.tick("30.01.2030 12:30", at=now, reply=prompt)
+        assert "30.01.2030 12:30" in edit["text"]
+        slot(chat, "30.01.2030 12:30")
+
+
+def silent(exe, root, chat):
+    env = fresh(root)
+    rights(root, {LINK: dict(since=100, subscribed=False)})
+    with chat.run(exe, root, env):
+        party, = chat.tick("/lf40 Д-011/2030")
+        choice, = chat.tick(key(party, "Ромашка"))
+        chat.tick(key(choice, "Взять на контроль"))
+        assert not chat.files
+        rights(root)
+        card, = chat.tick("/lf40 Д-011/2030", at=at(1))
+        prompt = ask(chat, card, 2)
+        old, = chat.tick("12.01.2030 10:00", at=at(3), reply=prompt)
+        assert "время уже прошло" in old["text"] and not chat.files
+        undo = ask(chat, old, 4)
+        chat.tick(key(undo, "Отменить правку"), at=at(5))
+        assert time_in_moscow(event(chat.files[0], False)) == "28.01.2030 11:00"
+
+
 def delayed(exe, root, chat, ai):
     prepare(exe, root)
     env = settings(exe, root, ai, timeout=11000)
@@ -233,11 +359,17 @@ def delayed(exe, root, chat, ai):
 
 if __name__ == "__main__":
     errors = []
-    for mode in ("timeline", "cancel", "revoked", "concurrent", "room", "zone", "interrupted", "slow"):
+    additional = {"direct": direct, "unknown": unknown, "elapsed": elapsed, "silent": silent}
+    for mode in ("timeline", "cancel", "revoked", "concurrent", "room", "zone", "interrupted",
+                 "slow", "permission", "withdraw", *additional):
         try:
             with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
                 root = Path(tmp)
-                if mode in ("cancel", "revoked"):
+                if mode in additional:
+                    additional[mode](sys.argv[1], root, chat)
+                elif mode in ("permission", "withdraw"):
+                    permission(sys.argv[1], root, chat, mode)
+                elif mode in ("cancel", "revoked"):
                     closed(sys.argv[1], root, chat, mode)
                 elif mode == "interrupted":
                     interrupted(sys.argv[1], root, chat)

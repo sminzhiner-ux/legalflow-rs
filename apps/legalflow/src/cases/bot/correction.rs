@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-const FORM: &str = "Нажмите «Ответить» на это сообщение и укажите дату и время суда в формате ДД.ММ.ГГГГ ЧЧ:ММ.";
-const STALE: &str = "Сведения изменились. Откройте дело заново и сверьте заседание. Правка не применена.";
+const FORM: &str =
+    "Нажмите «Ответить» на это сообщение и укажите дату и время суда в формате ДД.ММ.ГГГГ ЧЧ:ММ.";
+const STALE: &str =
+    "Сведения изменились. Откройте дело заново и сверьте заседание. Правка не применена.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Ticket {
@@ -23,6 +25,7 @@ pub(super) enum Choice {
     Ask(Ticket),
     Invalid(Ticket),
     Apply(Ticket, Action),
+    Receipt { ticket: Ticket, saved: bool },
 }
 
 impl Choice {
@@ -73,7 +76,6 @@ impl State {
         tx: &CaseSession<'_>,
         link: &str,
         history: &History,
-        now: DateTime<Utc>,
     ) -> Result<Option<Value>> {
         let hearing = history.hearing();
         if origin(history).is_none() {
@@ -81,9 +83,7 @@ impl State {
         }
         let id = hearing.identity();
         let when = match hearing.status() {
-            Status::Scheduled(slot) if slot.start > now || hearing.selected().is_some() => {
-                slot.local().format("%d.%m.%Y %H:%M").to_string()
-            }
+            Status::Scheduled(slot) => slot.local().format("%d.%m.%Y %H:%M").to_string(),
             Status::Review => "сверка".into(),
             _ => return Ok(None),
         };
@@ -108,7 +108,7 @@ impl State {
             let (history, attempts) = tx.hearing(&id)?;
             if attempts.last().and_then(|a| a.dispatch) == Some(dispatch)
                 && case.delay(&history, now).is_none()
-                && let Some(edit) = self.correction_button(tx, &case.profile.link(), &history, now)?
+                && let Some(edit) = self.correction_button(tx, &case.profile.link(), &history)?
             {
                 rows.push(edit);
             }
@@ -155,6 +155,7 @@ impl State {
     ) -> Result<()> {
         let ticket = match choice {
             Choice::Ask(t) | Choice::Invalid(t) | Choice::Apply(t, _) => t,
+            Choice::Receipt { ticket, .. } => ticket,
         };
         let id = &ticket.id;
         let link = &task.link;
@@ -164,11 +165,21 @@ impl State {
         let Some(case) = Case::read(&tx, link)? else {
             return self.save(tx);
         };
-        if case.profile.key() != id.case_key() || !channel.current(link, false) {
+        if case.profile.key() != id.case_key() {
             return self.save(tx);
         }
         let (mut history, _) = tx.hearing(id)?;
-        let mut body = STALE.to_owned();
+        // Сбой чтения прав или изменение другого дела не должны снять
+        // сохранённую команду. Подтверждённый отзыв обработает synchronize.
+        if !channel.current(link, false) {
+            return Err("Сверьте права перед правкой.".into());
+        }
+        let mut saved = matches!(choice, Choice::Receipt { saved: true, .. });
+        let mut body = if saved {
+            "Правка сохранена. Сведения изменились. Сверьте заседание в карточке.".into()
+        } else {
+            STALE.to_owned()
+        };
         let mut prompt = false;
         let mut rows = Vec::new();
         if case.as_of(now) <= now
@@ -176,7 +187,11 @@ impl State {
             && tx.hearing_version(id)? == ticket.version
             && let Some((act, label)) = origin(&history)
         {
-            let heading = format!("{}\nЗаседание {} · акт {act}", case.heading(), id.hearing_id);
+            let heading = format!(
+                "{}\nЗаседание {} · акт {act}",
+                case.heading(),
+                id.hearing_id
+            );
             if let Choice::Apply(_, action) = choice {
                 let edit = Edit {
                     act_id: act.into(),
@@ -188,23 +203,21 @@ impl State {
                 match selection {
                     Err(reason) => body = format!("{heading}\nПравка не применена. {reason}."),
                     Ok(change) => {
-                        let notify = channel.policy.allows(link, true) && authorized(&tx, &req.chat)?;
+                        let notify =
+                            channel.policy.allows(link, true) && authorized(&tx, &req.chat)?;
                         if !channel.current(link, false) {
-                            return self.save(tx);
+                            return Err("Сверьте права перед записью правки.".into());
                         }
                         tx.record_edit(id, edit, notify)?;
                         if notify && change.is_some() {
                             // Одно уведомление и файл отправит общая очередь.
                             return self.save(tx);
                         }
-                        let status = match history.hearing().status() {
-                            Status::Scheduled(slot) => slot.label(),
-                            _ => "Нужна сверка. Файл приостановлен.".into(),
-                        };
-                        body = format!("{heading}\nВыбор сохранён. {status}");
-                        rows = self.calendar(&tx, &case, now)?;
+                        saved = true;
                     }
                 }
+            } else if matches!(choice, Choice::Receipt { .. }) {
+                body = format!("{heading}\nПравка не применена. Сверьте заседание в карточке.");
             } else {
                 prompt = true;
                 let hint = match choice {
@@ -222,7 +235,30 @@ impl State {
                     }
                 }
             }
+            if saved {
+                let status = match history.hearing().status() {
+                    Status::Scheduled(slot) if slot.start <= now => {
+                        format!(
+                            "{}. Указанное время уже прошло. Новый файл не выдаётся.",
+                            slot.label()
+                        )
+                    }
+                    Status::Scheduled(slot) => slot.label(),
+                    _ => "Нужна сверка. Файл приостановлен.".into(),
+                };
+                body = format!("{heading}\nВыбор сохранён. {status}");
+                rows = self.calendar(&tx, &case, now)?;
+            }
         }
+        let retry = if prompt {
+            choice.clone()
+        } else {
+            let ticket = Ticket {
+                id: id.clone(),
+                version: tx.hearing_version(id)?,
+            };
+            Choice::Receipt { ticket, saved }
+        };
         let prior = self.uncertain;
         self.uncertain = true;
         self.save(tx)?;
@@ -239,6 +275,12 @@ impl State {
                     command: Command::Correction(Choice::Ask(ticket.clone())),
                 },
             );
+        }
+        if outcome == Outcome::Rejected {
+            self.pending = Some(Task {
+                link: link.clone(),
+                command: Command::Correction(retry),
+            });
         }
         self.uncertain = prior || outcome == Outcome::Unknown;
         self.save(db.case_session()?)

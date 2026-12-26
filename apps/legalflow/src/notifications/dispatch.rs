@@ -88,18 +88,26 @@ pub fn select(
     // Для уже переданного акта меняется выбор юриста. Если сообщение о
     // переносе ещё не было принято, сохраняем обе даты судебного переноса.
     let mut correction = None;
-    if let Entry::Edit(edit) = entry
-        && let Some(sent) = attempts.iter().rev().find(|a| a.outcome == Outcome::Accepted)
-    {
-        let old = tx.history_at(hearing.identity(), sent.job)?;
-        if old.hearing().current_order() == hearing.current_order() {
-            correction = Some((edit.action, old.hearing().status()));
+    if let Entry::Edit(edit) = entry {
+        let mut previous = None;
+        if let Some(sent) = attempts
+            .iter()
+            .rev()
+            .find(|a| a.outcome == Outcome::Accepted)
+        {
+            let old = tx.history_at(hearing.identity(), sent.job)?;
+            if old.hearing().current_order() == hearing.current_order() {
+                previous = Some(old.hearing().status());
+            }
         }
+        correction = Some((edit.action, previous));
     }
-    Ok(match pending_details(hearing, attempts, job, now, correction) {
-        Some(title) => Selection::Send(title),
-        None => Selection::Retire,
-    })
+    Ok(
+        match pending_details(hearing, attempts, job, now, correction) {
+            Some(title) => Selection::Send(title),
+            None => Selection::Retire,
+        },
+    )
 }
 
 impl Sender<'_> {

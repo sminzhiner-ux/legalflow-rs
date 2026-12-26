@@ -178,7 +178,7 @@ pub fn pending_details(
     attempts: &[Attempt],
     job: i64,
     now: DateTime<Utc>,
-    correction: Option<(Action, Status)>,
+    correction: Option<(Action, Option<Status>)>,
 ) -> Option<String> {
     if attempts
         .iter()
@@ -194,7 +194,7 @@ fn details(
     attempts: &[Attempt],
     job: i64,
     now: DateTime<Utc>,
-    correction: Option<(Action, Status)>,
+    correction: Option<(Action, Option<Status>)>,
 ) -> Option<String> {
     let previous = previous_calendars(attempts, job);
     if let Some(reason) = hearing.order_warning() {
@@ -204,12 +204,28 @@ fn details(
         }
         return Some(text);
     }
+    let current = hearing.status();
+    let mut text = String::new();
     let (action, before) = match correction {
-        Some((action, prior)) => (Some(action), prior),
+        Some((action, Some(prior))) => (Some(action), prior),
+        Some((action, None)) => {
+            // О самом переносе могло ещё не быть подтверждённого сообщения.
+            // Сначала указываем прежнее заседание, затем выбор юриста.
+            let source = hearing.automatic_status();
+            if let Status::Scheduled(old) = hearing.before_current_act() {
+                let moved = match &source {
+                    Status::Scheduled(new) => new.start != old.start,
+                    _ => matches!(&current, Status::Scheduled(new) if new.start != old.start),
+                };
+                if moved {
+                    write!(text, "Заседание перенесено с {}. ", old.label()).unwrap();
+                }
+            }
+            (Some(action), source)
+        }
         None => (None, hearing.before_current_act()),
     };
-    let current = hearing.status();
-    let mut text = change_description(&before, &current, &previous, action);
+    text.push_str(&change_description(&before, &current, &previous, action));
     if let Status::Scheduled(_) = current {
         if hearing.selected().is_some() {
             text.push_str(" Время подтверждено юристом.");
