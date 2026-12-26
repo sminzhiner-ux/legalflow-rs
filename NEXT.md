@@ -1,15 +1,15 @@
 # LegalFlow - состояние и следующий шаг
 
-[Восстановление учебной поставки](dsm/kit/README.md#копия-и-проверка-возврата). База 23. Устав 0.70. Рабочие источники и бот остаются у Go.
+[Раздельная проверка подключений](dsm/kit/README.md#подключение-с-телефона). Устав 0.70. Рабочие источники и бот остаются у Go.
 
 ## Текущая задача
 
-[№ 71](https://github.com/sminzhiner-ux/legalflow-rs/issues/71). [Подготовка подключения с телефона](dsm/kit/README.md#подключение-с-телефона). Внешние подключения закрыты. Порядок [передачи бота](docs/telegram.md).
+[№ 74](https://github.com/sminzhiner-ux/legalflow-rs/issues/74). [Ежедневная копия для контрольной недели](docs/architecture/ADR-039-daily-copy.md). База 24. Внешнее резервирование не подключено.
 
 Открытых вопросов по поведению нет. Решение о слиянии после независимого ревью и проверок итогового коммита. Состав и результат после слияния сверить на main.
 
 ## Дальше
 
-[План контрольной недели и отчёт о запуске](https://github.com/sminzhiner-ux/legalflow-rs/issues/72). [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
+[Контрольные события](https://github.com/sminzhiner-ux/legalflow-rs/issues/75), [план и отчёт о запуске](https://github.com/sminzhiner-ux/legalflow-rs/issues/72). [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
 
 Подключение внешних сервисов, [передача бота](docs/telegram.md), установка на NAS, остановка Go и перенос данных требуют отдельных поручений.

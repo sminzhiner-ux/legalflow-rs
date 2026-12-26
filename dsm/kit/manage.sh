@@ -44,7 +44,7 @@ images() {
     done < IMAGES
 }
 tests="test-state test-archive test-settings"
-paths="access ai archive config inbox mail pages socket state copies $tests"
+paths="access ai archive config inbox mail pages socket state copies notice $tests"
 layout() {
     printf '%s\n' "$PWD"
     stat -c '%d:%i:%u:%g:%a' ../data
@@ -128,6 +128,12 @@ connection() {
     mode=$(cat ../data/connection)
     case "$mode" in chat|together) ;; *) fail "Проверьте привязку установки." ;; esac
 }
+fresh_storage() {
+    for folder in state archive mail copies notice; do
+        contents=$(ls -A "../data/$folder")
+        test -z "$contents" || fail "Для первого запуска нужны чистые каталоги службы и копий."
+    done
+}
 exercise() {
     test -f ../data/ready && test ! -e ../data/started || fail "Требуется новая учебная установка."
     mode=$1
@@ -138,10 +144,7 @@ exercise() {
     else
         # Зафиксировать роль до каких-либо внешних обращений.
         mkdir ../data/reserved
-        for folder in state archive mail; do
-            contents=$(ls -A "../data/$folder")
-            test -z "$contents" || fail "Для первого запуска нужны чистые каталоги службы."
-        done
+        fresh_storage
         if test "$mode" = chat; then
             compose run --rm -T --no-deps pages phone chat
         fi
@@ -152,6 +155,11 @@ exercise() {
     else
         linked up -d --no-build browser
     fi
+    linked up -d --no-build daily
+    for i in 1 2 3 4 5; do
+        if test -s ../data/notice/last.json; then break; fi
+        sleep 1
+    done
     linked up -d --no-build "$mode"
     id=$(linked ps -q "$mode")
     test -n "$id" || fail "Проверьте состояние службы."
@@ -165,6 +173,7 @@ exercise() {
 }
 
 case "$action" in
+    copies) compose run --rm -T --no-deps copies ;;
     snapshot)
         test "$#" = 2 && test -f ../data/completed || fail "Сначала завершите учебное испытание."
         compose run --rm -T --no-deps snapshot
@@ -194,6 +203,7 @@ case "$action" in
         ;;
     check-chat|check-together)
         mode=${action#check-}
+        if test ! -e ../data/connection; then fresh_storage; fi
         compose run --rm -T --no-deps "$mode" check "$mode"
         ;;
     ai-info) compose run --rm -T --no-deps probe ;;

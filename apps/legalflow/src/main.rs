@@ -14,6 +14,15 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        (Some("trial-originals"), [flag, db, folder, root])
+            if flag == "--db" && folder == "--case-dir" =>
+        {
+            let Ok(count) = cases::trial_originals(db.as_ref(), root.as_ref()) else {
+                eprintln!("Сверьте копию базы и все оригиналы учебного дела.");
+                return ExitCode::FAILURE;
+            };
+            println!("{}", serde_json::json!(count));
+        }
         (Some("service-info"), [flag, db]) if flag == "--db" => {
             let Ok(info) = cases::service::information(db.as_ref()) else {
                 eprintln!("Не удалось проверить состояние службы.");
@@ -135,6 +144,7 @@ fn main() -> ExitCode {
             );
         }
         (None | Some("--help" | "-h"), []) => {
+            println!("  trial-originals --db БАЗА --case-dir ПАПКА  Проверить копию актов");
             println!("  service-info --db БАЗА  Пауза КАД, позиция чата и спорные передачи");
             println!("  ai-info ФАЙЛ      Показать маршрут и код проверки без обращения к модели");
             println!("  ai-report --db БАЗА  Сведения о заданиях и расходе без текстов");

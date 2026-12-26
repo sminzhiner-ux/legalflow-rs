@@ -20,6 +20,7 @@ mod summary;
 use crate::notifications::{Chat, source_name};
 use card::{Profile, valid_link, valid_number};
 use chrono::{DateTime, Utc};
+pub(crate) use documents::trial_originals;
 use history::{Page, Stream};
 use legalflow_hearings::Source;
 use legalflow_kad::Failure;
