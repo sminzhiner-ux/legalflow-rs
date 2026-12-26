@@ -1,5 +1,6 @@
 //! Единственный цикл учебной службы. Между пробуждениями нет транзакции.
 //! Прогресс каждого дела хранит обычный приём источника, а не таймер.
+use super::documents::{bindings, retrieval, retrieval::Retrieval};
 use super::{Action, Request, Result, delivery, inbox, recovery::Recovery, schedule};
 use chrono::{DateTime, Utc};
 use legalflow_storage::{Outcome, Store};
@@ -18,8 +19,11 @@ struct Service<'a> {
     source: &'a Path,
     db: &'a Path,
     mail: &'a Path,
+    policy: Option<&'a Path>,
     store: Store,
     round: Option<Time>,
+    originals: Retrieval,
+    files: Option<mpsc::Sender<(Time, bool)>>,
     replies: Vec<i64>,
     stopping: Arc<AtomicBool>,
     bot: Option<mpsc::Sender<Time>>,
@@ -90,6 +94,7 @@ impl Service<'_> {
         let (round, next) = schedule::rounds(now)?;
         let mut calls = Vec::new();
         let mut warnings = Vec::new();
+        let mut reset = false;
         if self.round != Some(round)
             || req.restore.is_some()
             || self.retry()?.is_some_and(|at| at <= now)
@@ -110,10 +115,15 @@ impl Service<'_> {
                 warnings.push("Не завершён обход КАД.");
             } else {
                 self.round = Some(round);
+                reset = true;
             }
         }
 
+        if req.bind_active(&mut self.store, self.policy).is_err() {
+            warnings.push("Сверьте папки учебных дел.");
+        }
         // Ссылки в учебных письмах читаются только из каталога ящика.
+        let originals = req.clone();
         req.pages = None;
         req.action = Action::Inbox;
         let mail = match req.read_mail(self.db, self.mail) {
@@ -124,6 +134,17 @@ impl Service<'_> {
             && self.resume(now).is_err()
         {
             warnings.push("Проверьте чтение сохранённых актов.");
+        }
+        self.originals.wake(reset);
+        let failed = match &self.files {
+            Some(wake) => wake.send((now, reset)).is_err(),
+            None => self
+                .originals
+                .next(originals, &mut self.store, &mut calls)
+                .is_err(),
+        };
+        if failed {
+            warnings.push("Проверьте получение акта КАД.");
         }
         if self.bot.is_some() {
             let wake = self.retry()?.filter(|at| *at > now).unwrap_or(next);
@@ -229,6 +250,8 @@ pub(crate) fn run(
         .read(true)
         .open(path)?;
     lock.try_lock()?;
+    let policy = bot.map(|(path, _)| path);
+    bindings::verify_paths(&mut store, db, source, mail, policy)?;
     let stopping = Arc::new(AtomicBool::new(false));
     if let Some((_, port)) = bot {
         super::bot::reserve(&mut store, port.is_some())?;
@@ -250,12 +273,26 @@ pub(crate) fn run(
         } else {
             None
         };
+        // Только при пошаговом испытании без чата результат загрузки
+        // включается прямо в отчёт команды. В службе и чате очередь отдельная.
+        let files = if controlled && bot.is_none() {
+            None
+        } else {
+            let (wake, tasks) = mpsc::channel();
+            let shared = runtime.clone();
+            let network = bot.is_some();
+            scope.spawn(move || retrieval::serve(shared, network, tasks));
+            Some(wake)
+        };
         let mut service = Service {
             source,
             db,
             mail,
+            policy,
+            files,
             store,
             round: None,
+            originals: Retrieval::default(),
             replies: Vec::new(),
             stopping: stopping.clone(),
             bot: worker.map(|_| send),
@@ -317,10 +354,14 @@ fn drive(service: &mut Service<'_>, controlled: bool) -> Result<()> {
                 Err(RecvTimeoutError::Timeout) => (),
                 Err(RecvTimeoutError::Disconnected) => std::thread::sleep(wake),
             }
-            if service.runtime.queued.load(Ordering::Relaxed)
-                && service.resume(SystemTime::now().into()).is_err()
-            {
-                eprintln!("Проверьте чтение сохранённых актов.");
+            if service.runtime.queued.load(Ordering::Relaxed) {
+                let now = SystemTime::now().into();
+                if service.resume(now).is_err() {
+                    eprintln!("Проверьте чтение сохранённых актов.");
+                }
+                if let Some(wake) = &service.files {
+                    wake.send((now, false))?;
+                }
             }
         }
     }

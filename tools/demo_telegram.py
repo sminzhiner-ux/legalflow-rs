@@ -30,6 +30,12 @@ class Handler(BaseHTTPRequestHandler):
             if method == "sendMessage":
                 msg = json.loads(data)
                 assert msg["chat_id"] == 17
+                if self.server.reject and self.server.reject in msg["text"]:
+                    self.server.reject = None
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":false,"error_code":400}')
+                    return
                 self.server.messages.append(msg)
             else:
                 assert method == "sendDocument" and 'name="chat_id"\r\n\r\n17\r\n' in data

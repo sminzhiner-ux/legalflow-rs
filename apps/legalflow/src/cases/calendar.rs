@@ -18,7 +18,7 @@ type Time = DateTime<Utc>;
 pub(crate) struct Session {
     pub(super) db: PathBuf,
     pub(super) source: PathBuf,
-    mail: PathBuf,
+    pub(super) mail: PathBuf,
     pub(super) session: String,
     active: Arc<AtomicUsize>,
     pub(super) queued: Arc<AtomicBool>,

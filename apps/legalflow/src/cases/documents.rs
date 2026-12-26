@@ -1,5 +1,7 @@
 //! Очередь принадлежит карточке. Повторное чтение ссылки не меняет заседания.
+pub(super) mod bindings;
 pub(super) mod deadlines;
+pub(super) mod retrieval;
 mod text;
 mod worker;
 
@@ -302,7 +304,7 @@ impl Request {
             return Ok(false);
         };
         let root = path.canonicalize()?;
-        if !path.symlink_metadata()?.is_dir() {
+        if !path.symlink_metadata()?.is_dir() || self.chat.runtime.is_some() && root != *path {
             return Ok(false);
         }
         let tx = db.case_session()?;

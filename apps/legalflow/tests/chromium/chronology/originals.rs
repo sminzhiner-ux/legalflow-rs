@@ -542,7 +542,7 @@ fn service_retries_mail_pdf_before_checking_cards() {
         .unwrap();
     let card: Value = serde_json::from_slice(&opened.stdout).unwrap();
     assert_eq!(card["archive_bound"], true);
-    let tick = |time: &str, root: &str| {
+    let start = |time: &str, root: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_legalflow"))
             .current_dir(dir)
             .args([
@@ -556,24 +556,39 @@ fn service_retries_mail_pdf_before_checking_cards() {
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        writeln!(child.stdin.take().unwrap(), "{time}").unwrap();
-        serde_json::from_slice::<Value>(&child.wait_with_output().unwrap().stdout).unwrap()
+        let sent = writeln!(child.stdin.take().unwrap(), "{time}");
+        let output = child.wait_with_output().unwrap();
+        if output.status.success() {
+            sent.unwrap();
+        }
+        output
     };
-    let pause = tick("2030-01-15T12:00:00Z", "mail");
+    let tick = |time: &str| {
+        let output = start(time, "mail");
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let pause = tick("2030-01-15T12:00:00Z");
     assert_eq!(pause["recovery"]["stage"], "PDF");
     let foreign = dir.join("archive/romashka11/a41");
     fs::create_dir_all(&foreign).unwrap();
     fs::write(foreign.join("move.pdf"), pdf("marked")).unwrap();
     let early = "2030-01-15T12:05:00Z restore 2030-01-15T12:00:00Z";
-    let denied = tick(early, "archive");
+    // Указали папку другого дела вместо ящика. Служба отказывает ещё до
+    // проверки паузы. С безопасным ящиком сверяем, что запрет сохранился.
+    let rejected = start(early, "archive");
+    assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Не удалось запустить"));
+    let denied = tick("2030-01-15T12:05:00Z");
     assert_eq!(denied["calls"], json!([]));
     assert_eq!(denied["paused_since"], pause["paused_since"]);
     assert!(denied["cases"][0]["documents"][0]["path"].is_null());
     fs::write(original, pdf("move")).unwrap();
     let evening = "2030-01-15T15:00:00Z restore 2030-01-15T12:00:00Z";
-    let done = tick(evening, "mail");
+    let done = tick(evening);
     assert_eq!(done["calls"][0], "PDF");
     assert_eq!(done["calls"].as_array().unwrap().len(), 2);
     assert!(done["paused_since"].is_null());
