@@ -58,6 +58,29 @@ fn version(case: &Case, tx: &CaseSession<'_>, sha: &str) -> Result<String> {
     ))
 }
 
+// Задание, которое должна закончить программа, и карточку меняем одной
+// транзакцией. Повторное чтение с диска не повторяет сетевое обращение.
+pub(super) fn record_local(tx: &CaseSession<'_>, case: &Case, results: &Readings) -> Result<()> {
+    let proceeding = case.profile.key();
+    for (sha, ready) in results.local() {
+        let key = hash(("document", &proceeding, sha))?;
+        if let Some(mut job) = Job::load(tx, &key)?
+            && matches!(
+                job.result,
+                Output::Queued | Output::Waiting | Output::LocalPending
+            )
+        {
+            job.result = if ready {
+                Output::Program
+            } else {
+                Output::LocalPending
+            };
+            job.save(tx, &key)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn schedule(
     req: &Request,
     store: &mut Store,
@@ -86,22 +109,14 @@ pub(super) fn schedule(
             .ok()
     });
     let Some(permit) = permit else {
-        if let Some(mut job) = old {
-            job.result = Output::Program;
-            job.save(&tx, &key)?;
-            tx.finish()?;
-        }
         return Ok(false);
     };
     let input = version(snapshot, &tx, sha)?;
-    let mut job = if let Some(mut job) = old {
+    let mut job = if let Some(job) = old {
         if !job.current(&runtime.session)
             || job.input != input
             || job.code.as_ref() != Some(&permit.code)
         {
-            job.result = Output::Program;
-            job.save(&tx, &key)?;
-            tx.finish()?;
             return Ok(false);
         }
         job
@@ -131,7 +146,7 @@ pub(super) fn schedule(
         network: req.chat.network,
         batch: batch.clone(),
         link: req.query.clone(),
-        key: key.clone(),
+        key,
         digest: sha.into(),
     };
     let data = bytes.to_vec();
@@ -142,14 +157,7 @@ pub(super) fn schedule(
             eprintln!("Проверьте результат чтения судебного акта.");
         }
     });
-    if worker.is_err() {
-        let tx = store.case_session()?;
-        job.result = Output::Program;
-        job.save(&tx, &key)?;
-        tx.finish()?;
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(worker.is_ok())
 }
 
 impl Work {
@@ -329,7 +337,11 @@ impl Work {
             job.result = Output::Document;
             Ok(verified)
         } else {
-            job.result = Output::Program;
+            job.result = if local.is_ok() {
+                Output::Program
+            } else {
+                Output::LocalPending
+            };
             local
         };
         // Письмо, второй источник, правка или отмена могли поступить в ходе

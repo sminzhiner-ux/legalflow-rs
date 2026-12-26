@@ -8,7 +8,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 
-def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030"):
+def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=None):
     data = BytesIO()
     for name, font in (("Body", "DejaVuSerif"), ("Label", "DejaVuSans"),
                        ("Heading", "DejaVuSans-Bold")):
@@ -60,8 +60,17 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030"):
                 line(198 - 18 * index, clause.strip(), size=10)
         if number == 2 and len(clauses) > 8:
             c.restoreState()
+        if number == 2 and tail in ("page", "line"):
+            line(105, "Судья" if tail == "page" else "Приложение.", size=10)
+            if tail == "line":
+                line(85, "Банковские реквизиты. Закрытый маркер.", size=10)
         c.line(40, 66, 420, 66)
-        line(42, "Дело и все обстоятельства вымышлены.", "Label", 9, "#526578")
+        if number == 1 or tail != "unclear":
+            line(42, "Дело и все обстоятельства вымышлены.", "Label", 9, "#526578")
+        c.showPage()
+    if tail == "page":
+        line(425, "Приложение. Закрытый маркер.", size=10)
+        line(385, "Банковские реквизиты.", size=10)
         c.showPage()
     c.save()
     return data.getvalue()

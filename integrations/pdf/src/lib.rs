@@ -110,6 +110,7 @@ fn extract(data: &[u8], first: Option<&mut dyn FnMut(Sections)>) -> io::Result<T
     let python = program("LEGALFLOW_PYTHON", "/usr/bin/python3")?;
     for (file, source) in [
         ("__main__.py", include_str!("../reader/__main__.py")),
+        ("boundaries.py", include_str!("../reader/boundaries.py")),
         ("recognition.py", include_str!("../reader/recognition.py")),
         ("language.py", include_str!("../reader/language.py")),
         ("orders.py", include_str!("../reader/orders.py")),

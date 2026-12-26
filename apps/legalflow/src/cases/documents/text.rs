@@ -51,8 +51,24 @@ impl Reading {
 pub(super) struct Readings(BTreeMap<String, Reading>);
 
 impl Readings {
+    pub(super) fn local(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.0
+            .iter()
+            .map(|(sha, reading)| (sha.as_str(), reading.retry.is_none()))
+    }
+
     pub(super) fn single(sha: String, parsed: std::result::Result<Text, &'static str>) -> Self {
         Self(BTreeMap::from([(sha, Reading::parsed(parsed))]))
+    }
+}
+
+impl super::Document {
+    pub(super) fn needs_reading(&self) -> bool {
+        self.file.is_some()
+            && self
+                .pdf
+                .as_ref()
+                .is_none_or(|p| p.retry.is_some() || p.old_orders())
     }
 }
 
@@ -153,6 +169,14 @@ impl Archive {
         mut defer: impl FnMut(&str, &[u8]) -> Result<bool>,
     ) -> Result<Readings> {
         let mut cache = BTreeMap::new();
+        let mut prior = BTreeSet::new();
+        for doc in &self.entries {
+            if let (Some(file), Some(pdf)) = (&doc.file, &doc.pdf)
+                && pdf.retry.is_none()
+            {
+                prior.insert(&file.sha256);
+            }
+        }
         for doc in &self.entries[..count] {
             if let (Some(file), Some(pdf)) = (&doc.file, &doc.pdf)
                 && doc.error.is_none()
@@ -168,12 +192,7 @@ impl Archive {
             let Some(file) = &doc.file else {
                 continue;
             };
-            if doc.error.is_some()
-                || doc
-                    .pdf
-                    .as_ref()
-                    .is_some_and(|p| p.retry.is_none() && !p.old_orders())
-            {
+            if doc.error.is_some() || !doc.needs_reading() {
                 continue;
             }
             if results.contains_key(&file.sha256) || deferred.contains(&file.sha256) {
@@ -182,7 +201,7 @@ impl Archive {
             let parsed = match file.read_verified(root) {
                 Ok(bytes) => match cache.get(&file.sha256) {
                     Some(previous) => Ok(previous.clone()),
-                    None if defer(&file.sha256, &bytes)? => {
+                    None if !prior.contains(&file.sha256) && defer(&file.sha256, &bytes)? => {
                         deferred.insert(file.sha256.clone());
                         continue;
                     }
