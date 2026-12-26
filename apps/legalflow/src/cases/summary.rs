@@ -113,17 +113,37 @@ impl Case {
         }
         plan.sort_by(|a, b| a["start"].as_str().cmp(&b["start"].as_str()));
         view["plan"] = json!(plan);
+        let orders = self.orders(now);
+        view["deadlines"] = json!(self.deadlines(&orders));
+        view["orders"] = json!(orders);
         view["hearing_review"] = json!(review);
         Ok(())
     }
 
-    pub fn deadlines(&self) -> Vec<String> {
-        self.profile
+    fn deadlines(&self, orders: &[super::documents::deadlines::Order]) -> Vec<String> {
+        let mut plan: Vec<_> = orders
+            .iter()
+            .filter(|d| d.ours && d.active)
+            .map(|d| d.in_plan(orders))
+            .collect();
+        // Старые текстовые подсказки без ссылки на акт не порождают .ics.
+        for d in self
+            .profile
             .deadlines
             .iter()
             .filter(|d| d.party == self.client)
-            .map(|d| format!("{} · {}", d.action, d.due))
-            .collect()
+        {
+            if !orders.iter().any(|order| {
+                order.ours
+                    && order.source.action.to_lowercase() == d.action.to_lowercase()
+                    && order.source.day.is_some_and(|day| {
+                        d.due.ends_with(&day.format("%d.%m.%Y").to_string())
+                    })
+            }) {
+                plan.push(format!("{} · {}", d.action, d.due));
+            }
+        }
+        plan
     }
 
     pub(super) fn hearings(&self, tx: &CaseSession<'_>) -> Result<Vec<Identity>> {
@@ -202,7 +222,7 @@ impl Case {
         if active == 0 {
             text.push_str("Будущие заседания не указаны.\n");
         }
-        for deadline in self.deadlines() {
+        for deadline in self.deadlines(&self.orders(now)) {
             writeln!(text, "Срок · {deadline}")?;
         }
         Ok(Summary {

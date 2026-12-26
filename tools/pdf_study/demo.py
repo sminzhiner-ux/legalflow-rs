@@ -8,7 +8,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 
-def demo(*, recess=False):
+def demo(*, recess=False, deadlines=False):
     data = BytesIO()
     for name, font in (("Body", "DejaVuSerif"), ("Label", "DejaVuSans"),
                        ("Heading", "DejaVuSans-Bold")):
@@ -46,6 +46,11 @@ def demo(*, recess=False):
             else:
                 line(255, "Перенести судебное заседание с 28 января 2030 года")
                 line(235, "на 30 января 2030 года, 11:00 по Москве, зал 7.")
+            if deadlines:
+                line(198, "Предложить истцу представить расчёт")
+                line(180, "не позднее 22 января 2030 года.")
+                line(150, "Обязать ответчика представить отзыв")
+                line(132, "не позднее 25.01.2030.")
         c.line(40, 66, 420, 66)
         line(42, "Дело и все обстоятельства вымышлены.", "Label", 9, "#526578")
         c.showPage()
@@ -54,4 +59,4 @@ def demo(*, recess=False):
 
 
 if __name__ == "__main__":
-    sys.stdout.buffer.write(demo(recess="--break" in sys.argv))
+    sys.stdout.buffer.write(demo(recess="--break" in sys.argv, deadlines="--deadlines" in sys.argv))

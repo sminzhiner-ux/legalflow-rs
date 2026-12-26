@@ -1,15 +1,15 @@
 # LegalFlow - состояние и следующий шаг
 
-В main [изолированный браузер № 44](https://github.com/sminzhiner-ux/legalflow-rs/pull/44) на `6d0b339`. Устав 0.70. Рабочие источники и бот остаются у Go.
+В main [приём IMAP № 47](https://github.com/sminzhiner-ux/legalflow-rs/pull/47) на `7147ff2`. Устав 0.70. Рабочие источники и бот остаются у Go.
 
 ## Текущая задача
 
-[№ 45](https://github.com/sminzhiner-ux/legalflow-rs/issues/45). [Приём по IMAP](docs/architecture/ADR-024-imap.md) только для чтения на отдельном учебном сервере. Версия базы 16 сохраняет привязку к ящику и нумерации. Проверка TLS, отбора, обрыва, подмены заголовков и повторов в GitHub Actions.
+[№ 46](https://github.com/sminzhiner-ux/legalflow-rs/issues/46). [Распоряжения суда](docs/architecture/ADR-025-instructions.md) в PDF с привязкой к делу, странице и адресату. База версии 17. Проверка в GitHub Actions на вымышленном определении с двумя сроками.
 
 Открытых вопросов по поведению нет. Решение о слиянии после независимого ревью и проверок итогового коммита. Состав и результат после слияния сверить на main.
 
 ## Дальше
 
-Следующий шаг - [сроки](https://github.com/sminzhiner-ux/legalflow-rs/issues/46) по определению суда и передача на целый день. Затем ИИ и совместная проверка подключений. [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
+Дальше - скрытие, общий перечень и [выдача .ics на целый день](https://github.com/sminzhiner-ux/legalflow-rs/issues/48) через Telegram. Затем ИИ для календаря и совместная проверка подключений. [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
 
 Подключение внешних сервисов, [передача бота](docs/telegram.md), установка на NAS, остановка Go и перенос данных требуют отдельных поручений.
