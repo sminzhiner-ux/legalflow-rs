@@ -1,6 +1,6 @@
 //! Единственный цикл учебной службы. Между пробуждениями нет транзакции.
 //! Прогресс каждого дела хранит обычный приём источника, а не таймер.
-use super::documents::retrieval::Retrieval;
+use super::documents::{bindings, retrieval, retrieval::Retrieval};
 use super::{Action, Request, Result, delivery, inbox, recovery::Recovery, schedule};
 use chrono::{DateTime, Utc};
 use legalflow_storage::{Outcome, Store};
@@ -23,6 +23,7 @@ struct Service<'a> {
     store: Store,
     round: Option<Time>,
     originals: Retrieval,
+    files: Option<mpsc::Sender<(Time, bool)>>,
     replies: Vec<i64>,
     stopping: Arc<AtomicBool>,
     bot: Option<mpsc::Sender<Time>>,
@@ -71,13 +72,6 @@ impl Service<'_> {
         Ok(retry)
     }
 
-    fn next_file(&mut self, now: Time) -> Result<()> {
-        let mut req = Request::settings(self.source, now, None)?;
-        req.chat.network = self.bot.is_some();
-        req.chat.runtime = Some(Arc::new(self.runtime.clone()));
-        self.originals.next(req, &mut self.store, &mut Vec::new())
-    }
-
     fn tick(&mut self, now: Time, restore: Option<Time>) -> Result<(Value, Time)> {
         let mut req = Request::settings(self.source, now, restore)?;
         req.chat.network = self.bot.is_some();
@@ -100,6 +94,7 @@ impl Service<'_> {
         let (round, next) = schedule::rounds(now)?;
         let mut calls = Vec::new();
         let mut warnings = Vec::new();
+        let mut reset = false;
         if self.round != Some(round)
             || req.restore.is_some()
             || self.retry()?.is_some_and(|at| at <= now)
@@ -121,6 +116,7 @@ impl Service<'_> {
             } else {
                 self.round = Some(round);
                 self.originals = Retrieval::default();
+                reset = true;
             }
         }
 
@@ -140,11 +136,14 @@ impl Service<'_> {
         {
             warnings.push("Проверьте чтение сохранённых актов.");
         }
-        if self
-            .originals
-            .next(originals, &mut self.store, &mut calls)
-            .is_err()
-        {
+        let failed = match &self.files {
+            Some(wake) => wake.send((now, reset)).is_err(),
+            None => self
+                .originals
+                .next(originals, &mut self.store, &mut calls)
+                .is_err(),
+        };
+        if failed {
             warnings.push("Проверьте получение акта КАД.");
         }
         if self.bot.is_some() {
@@ -251,6 +250,8 @@ pub(crate) fn run(
         .read(true)
         .open(path)?;
     lock.try_lock()?;
+    let policy = bot.map(|(path, _)| path);
+    bindings::verify_paths(&mut store, db, source, mail, policy)?;
     let stopping = Arc::new(AtomicBool::new(false));
     if let Some((_, port)) = bot {
         super::bot::reserve(&mut store, port.is_some())?;
@@ -272,11 +273,23 @@ pub(crate) fn run(
         } else {
             None
         };
+        // Только при пошаговом испытании без чата результат загрузки
+        // включается прямо в отчёт команды. В службе и чате очередь отдельная.
+        let files = if controlled && bot.is_none() {
+            None
+        } else {
+            let (wake, tasks) = mpsc::channel();
+            let shared = runtime.clone();
+            let network = bot.is_some();
+            scope.spawn(move || retrieval::serve(shared, network, tasks));
+            Some(wake)
+        };
         let mut service = Service {
             source,
             db,
             mail,
-            policy: bot.map(|(path, _)| path),
+            policy,
+            files,
             store,
             round: None,
             originals: Retrieval::default(),
@@ -345,9 +358,6 @@ fn drive(service: &mut Service<'_>, controlled: bool) -> Result<()> {
                 && service.resume(SystemTime::now().into()).is_err()
             {
                 eprintln!("Проверьте чтение сохранённых актов.");
-            }
-            if service.originals.more && service.next_file(SystemTime::now().into()).is_err() {
-                eprintln!("Проверьте получение акта КАД.");
             }
         }
     }

@@ -47,29 +47,19 @@ fn reserved(path: &Path) -> Result<PathBuf> {
     Err(INVALID.into())
 }
 
-fn bindings(req: &Request, policy: Option<&Path>) -> Result<BTreeMap<String, PathBuf>> {
-    let mut paths = BTreeMap::<String, PathBuf>::new();
-    let Some(config) = env::var_os("LEGALFLOW_CASE_DIRS") else {
-        return Ok(paths);
-    };
-    let runtime = req.chat.runtime.as_ref().ok_or(INVALID)?;
-    let config = checked(Path::new(&config))?;
-    let metadata = std::fs::metadata(&config)?;
-    if !metadata.is_file() || metadata.len() > 65536 {
-        return Err(INVALID.into());
-    }
-    let bytes = std::fs::read(&config)?;
-    let shape: Vec<Value> = serde_json::from_slice(&bytes)?;
-    if !shape.iter().all(Value::is_object) {
-        return Err(INVALID.into());
-    }
-    let list: Vec<Binding> = serde_json::from_slice(&bytes)?;
-    let mut separate = vec![reserved(&runtime.mail)?];
-    let mut inputs = vec![config, runtime.source.canonicalize()?];
+struct Layout {
+    inputs: Vec<PathBuf>,
+    separate: Vec<PathBuf>,
+}
+
+fn layout(source: &Path, mail: &Path, policy: Option<&Path>) -> Result<Layout> {
+    let mut separate = vec![reserved(mail)?];
+    let mut inputs = vec![reserved(source)?];
     if let Some(path) = policy {
-        inputs.push(path.canonicalize()?);
+        inputs.push(reserved(path)?);
     }
     for name in [
+        "LEGALFLOW_CASE_DIRS",
         "LEGALFLOW_AI_CONFIG",
         "LEGALFLOW_AI_POLICY",
         "LEGALFLOW_IMAP_CONFIG",
@@ -88,14 +78,72 @@ fn bindings(req: &Request, policy: Option<&Path>) -> Result<BTreeMap<String, Pat
             }
         }
     }
+    Ok(Layout { inputs, separate })
+}
+
+impl Layout {
+    fn accepts(&self, db: &Path, root: &Path) -> Result<bool> {
+        Ok(root.parent().is_some()
+            && inbox::separate(db, root)?
+            && !self.inputs.iter().any(|p| p.starts_with(root))
+            && !self.separate.iter().any(|p| overlaps(Some(p), root)))
+    }
+}
+
+// Проверяем и уже сохранённые пути при смене томов или параметров запуска.
+// До создания потоков нет ни чтения IMAP, ни операций с оригиналами.
+pub(in crate::cases) fn verify_paths(
+    store: &mut Store,
+    db: &Path,
+    source: &Path,
+    mail: &Path,
+    policy: Option<&Path>,
+) -> Result<()> {
+    let tx = store.case_session()?;
+    let mut roots = Vec::new();
+    for key in tx.keys()? {
+        if let Some(case) = Case::read(&tx, &key)?
+            && let Some(path) = case.archive.directory
+        {
+            roots.push(path);
+        }
+    }
+    tx.finish()?;
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let layout = layout(source, mail, policy)?;
+    for path in roots {
+        if reserved(&path)? != path || !layout.accepts(db, &path)? {
+            return Err(INVALID.into());
+        }
+    }
+    Ok(())
+}
+
+fn bindings(req: &Request, policy: Option<&Path>) -> Result<BTreeMap<String, PathBuf>> {
+    let mut paths = BTreeMap::<String, PathBuf>::new();
+    let Some(config) = env::var_os("LEGALFLOW_CASE_DIRS") else {
+        return Ok(paths);
+    };
+    let runtime = req.chat.runtime.as_ref().ok_or(INVALID)?;
+    let config = checked(Path::new(&config))?;
+    let metadata = std::fs::metadata(&config)?;
+    if !metadata.is_file() || metadata.len() > 65536 {
+        return Err(INVALID.into());
+    }
+    let bytes = std::fs::read(&config)?;
+    let shape: Vec<Value> = serde_json::from_slice(&bytes)?;
+    if !shape.iter().all(Value::is_object) {
+        return Err(INVALID.into());
+    }
+    let list: Vec<Binding> = serde_json::from_slice(&bytes)?;
+    let layout = layout(&runtime.source, &runtime.mail, policy)?;
     for item in list {
         let root = checked(&item.directory)?;
         if !root.is_dir()
-            || root.parent().is_none()
             || !crate::cases::valid_link(&item.link)
-            || !inbox::separate(&runtime.db, &root)?
-            || inputs.iter().any(|p| p.starts_with(&root))
-            || separate.iter().any(|p| overlaps(Some(p), &root))
+            || !layout.accepts(&runtime.db, &root)?
             || paths.values().any(|p| overlaps(Some(p), &root))
             || paths.insert(item.link, root).is_some()
         {

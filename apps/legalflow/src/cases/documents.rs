@@ -1,5 +1,5 @@
 //! Очередь принадлежит карточке. Повторное чтение ссылки не меняет заседания.
-mod bindings;
+pub(super) mod bindings;
 pub(super) mod deadlines;
 pub(super) mod retrieval;
 mod text;

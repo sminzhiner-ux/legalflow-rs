@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import sys
+import time
 import tempfile
 
 from demo_telegram import LINK, key, rights, telegram
@@ -104,7 +106,124 @@ def test(exe, root, chat, mode):
         assert list(archive.rglob("*.pdf")) == [saved]
 
 
+def case_row(root):
+    with sqlite3.connect(root / "db") as db:
+        return json.loads(db.execute("SELECT payload FROM cases").fetchone()[0])
+
+
+def old_case(root):
+    return case_row(root)["archive"]["entries"][0]
+
+
+def wait_for(ready):
+    for _ in range(250):
+        if ready():
+            return
+        time.sleep(0.02)
+    raise AssertionError("Не выполнено фоновое задание по оригиналу")
+
+
+def recovery(exe, root, chat):
+    env = fresh(root)
+    with chat.run(exe, root, env):
+        party, = chat.tick("/lf40 Д-011/2030")
+        choice, = chat.tick(key(party, "Ромашка"))
+        chat.reject = "Первая сводка"
+        assert not chat.tick(key(choice, "Взять на контроль")) and not chat.files
+        assert chat.reject is None
+    # Прерывание после получения карточки с описью, до доставки сводки.
+    row = case_row(root)
+    assert len(row["kad"]["entries"]) == 40 and row["archive"]["directory"]
+    doc = dict(event="a38", original_name="old.pdf", folder="01 Первая инстанция",
+               title="2029-12-19 Определение", published="2029-12-20",
+               source="https://kad.arbitr.ru/PdfDocument/romashka11/a38/old.pdf")
+    row["archive"]["entries"] = [doc]
+    with sqlite3.connect(root / "db") as db:
+        db.execute("UPDATE cases SET payload=?", (json.dumps(row),))
+    data = demo(hearing=False)
+    source = root / "pages" / "romashka11" / "a38" / "old.pdf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(data)
+    (root / "exchange").mkdir()
+    paths = dict(env, LEGALFLOW_KAD_PAGES=str(root / "pages"),
+                 LEGALFLOW_KAD_SOCKET=str(root / "exchange" / "render.sock"))
+    # Смена путей при перезапуске не должна превратить архив в ящик.
+    run = subprocess.run([str(Path(exe).resolve()), "service", "source", "--db", "db",
+                          "--mail-dir", "case", "--clock-stdin", "--telegram-mock",
+                          "rights", str(chat.server_port)], cwd=root, text=True,
+                         env=paths, input="2030-01-15T10:01:00Z\nstop\n", capture_output=True, timeout=12)
+    assert run.returncode and not run.stdout and not list((root / "case").rglob("*.pdf"))
+    assert Path(bound(root)) == root / "case"
+    # Удерживаем старый акт после публикации. До освобождения обязаны пройти
+    # первая отправка и ещё одна проверка почты.
+    helper = root / "slow"
+    helper.write_text("""#!/usr/bin/python3
+import os
+from pathlib import Path
+import sys
+import time
+root = Path(__file__).parent
+(root / "busy").touch()
+for _ in range(600):
+    if (root / "release").exists():
+        break
+    time.sleep(0.02)
+else:
+    (root / "timed-out").touch()
+os.execv("/usr/bin/pdftotext", ["pdftotext", *sys.argv[1:]])
+""")
+    helper.chmod(0o700)
+    with chat.run(exe, root, dict(paths, LEGALFLOW_PDFTOTEXT=str(helper))):
+        try:
+            first, = chat.tick(at="2030-01-15T10:01:00Z")
+            assert "Первая сводка" in first["text"]
+            assert len(chat.files) == 1 and "20300128T080000Z" in chat.files[0]
+            wait_for((root / "busy").exists)
+            assert not chat.tick(at="2030-01-15T10:02:00Z") and not chat.files
+            assert case_row(root)["mail"]["progress"]["success"] == "2030-01-15T10:02:00Z"
+            assert not (root / "timed-out").exists() and not old_case(root).get("pdf")
+        finally:
+            (root / "release").touch()
+        wait_for(lambda: old_case(root).get("pdf"))
+    saved, = (root / "case").rglob("*.pdf")
+    assert saved.read_bytes() == data
+    renamed = saved.with_name("Прочитано.pdf")
+    saved.rename(renamed)
+    source.rename(root / "offline.pdf")
+    # Перезапуск даже без браузера. Сначала находим пользовательское имя.
+    with chat.run(exe, root, env):
+        assert not chat.tick(at="2030-01-15T10:03:00Z")
+        wait_for(lambda: old_case(root)["file"]["path"].endswith(renamed.name))
+    assert old_case(root)["error"] is None
+    renamed.rename(root / "missing.pdf")
+    source.write_bytes(demo())
+    with chat.run(exe, root, paths):
+        assert not chat.tick(at="2030-01-15T10:04:00Z")
+        wait_for(lambda: "другой файл" in (old_case(root)["error"] or ""))
+    assert not list((root / "case").rglob("*.pdf"))
+    source.write_bytes(data)
+    with chat.run(exe, root, paths):
+        assert not chat.tick(at="2030-01-15T10:05:00Z")
+        wait_for(lambda: old_case(root)["error"] is None)
+    restored, = (root / "case").rglob("*.pdf")
+    assert restored.read_bytes() == data
+    row = case_row(root)
+    first = row["archive"]["entries"][0]
+    first.pop("pdf")
+    first["error"] = "Запись оригинала не подтверждена. Требуется сверка файла."
+    with sqlite3.connect(root / "db") as db:
+        db.execute("UPDATE cases SET payload=?", (json.dumps(row),))
+        db.execute("INSERT INTO kad_pauses(started,text,pending) VALUES(?, ?, 0)",
+                   ("2030-01-15T10:05:20Z", "Учебная пауза"))
+    with chat.run(exe, root, paths):
+        assert not chat.tick(at="2030-01-15T10:06:00Z")
+        wait_for(lambda: old_case(root).get("pdf") and old_case(root)["error"] is None)
+    assert list((root / "case").rglob("*.pdf")) == [restored]
+
+
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
+        recovery(sys.argv[1], Path(tmp), chat)
     for mode in ("valid", "offline", "other", "mail", "secret", "missing", "db", "redirect", "duplicate", "nested"):
         with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
             test(sys.argv[1], Path(tmp), chat, mode)
