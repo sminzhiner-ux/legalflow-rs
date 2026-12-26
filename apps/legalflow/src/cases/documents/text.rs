@@ -26,7 +26,7 @@ pub(super) struct Reading {
     retry: Option<String>,
 }
 
-const INSTRUCTIONS: u8 = 1;
+const INSTRUCTIONS: u8 = 2;
 
 impl Reading {
     fn parsed(parsed: std::result::Result<Text, &'static str>) -> Self {
@@ -223,9 +223,11 @@ impl Archive {
                 if let Some(old) = &mut doc.pdf
                     && old.old_orders()
                 {
-                    // Обновляем только извлечение поручений, не меняя уже
-                    // принятые сведения о заседании и решения юриста.
+                    // Поручения и проверку принадлежности берём из одного
+                    // чтения. Историю заседаний и выбор юриста не переписываем.
                     if reading.retry.is_none() && reading.text.warning.is_none() {
+                        old.text.numbers.clone_from(&reading.text.numbers);
+                        old.text.separate = reading.text.separate;
                         old.text.instructions.clone_from(&reading.text.instructions);
                         old.instruction_version = INSTRUCTIONS;
                     }

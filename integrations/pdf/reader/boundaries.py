@@ -2,18 +2,20 @@
 import re
 
 from language import CASE_NUMBER, different_subjects, normalize
-from orders import HEADING, spans
+from orders import HEADING
 
 
 LABEL = re.compile(r"^дело\s*(?:№\s*|номер\s+)?")
 LOOSE = re.compile(r"\b[аaд]\d*\s*[-–—]\s*\d+\s*/\s*\d{4}\b")
 OTHER = re.compile(
-    r"\b(?:обособленн\w+ спор\w*|(?:по|в рамках) (?:друг\w+|ин\w+) "
+    r"\b(?:(?:в рамках )?(?:(?:друг\w+|иного) )?обособленн\w+ спор\w*|"
+    r"(?:по|в рамках) (?:друг\w+|ин\w+) "
     r"(?:спор\w+|дел\w+|заявлени\w+|жалоб\w+|иск\w+|производств\w+))\b"
 )
 END = re.compile(
     r"(?im)(?:^|(?<=[.!?;])[ \t]+)[ \t]*(?:судья\b|председательствующий\b|"
-    r"подпис[ьи]\b|документ подписан\b|приложени[ея]\b|дело и все обстоятельства вымышлены\.)"
+    r"(?:электронная[ \t]+)?подпис[ьи]\b|документ подписан\b|приложени[ея]\b|"
+    r"дело и все обстоятельства вымышлены\.)"
 )
 POINT = re.compile(
     r"^(?:\d+[.)]\s*)?(?:перенести|отложить|назначить|отменить|объявить|"
@@ -38,6 +40,34 @@ def header(pages):
         if re.match(r"^дело\b", line):
             match = CASE_NUMBER.match(LABEL.sub("", line))
             return match[0] if match else None
+
+
+def main_text(pages):
+    """Подпись и приложения нельзя принимать за пункты определения и при местном чтении."""
+    started = False
+    for index, page in enumerate(pages):
+        offset = 0
+        if not started:
+            heading = HEADING.search(page)
+            if not heading:
+                continue
+            offset = heading.end()
+            started = True
+        if end := END.search(page, offset):
+            return (*pages[:index], page[:end.start()])
+    return pages
+
+
+def separate(pages, text):
+    marker = OTHER.search(text)
+    case = header(pages)
+    if marker and case and numbers(text) == [case]:
+        # Отдельно проверяем главный раздел только при явной границе
+        # после законченного распоряжения. Следующие пункты ограждает scope.
+        before = text[:marker.start()].rstrip()
+        if before.endswith((".", ";")) and HEADING.search(before):
+            return different_subjects(before)
+    return different_subjects(text)
 
 
 def sections(pages):
@@ -66,8 +96,10 @@ def sections(pages):
     # Отдельная неизвестная фраза или оборванный пункт не уходят за пределы службы.
     for n, block in chosen:
         body = HEADING.sub("", block, count=1) if n == start + 1 else block
-        for a, b in spans(body):
-            point = normalize(body[a:b])
+        # Разделитель не зависит от регистра следующей фразы. Сокращения
+        # и неясные границы безопаснее разобрать локально.
+        for sentence in re.split(r"(?<=[.!?;])(?=\D)", body):
+            point = normalize(sentence)
             if point and (not POINT.match(point) or not point.endswith((".", ";"))):
                 return
     return [case], False, chosen

@@ -5,18 +5,18 @@ import json
 import sys
 
 from recognition import CONDITIONAL, VIDEO, recognize
-from language import different_subjects, normalize
+from language import normalize
 from instructions import instructions
-from boundaries import numbers, scope, sections
+from boundaries import main_text, numbers, scope, sections, separate
 
 
 def read(raw):
-    pages = tuple(raw.removesuffix("\f").split("\f"))
+    pages = main_text(tuple(raw.removesuffix("\f").split("\f")))
     text = normalize(" ".join(pages))
     video = bool(VIDEO.search(text))
     return {
         "numbers": numbers(text),
-        "separate": different_subjects(text),
+        "separate": separate(pages, text),
         "instructions": list(scope(pages, instructions(pages))),
         "findings": list(scope(pages, (dict(asdict(f), video=video, conditional=f.reason == CONDITIONAL)
                                        for f in recognize(pages)))),

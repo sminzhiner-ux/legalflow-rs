@@ -82,7 +82,7 @@ impl Request {
             tx.finish()?;
             self.query = link;
             for (index, doc) in case.archive.entries.iter().enumerate() {
-                if doc.needs_reading() && doc.error.is_some() {
+                if doc.needs_reading() {
                     self.recover_saved(store, &batch, index, doc)?;
                 }
             }

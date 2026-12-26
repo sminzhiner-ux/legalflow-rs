@@ -60,8 +60,9 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=
                 line(198 - 18 * index, clause.strip(), size=10)
         if number == 2 and len(clauses) > 8:
             c.restoreState()
-        if number == 2 and tail in ("page", "line"):
-            line(105, "Судья" if tail == "page" else "Приложение.", size=10)
+        if number == 2 and tail in ("page", "line", "signature"):
+            label = {"page": "Судья", "line": "Приложение.", "signature": "ЭЛЕКТРОННАЯ ПОДПИСЬ: МАРКЕР."}
+            line(105, label[tail], size=10)
             if tail == "line":
                 line(85, "Банковские реквизиты. Закрытый маркер.", size=10)
         c.line(40, 66, 420, 66)
@@ -71,6 +72,7 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=
     if tail == "page":
         line(425, "Приложение. Закрытый маркер.", size=10)
         line(385, "Банковские реквизиты.", size=10)
+        line(365, "Предложить истцу представить отзыв не позднее 24.01.2030.", size=10)
         c.showPage()
     c.save()
     return data.getvalue()
