@@ -10,7 +10,12 @@ cp dsm/kit/check.py tools/{demo_scenario,demo_telegram,demo_ai,demo_ai_service}.
 cp "$RUNNER_TEMP/browser-check/browser.json" "$kit/"
 sed "s/RELEASE/$GITHUB_SHA/g" dsm/kit/compose.yml > "$kit/compose.yml"
 cp examples/kad/romashka11.first.demo.html "$kit/examples/initial.html"
-cp "$RUNNER_TEMP/browser-check/input/romashka11.first.demo.html" "$kit/examples/published.html"
+# В короткой истории есть одно назначение a40. В отличие от примера
+# с явным номером акта в 2.txt, письмо IMAP указывает предыдущую дату.
+published="$RUNNER_TEMP/browser-check/input/romashka11.first.demo.html"
+grep -Fq 'data-session="session" data-order="1"' "$kit/examples/initial.html"
+sed '/<li id="a41"/,/<\/li>/ s/data-order="3"/data-order="2"/' "$published" > "$kit/examples/published.html"
+grep -Fq 'data-session="session" data-order="2"' "$kit/examples/published.html"
 printf '%s\n' '<form id="confirm"></form>' > "$kit/examples/challenge.html"
 jq '.cards[0].deadlines=[]' examples/case.json > "$kit/input/source.json"
 printf '%s\n' '[{"link":"https://kad.arbitr.ru/Card/romashka11.first.demo","directory":"/archive"}]' \

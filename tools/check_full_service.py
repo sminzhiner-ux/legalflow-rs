@@ -150,7 +150,18 @@ def test(exe, root, chat, ai, mode):
             for field in ("UID", "SEQUENCE", "DTSTART", "SUMMARY", "DURATION", "LOCATION"):
                 assert replayed.get(field) == current.get(field)
             assert len(ai.calls) == enabled * (3 + int(orders))
-            again_from_card(root, "Определение Об отложении судебного заседания")
+            # Один и тот же a41 с иным порядком — уже не простой повтор.
+            conflict = mode == "conflict"
+            again_from_card(root, "Определение Об отложении судебного заседания", order=4 if conflict else 3)
+            if conflict:
+                warning, = chat.tick(at=later)
+                assert "сверк" in warning["text"] and "порядок противоречат истории" in warning["text"]
+                assert not chat.files and not chat.tick(at=later) and not chat.files
+                card, = chat.tick("/lf40 Д-011/2030", at=later)
+                assert "Файл приостановлен" in card["text"] and "В календарь · 30.01" not in str(card)
+                assert not chat.files and len(ai.calls) == 3
+                print("При несовпадении порядка актов одно предупреждение без выдачи файла.")
+                return
             for _ in range(2):
                 assert not chat.tick(at=later) and not chat.files
             assert not server.calls
@@ -193,7 +204,7 @@ def test(exe, root, chat, ai, mode):
 
 if __name__ == "__main__":
     errors = []
-    for mode in (*ROUTES, "down", "off", "orders"):
+    for mode in (*ROUTES, "down", "off", "orders", "conflict"):
         try:
             with tempfile.TemporaryDirectory() as tmp, model() as ai, telegram() as chat:
                 test(sys.argv[1], Path(tmp), chat, ai, mode)

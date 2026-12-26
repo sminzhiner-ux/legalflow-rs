@@ -73,8 +73,8 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def model():
-    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+def model(*, port=0):
+    with ThreadingHTTPServer(("127.0.0.1", port), Model) as server:
         server.calls = []
         server.mode = "ok"
         server.produce = calendar

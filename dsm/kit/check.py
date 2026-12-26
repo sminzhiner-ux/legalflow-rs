@@ -148,11 +148,15 @@ def restore(chat, orders, ai):
     card, = chat.tick("/lf40 Д-011/2030", at=LATER)
     assert "30.01.2030 11:00" in card["text"] and not chat.files
     assert "По данным КАД" in card["text"] and "Почта ·" in card["text"]
+    # В новой карточке добавился источник. Проверяем происхождение
+    # первоначальной выдачи до запроса файла с обновлённым описанием.
+    assert all(row["результат"] == "ИИ" for row in report(EXE, STATE)["задания"])
     assert not chat.tick(key(card, "В календарь · 30.01"), at=LATER)
     current, = chat.files
     fields = event(current, None)
     ticket, ours = json.loads(MOVED.read_text())
     assert all(fields.get(key) == value for key, value in ticket.items())
+    assert "По данным КАД" in current and "Судебная почта" in current
     assert not ai.calls
     if orders:
         assert "22.01.2030" in card["text"] and "25.01.2030" not in card["text"]
@@ -169,7 +173,8 @@ def run(phase, mode):
             return answer(task, "ok" if orders else "empty")
         return calendar(task)
 
-    with telegram() as chat, model() as ai:
+    # Во всех четырёх изолированных контейнерах один адрес получателя.
+    with telegram() as chat, model(port=16432) as ai:
         ai.produce = generate
         env = settings(EXE, Path("/tmp"), ai, timeout=8000, document=True)
         index = ("open", "receipt", "pause", "restore").index(phase)
@@ -188,7 +193,13 @@ def run(phase, mode):
         assert len(ai.calls) == expected[index]
         assert sum("pages" in str(payload) for _, _, payload in ai.calls) == int(phase == "receipt")
         summary = report(EXE, STATE)
-        assert all(row["результат"] == "ИИ" for row in summary["задания"])
+        for row in summary["задания"]:
+            repeated = (phase == "restore" and row["задача"] == "Заседание"
+                        and row["время"] == "2030-01-15T10:02:00Z")
+            if repeated:
+                assert row["результат"] == "Программа"
+            else:
+                assert row["результат"] == "ИИ"
         assert summary["обращений"] == sum(expected[:index + 1])
 
 
