@@ -17,11 +17,12 @@ type Time = DateTime<Utc>;
 #[derive(Clone)]
 pub(crate) struct Session {
     pub(super) db: PathBuf,
-    source: PathBuf,
+    pub(super) source: PathBuf,
     mail: PathBuf,
-    session: String,
+    pub(super) session: String,
     active: Arc<AtomicUsize>,
-    stop: Arc<AtomicBool>,
+    pub(super) queued: Arc<AtomicBool>,
+    pub(super) stop: Arc<AtomicBool>,
     controlled: bool,
     pub(super) channel: Option<Channel>,
 }
@@ -41,13 +42,14 @@ impl Session {
             mail: mail.to_owned(),
             session: hash((boot, std::process::id()))?,
             active: Arc::default(),
+            queued: Arc::default(),
             stop,
             controlled,
             channel: None,
         })
     }
 
-    fn now(&self, at: Time) -> Time {
+    pub(super) fn now(&self, at: Time) -> Time {
         if self.controlled {
             at
         } else {
@@ -401,7 +403,7 @@ impl Target {
     }
 }
 
-struct Active(Arc<AtomicUsize>);
+pub(super) struct Active(Arc<AtomicUsize>);
 
 impl Drop for Active {
     fn drop(&mut self) {
@@ -410,7 +412,7 @@ impl Drop for Active {
 }
 
 impl Session {
-    fn reserve(&self) -> Option<Active> {
+    pub(super) fn reserve(&self) -> Option<Active> {
         self.active
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 8).then_some(n + 1)

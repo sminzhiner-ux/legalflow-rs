@@ -32,6 +32,19 @@ fn ai_jobs_upgrade_and_rollback() -> Result<(), Box<dyn std::error::Error>> {
     tx.save_ai_job("version", "done")?;
     tx.finish()?;
     drop(db);
+    let old = Connection::open(&path)?;
+    old.pragma_update(None, "user_version", 20)?;
+    drop(old);
+    let mut upgraded = Store::open(&path)?;
+    let tx = upgraded.case_session()?;
+    assert_eq!(tx.ai_job("version")?.as_deref(), Some("done"));
+    assert_eq!(tx.load("case")?.as_deref(), Some(original));
+    tx.finish()?;
+    drop(upgraded);
+    let db = Connection::open(&path)?;
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(version, 21);
+    drop(db);
     let db = Store::read_only(&path)?;
     assert_eq!(db.ai_jobs()?, vec!["done"]);
     Ok(())

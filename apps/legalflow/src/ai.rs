@@ -1,5 +1,6 @@
 //! Проверка маршрута без передачи материалов. Опыт использует только встроенный пример.
 pub(crate) mod access;
+pub(crate) mod reading;
 pub(crate) mod registry;
 use access::Task;
 use legalflow_ai::Route;

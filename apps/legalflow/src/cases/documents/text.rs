@@ -26,15 +26,53 @@ pub(super) struct Reading {
     retry: Option<String>,
 }
 
-const INSTRUCTIONS: u8 = 1;
+const INSTRUCTIONS: u8 = 2;
 
 impl Reading {
+    fn parsed(parsed: std::result::Result<Text, &'static str>) -> Self {
+        match parsed {
+            Ok(text) => Self {
+                text,
+                instruction_version: INSTRUCTIONS,
+                ..Self::default()
+            },
+            Err(reason) => Self {
+                retry: Some(reason.into()),
+                ..Self::default()
+            },
+        }
+    }
+
     pub(super) fn old_orders(&self) -> bool {
-        self.instruction_version != INSTRUCTIONS && !self.text.instructions.is_empty()
+        self.instruction_version != INSTRUCTIONS
+            && (!self.text.instructions.is_empty()
+                || self.hearing.is_none() && !self.text.findings.is_empty())
     }
 }
 
 pub(super) struct Readings(BTreeMap<String, Reading>);
+
+impl Readings {
+    pub(super) fn local(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.0
+            .iter()
+            .map(|(sha, reading)| (sha.as_str(), reading.retry.is_none()))
+    }
+
+    pub(super) fn single(sha: String, parsed: std::result::Result<Text, &'static str>) -> Self {
+        Self(BTreeMap::from([(sha, Reading::parsed(parsed))]))
+    }
+}
+
+impl super::Document {
+    pub(super) fn needs_reading(&self) -> bool {
+        self.file.is_some()
+            && self
+                .pdf
+                .as_ref()
+                .is_none_or(|p| p.retry.is_some() || p.old_orders())
+    }
+}
 
 pub(super) fn rows<'a>(
     kad: &'a super::super::Stream,
@@ -126,8 +164,21 @@ impl Archive {
         proceeding.strip_prefix("kad-").or(self.current.as_deref())
     }
 
-    pub(super) fn read_saved(&self, root: &Path, count: usize) -> Readings {
+    pub(super) fn read_saved(
+        &self,
+        root: &Path,
+        count: usize,
+        mut defer: impl FnMut(&str, &[u8]) -> Result<bool>,
+    ) -> Result<Readings> {
         let mut cache = BTreeMap::new();
+        let mut prior = BTreeSet::new();
+        for doc in &self.entries {
+            if let (Some(file), Some(pdf)) = (&doc.file, &doc.pdf)
+                && pdf.retry.is_none()
+            {
+                prior.insert(&file.sha256);
+            }
+        }
         for doc in &self.entries[..count] {
             if let (Some(file), Some(pdf)) = (&doc.file, &doc.pdf)
                 && doc.error.is_none()
@@ -138,39 +189,31 @@ impl Archive {
             }
         }
         let mut results = BTreeMap::new();
+        let mut deferred = BTreeSet::new();
         for doc in &self.entries[..count] {
             let Some(file) = &doc.file else {
                 continue;
             };
-            if doc.error.is_some()
-                || doc
-                    .pdf
-                    .as_ref()
-                    .is_some_and(|p| p.retry.is_none() && !p.old_orders())
-            {
+            if doc.error.is_some() || !doc.needs_reading() {
                 continue;
             }
-            if results.contains_key(&file.sha256) {
+            if results.contains_key(&file.sha256) || deferred.contains(&file.sha256) {
                 continue;
             }
             let parsed = match file.read_verified(root) {
                 Ok(bytes) => match cache.get(&file.sha256) {
                     Some(previous) => Ok(previous.clone()),
+                    None if !prior.contains(&file.sha256) && defer(&file.sha256, &bytes)? => {
+                        deferred.insert(file.sha256.clone());
+                        continue;
+                    }
                     None => legalflow_pdf::read(&bytes),
                 },
                 Err(_) => Err("Не подтверждено содержимое оригинала в папке дела."),
             };
-            let mut reading = Reading::default();
-            match parsed {
-                Ok(text) => {
-                    reading.text = text;
-                    reading.instruction_version = INSTRUCTIONS;
-                }
-                Err(reason) => reading.retry = Some(reason.into()),
-            }
-            results.insert(file.sha256.clone(), reading);
+            results.insert(file.sha256.clone(), Reading::parsed(parsed));
         }
-        Readings(results)
+        Ok(Readings(results))
     }
 
     pub(super) fn attach(&mut self, results: Readings, count: usize) {
@@ -182,10 +225,17 @@ impl Archive {
                 if let Some(old) = &mut doc.pdf
                     && old.old_orders()
                 {
-                    // Обновляем только извлечение поручений, не меняя уже
-                    // принятые сведения о заседании и решения юриста.
-                    if reading.retry.is_none() && reading.text.warning.is_none() {
-                        old.text.instructions.clone_from(&reading.text.instructions);
+                    // Поручения и проверку принадлежности берём из одного
+                    // чтения. Историю заседаний и выбор юриста не переписываем.
+                    if reading.retry.is_none() {
+                        if old.hearing.is_none() {
+                            old.text.clone_from(&reading.text);
+                        } else {
+                            old.text.numbers.clone_from(&reading.text.numbers);
+                            old.text.separate = reading.text.separate;
+                            old.text.warning.clone_from(&reading.text.warning);
+                            old.text.instructions.clone_from(&reading.text.instructions);
+                        }
                         old.instruction_version = INSTRUCTIONS;
                     }
                 } else if doc.pdf.as_ref().is_none_or(|p| p.retry.is_some()) {
@@ -266,7 +316,10 @@ impl Case {
         let pending = |doc: &super::Document| {
             doc.error.is_none()
                 && doc.pdf.as_ref().is_some_and(|r| {
-                    r.hearing.is_none() && r.retry.is_none() && r.text.warning.is_none()
+                    r.hearing.is_none()
+                        && !r.old_orders()
+                        && r.retry.is_none()
+                        && r.text.warning.is_none()
                 })
         };
         if !self.archive.entries.iter().any(pending) {

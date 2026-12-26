@@ -52,6 +52,15 @@ impl Request {
 }
 
 impl Service<'_> {
+    fn resume(&mut self, now: Time) -> Result<()> {
+        self.runtime.queued.store(false, Ordering::Relaxed);
+        let mut req = Request::settings(self.source, now, None)?;
+        req.intake_only = true;
+        req.chat.network = self.bot.is_some();
+        req.chat.runtime = Some(Arc::new(self.runtime.clone()));
+        req.resume_saved(self.db, &mut self.store)
+    }
+
     fn retry(&mut self) -> Result<Option<Time>> {
         let tx = self.store.case_session()?;
         let retry = Recovery::load(&tx)?.and_then(|pause| pause.automatic_retry());
@@ -111,6 +120,11 @@ impl Service<'_> {
             Ok(report) => report,
             Err(_) => json!({"warning":"Не удалось проверить учебную почту."}),
         };
+        if (!mail["warning"].is_null() || self.runtime.queued.load(Ordering::Relaxed))
+            && self.resume(now).is_err()
+        {
+            warnings.push("Проверьте чтение сохранённых актов.");
+        }
         if self.bot.is_some() {
             let wake = self.retry()?.filter(|at| *at > now).unwrap_or(next);
             let report = json!({"as_of":now,"warnings":warnings,"mail_warning":mail["warning"]});
@@ -288,13 +302,25 @@ fn drive(service: &mut Service<'_>, controlled: bool) -> Result<()> {
     let mut restore = None;
     while !service.stopping.load(Ordering::Relaxed) {
         let wait = service.publish(SystemTime::now().into(), restore.take())?;
-        match commands.recv_timeout(wait) {
-            Ok(at) => restore = Some(at),
-            Err(RecvTimeoutError::Timeout) => (),
-            Err(RecvTimeoutError::Disconnected) => {
-                if !service.stopping.load(Ordering::Relaxed) {
-                    std::thread::sleep(wait);
+        let deadline = std::time::Instant::now() + wait;
+        while !service.stopping.load(Ordering::Relaxed) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let wake = remaining.min(Duration::from_secs(1));
+            match commands.recv_timeout(wake) {
+                Ok(at) => {
+                    restore = Some(at);
+                    break;
                 }
+                Err(RecvTimeoutError::Timeout) => (),
+                Err(RecvTimeoutError::Disconnected) => std::thread::sleep(wake),
+            }
+            if service.runtime.queued.load(Ordering::Relaxed)
+                && service.resume(SystemTime::now().into()).is_err()
+            {
+                eprintln!("Проверьте чтение сохранённых актов.");
             }
         }
     }

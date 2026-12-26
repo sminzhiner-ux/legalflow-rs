@@ -9,9 +9,12 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+mod analysis;
+
 const DISK: &str = "Проверьте доступ к папке дела и сохранность оригинала.";
 pub(super) const PUBLISHING: &str = "Запись оригинала не подтверждена. Требуется сверка файла.";
 
+#[derive(Clone)]
 struct Batch {
     root: PathBuf,
     generation: u64,
@@ -44,6 +47,79 @@ fn exclusive(db: &Path, wait: bool) -> Result<Option<File>> {
 }
 
 impl Request {
+    /// Возобновляем уже сохранённые оригиналы даже при обрыве IMAP.
+    /// Этот путь сам не загружает файлы и не меняет позицию почты.
+    pub(in crate::cases) fn resume_saved(&mut self, db: &Path, store: &mut Store) -> Result<()> {
+        let Some(runtime) = &self.chat.runtime else {
+            return Ok(());
+        };
+        let Some(_lock) = exclusive(db, false)? else {
+            runtime
+                .queued
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        };
+        let keys = store.case_session()?.keys()?;
+        for link in keys {
+            let tx = store.case_session()?;
+            if !self.chat.can_collect(&tx)? {
+                break;
+            }
+            let Some(case) = Case::read(&tx, &link)? else {
+                continue;
+            };
+            let Some(root) = case.archive.directory.as_ref() else {
+                continue;
+            };
+            if case.mode.is_none() || !case.archive.entries.iter().any(Document::needs_reading) {
+                continue;
+            }
+            let batch = Batch {
+                root: root.clone(),
+                count: case.archive.entries.len(),
+                generation: case.archive.generation,
+            };
+            tx.finish()?;
+            self.query = link;
+            for (index, doc) in case.archive.entries.iter().enumerate() {
+                if doc.needs_reading() {
+                    self.recover_saved(store, &batch, index, doc)?;
+                }
+            }
+            self.complete_files(store, &batch, None)?;
+        }
+        Ok(())
+    }
+
+    fn recover_saved(
+        &self,
+        store: &mut Store,
+        batch: &Batch,
+        index: usize,
+        doc: &Document,
+    ) -> Result<bool> {
+        let Some(file) = &doc.file else {
+            return Ok(false);
+        };
+        match recover(&batch.root, file) {
+            Ok(Some(relative)) => {
+                if doc.error.is_some() || relative != file.path {
+                    let mut saved = file.clone();
+                    saved.path = relative;
+                    self.update(store, batch, index, |d| {
+                        d.file = Some(saved);
+                        d.error = None;
+                    })?;
+                }
+                Ok(true)
+            }
+            outcome => {
+                self.update(store, batch, index, |d| d.error = Some(DISK.into()))?;
+                Ok(outcome.is_err())
+            }
+        }
+    }
+
     pub(in crate::cases) fn download(
         &self,
         db: &Path,
@@ -120,29 +196,7 @@ impl Request {
             if doc.folder.is_none() || (!offline && doc.mail.is_some() != mailbox.is_some()) {
                 continue;
             }
-            if let Some(file) = &doc.file {
-                match recover(&batch.root, file) {
-                    Ok(Some(relative)) => {
-                        if doc.error.is_some() || relative != file.path {
-                            let mut saved = file.clone();
-                            saved.path = relative;
-                            self.update(store, &batch, index, |d| {
-                                d.file = Some(saved);
-                                d.error = None;
-                            })?;
-                        }
-                        continue;
-                    }
-                    Err(_) => {
-                        self.update(store, &batch, index, |d| d.error = Some(DISK.into()))?;
-                        continue;
-                    }
-                    Ok(None) => {
-                        self.update(store, &batch, index, |d| d.error = Some(DISK.into()))?;
-                    }
-                }
-            }
-            if offline {
+            if self.recover_saved(store, &batch, index, &doc)? || offline {
                 continue;
             }
             let attachment = doc
@@ -201,7 +255,11 @@ impl Request {
             return Ok(json!({"superseded": true}));
         };
         tx.finish()?;
-        let results = snapshot.archive.read_saved(&batch.root, batch.count);
+        let results = snapshot
+            .archive
+            .read_saved(&batch.root, batch.count, |sha, bytes| {
+                analysis::schedule(self, store, batch, &snapshot, sha, bytes)
+            })?;
         let tx = store.case_session()?;
         let Some(mut current) = batch.current(&tx, &self.query)? else {
             return Ok(json!({"superseded": true}));
@@ -216,6 +274,7 @@ impl Request {
             }
             tx.resume(start, &schedule::stamp(self.as_of))?;
         }
+        analysis::record_local(&tx, &current, &results)?;
         current.archive.attach(results, batch.count);
         current.reconcile_pdfs(&tx, self)?;
         current.put(&tx)?;
