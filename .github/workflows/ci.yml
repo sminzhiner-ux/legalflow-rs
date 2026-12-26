@@ -83,9 +83,9 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y python3-reportlab fonts-dejavu-core
           /usr/bin/python3 -B tools/check_deadlines.py ./target/release/legalflow
-        - name: Проверить скрытие, возврат и ручную выдачу срока в личном чате
-          if: runner.os == 'Linux'
-          run: /usr/bin/python3 -B tools/check_telegram_orders.py ./target/release/legalflow
+      - name: Проверить скрытие, возврат и ручную выдачу срока в личном чате
+        if: runner.os == 'Linux'
+        run: /usr/bin/python3 -B tools/check_telegram_orders.py ./target/release/legalflow
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

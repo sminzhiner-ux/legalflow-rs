@@ -66,7 +66,7 @@ impl Case {
         at: DateTime<Utc>,
         hidden: bool,
     ) -> Result<()> {
-        if order.ours && order.active && order.hidden != hidden {
+        if order.personal() && order.hidden != hidden {
             self.visibility.push(Visibility {
                 key: order.key.clone(),
                 at,

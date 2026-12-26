@@ -30,6 +30,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.messages.append(msg)
             else:
                 assert method == "sendDocument" and 'name="chat_id"\r\n\r\n17\r\n' in data
+                if self.server.reject and self.server.reject in data:
+                    self.server.reject = None
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":false,"error_code":400}')
+                    return
                 self.server.files.append(data.replace("\r\n ", ""))
             result = {"chat": {"id": 17}, "message_id": len(self.server.messages) + len(self.server.files)}
         reply = json.dumps({"ok": True, "result": result}).encode()
@@ -87,6 +93,7 @@ class Chat(HTTPServer):
 def telegram():
     with Chat(("127.0.0.1", 0), Handler) as chat:
         chat.updates = []
+        chat.reject = None
         worker = threading.Thread(target=chat.serve_forever, daemon=True)
         worker.start()
         try:

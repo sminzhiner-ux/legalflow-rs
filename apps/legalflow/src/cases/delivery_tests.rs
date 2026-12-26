@@ -70,7 +70,7 @@ fn cancellation_during_first_summary_or_update_survives_restart() -> Result<()> 
             now: req.as_of,
             delayed: None,
             send: &mut |part| match part {
-                Part::Text(text, true) => {
+                Part::Text(text, true, _) => {
                     assert!(text.contains("30.01.2030"));
                     assert_eq!(text.contains("Первая сводка"), first);
                     Some(Outcome::Accepted)
@@ -136,7 +136,7 @@ fn late_summary_refusal_does_not_repeat_a_separate_cancellation() -> Result<()> 
             now: req.as_of,
             delayed: None,
             send: &mut |part| {
-                assert!(matches!(part, Part::Text(_, true)));
+                assert!(matches!(part, Part::Text(_, true, _)));
                 cancel
                     .process(&mut other, &mut vec![], &mut received, |_| unreachable!())
                     .unwrap();

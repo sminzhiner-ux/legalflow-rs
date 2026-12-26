@@ -9,7 +9,7 @@ use legalflow_storage::{Attempt, CaseSession, Outcome, Store};
 use serde_json::{Value, json};
 
 pub enum Part<'a> {
-    Text(&'a str, bool),
+    Text(&'a str, bool, i64),
     File(&'a str),
 }
 
@@ -97,7 +97,7 @@ impl Sender<'_> {
         body: &str,
         attachments: bool,
     ) -> Result<()> {
-        if let Some(reply) = (self.send)(Part::Text(body, attachments)) {
+        if let Some(reply) = (self.send)(Part::Text(body, attachments, dispatch)) {
             // Учебный канал вернёт подтверждение после следующего приёма актов.
             if let Some(queue) = self.delayed
                 && reply == Outcome::Accepted

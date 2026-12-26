@@ -267,16 +267,21 @@ impl State {
 pub(super) struct Channel {
     db: PathBuf,
     source: PathBuf,
-    now: DateTime<Utc>,
+    clock: Option<DateTime<Utc>>,
     path: PathBuf,
     policy: Policy,
     api: Api,
 }
 
 impl Channel {
+    fn at(&self) -> DateTime<Utc> {
+        self.clock.unwrap_or_else(|| SystemTime::now().into())
+    }
+
     fn current(&self, link: &str, automatic: bool) -> bool {
-        let at = self.now.timestamp();
-        let Ok(req) = Request::settings(&self.source, self.now, None) else {
+        let now = self.at();
+        let at = now.timestamp();
+        let Ok(req) = Request::settings(&self.source, now, None) else {
             return false;
         };
         req.chat.owner_channel()
@@ -289,7 +294,7 @@ impl Channel {
 
     pub(super) fn send(&self, req: &Request, link: &str, part: Part<'_>) -> Result<Outcome> {
         let mut rows = Vec::new();
-        if let Part::Text(body, files) = &part
+        if let Part::Text(_, files, dispatch) = &part
             && !link.is_empty()
         {
             let mut db = Store::open(&self.db)?;
@@ -302,7 +307,8 @@ impl Channel {
                 if *files {
                     rows = state.calendar(&tx, &case, req.as_of)?;
                 }
-                state.order_buttons(&mut rows, &case, req.as_of, body);
+                let screen = deadlines::Screen::Dispatch(*dispatch);
+                state.order_buttons(&tx, &mut rows, &case, req.as_of, screen)?;
             }
             state.save(tx)?;
         }
@@ -311,7 +317,7 @@ impl Channel {
         }
         let chat = self.policy.owner;
         Ok(match part {
-            Part::Text(body, _) => self.api.text(chat, body, rows),
+            Part::Text(body, _, _) => self.api.text(chat, body, rows),
             Part::File(file) => self.api.file(chat, file),
         })
     }
@@ -475,8 +481,10 @@ impl State {
                 rows.push(self.button(link, "Только почта", mail));
             }
             rows.extend(self.calendar(&tx, &case, req.as_of)?);
-            let summary = case.summary(&tx, req.as_of)?.body;
-            self.order_buttons(&mut rows, &case, req.as_of, &summary);
+            let summary = case.summary(&tx, req.as_of)?;
+            let screen = deadlines::Screen::Summary(summary.shown);
+            self.order_buttons(&tx, &mut rows, &case, req.as_of, screen)?;
+            let summary = summary.body;
             let details = summary.split_once('\n').map_or("", |(_, text)| text);
             let warning = view["warning"].as_str().unwrap_or_default();
             format!("{mode}\n{details}{warning}")
@@ -522,6 +530,17 @@ impl Channel {
                 break;
             }
             if self.current(&link, true) {
+                req.as_of = self.at();
+                // До обработки отложенного нажатия не обгоняем его повтором
+                // файла по этой карточке. Независимые дела продолжают работу.
+                if let Some(task) = &state.pending
+                    && task.link == link
+                    && matches!(task.command, Command::Deadlines(_))
+                    && let Some(case) = Case::read(&db.case_session()?, &link)?
+                    && case.as_of(req.as_of) > req.as_of
+                {
+                    continue;
+                }
                 let mut view = json!({"link":link});
                 if req.dispatch(&mut db, &mut view, &mut Vec::new()).is_err() {
                     eprintln!("Проверьте очередь доставки дела.");
@@ -592,7 +611,7 @@ pub(super) fn listen(
             let channel = Channel {
                 db: db.into(),
                 source: source.into(),
-                now,
+                clock: controlled.then_some(now),
                 path: path.into(),
                 policy,
                 api: api.clone(),

@@ -10,14 +10,19 @@ from demo_telegram import LINK, key, rights, telegram
 from pdf_study.demo import demo
 
 
-def prepare(exe, root):
+def prepare(exe, root, ambiguous=False):
     source = json.loads(Path("examples/case.json").read_text())
     source["cards"][0]["deadlines"] = []
+    if ambiguous:
+        source["cards"][0]["parties"].append(dict(id="another", role="истец", name="Второй истец"))
     (root / "source").write_text(json.dumps(source))
     rights(root)
     mail, archive = root / "mail", root / "case"
     archive.mkdir()
     shutil.copytree("examples/mail", mail)
+    if ambiguous:
+        for path in [mail / "1.txt", mail / "2.txt"]:
+            path.write_text(path.read_text().replace("Производство:", "Участник: истец | Второй истец\nПроизводство:"))
     pdf = demo(deadlines=True)
     (mail / "2.pdf").write_bytes(pdf)
     linked = mail / "romashka11/a41/move.pdf"
@@ -41,6 +46,7 @@ def check(exe, root):
             assert not chat.tick(hide, user=18) and not chat.files
             hidden, = chat.tick(hide)
             assert "Скрыто" in hidden["text"] and not chat.files
+            assert LINK in hidden["text"] and "Ромашка" in hidden["text"]
             assert not chat.tick(hide) and not chat.files
 
         with chat.run(exe, root):
@@ -49,6 +55,7 @@ def check(exe, root):
             assert not chat.files
             ours, = chat.tick(key(card, "Все сроки"))
             assert "Скрыто" in ours["text"] and "Предложить истцу" in ours["text"]
+            assert LINK in ours["text"] and "Учебный суд Москвы" in ours["text"]
             assert "стр. 2" in ours["text"] and "25.01.2030" not in ours["text"]
             other, = chat.tick(key(ours, "Дальше"))
             assert "ответчик" in other["text"] and "25.01.2030" in other["text"]
@@ -76,6 +83,59 @@ def check(exe, root):
             assert not chat.tick() and not chat.files
 
 
+def delayed(exe, root):
+    prepare(exe, root)
+    with telegram() as chat, chat.run(exe, root):
+        chat.reject = "20300122"
+        move, = chat.tick()
+        assert len(chat.files) == 1 and "20300130" in chat.files[0]
+        save = key(move, "В календарь · 22.01")
+        assert not chat.tick(save, at="2030-01-15T09:59:59Z") and not chat.files
+        assert not chat.tick(at="2030-01-15T10:01:00Z")
+        assert len(chat.files) == 1 and "20300122" in chat.files[0]
+        assert not chat.tick(save, at="2030-01-15T10:02:00Z") and not chat.files
+        prior, = chat.tick("Покажи сроки ответчика", at="2030-01-25T20:59:59Z")
+        refusal, = chat.tick(key(prior, "В календарь"), at="2030-01-25T21:00:00Z")
+        assert "Подтверждённой даты" in refusal["text"] and not chat.files
+
+
+def uncertain(exe, root):
+    prepare(exe, root, ambiguous=True)
+    with telegram() as chat, chat.run(exe, root):
+        move, = chat.tick()
+        assert "Скрыть" not in str(move)
+        assert not any("20300122" in data for data in chat.files)
+        page, = chat.tick(key(move, "Все сроки"))
+        assert "Сверьте адресата" in page["text"] and "\nНаш клиент\n" not in page["text"]
+        assert "Скрыть" not in str(page) and "В календарь" not in str(page)
+
+
+def separate(exe, root):
+    prepare(exe, root)
+    with telegram() as chat, chat.run(exe, root):
+        chat.tick()
+        mail = root / "mail"
+        items = json.loads((mail / "inbox.json").read_text())
+        items.append(dict(items[1], uid=4, received_at="2030-01-15T10:01:00Z"))
+        (mail / "inbox.json").write_text(json.dumps(items))
+        shutil.copyfile(mail / "2.headers", mail / "4.headers")
+        letter = (mail / "2.txt").read_text().replace("a41", "a42").replace("session | 3", "session | 4")
+        (mail / "4.txt").write_text(letter)
+        (mail / "4.pdf").write_bytes(demo(clauses=["Предложить истцу представить расчёт",
+                                                   "не позднее 22 января 2030 года.",
+                                                   "Выдать копию определения."]))
+        at = "2030-01-15T10:02:00Z"
+        news, = [msg for msg in chat.tick(at=at) if "22.01.2030" in msg["text"]]
+        assert str(news).count("Скрыть из плана") == 1
+        chat.tick(key(news, "Скрыть из плана"), at=at)
+        one, = chat.tick("Покажи сроки истца", at=at)
+        two, = chat.tick(key(one, "Дальше"), at=at)
+        original, later = sorted([one["text"], two["text"]], key=lambda t: "Акт a42" in t)
+        assert "Акт a41" in original and "Скрыто" not in original
+        assert "Акт a42" in later and "Скрыто" in later
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as temp:
-        check(sys.argv[1], Path(temp))
+    for scenario in (check, delayed, uncertain, separate):
+        with tempfile.TemporaryDirectory() as temp:
+            scenario(sys.argv[1], Path(temp))

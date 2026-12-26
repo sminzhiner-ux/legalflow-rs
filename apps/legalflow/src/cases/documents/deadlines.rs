@@ -34,6 +34,10 @@ fn brief(text: &str) -> String {
 }
 
 impl Order {
+    pub fn personal(&self) -> bool {
+        self.active && self.ours && self.party.is_some()
+    }
+
     pub fn visible(&self) -> bool {
         self.ours && self.active && !self.hidden
     }

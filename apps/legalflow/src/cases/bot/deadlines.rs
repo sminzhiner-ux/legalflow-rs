@@ -2,9 +2,23 @@
 use super::{Case, Channel, Command, Request, Result, State, Task, authorized, result};
 use crate::cases::documents::deadlines::Order;
 use chrono::{DateTime, Utc};
-use legalflow_storage::{Outcome, Store};
+use legalflow_storage::{CaseSession, Outcome, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+pub(super) enum Screen {
+    Summary(usize),
+    Dispatch(i64),
+}
+
+fn short(order: &Order) -> String {
+    let action: String = order.source.action.chars().take(24).collect();
+    let date = order
+        .source
+        .day
+        .map_or_else(|| "сверка".into(), |day| day.format("%d.%m.%Y").to_string());
+    format!("{date} · {action}")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Choice {
@@ -55,14 +69,12 @@ impl State {
         if !o.active {
             return;
         }
-        let date = o.source.day.map(|day| day.format("%d.%m.%Y").to_string());
-        let brief = || o.source.action.chars().take(24).collect::<String>();
-        if let Some(day) = &date {
-            let label = format!("В календарь · {day} · {}", brief());
+        if o.source.day.is_some() {
+            let label = format!("В календарь · {}", short(o));
             let action = Choice::File(o.ticket(), String::new());
             rows.push(self.add(link, &label, action));
         }
-        if o.ours {
+        if o.personal() {
             let text = if o.hidden {
                 "Вернуть"
             } else {
@@ -71,11 +83,7 @@ impl State {
             let label: String = if detail {
                 text.into()
             } else {
-                format!(
-                    "{text} · {} · {}",
-                    date.as_deref().unwrap_or("сверка"),
-                    brief()
-                )
+                format!("{text} · {}", short(o))
             };
             let action = Choice::Hidden(o.ticket(), !o.hidden);
             rows.push(self.add(link, &label, action));
@@ -84,20 +92,35 @@ impl State {
 
     pub(super) fn order_buttons(
         &mut self,
+        tx: &CaseSession<'_>,
         rows: &mut Vec<Value>,
         case: &Case,
         now: DateTime<Utc>,
-        body: &str,
-    ) {
+        screen: Screen,
+    ) -> Result<()> {
         let link = case.profile.link();
         let orders = case.orders(now);
         if orders.iter().any(|o| o.proceeding.is_some()) {
             rows.push(self.add(&link, "Все сроки", Choice::Page(0, None)));
         }
-        let shown = |o: &&Order| o.visible() && body.contains(&format!("Срок · {}", o.label()));
-        for o in orders.iter().filter(shown).take(4) {
-            self.actions(rows, &link, o, false);
+        let mut shown = Vec::new();
+        for (index, o) in orders.iter().filter(|o| o.visible()).enumerate() {
+            let selected = match screen {
+                Screen::Summary(n) => index < n,
+                Screen::Dispatch(id) => tx
+                    .order_delivery(&link, &o.ticket())?
+                    .is_some_and(|d| d.dispatch == Some(id)),
+            };
+            if selected {
+                shown.push((short(o), o));
+            }
         }
+        for (label, o) in shown.iter().take(4) {
+            if shown.iter().filter(|(s, _)| s == label).count() == 1 {
+                self.actions(rows, &link, o, false);
+            }
+        }
+        Ok(())
     }
 
     fn page(
@@ -116,12 +139,11 @@ impl State {
         let title = role.as_ref().map_or("Все сроки", String::as_str);
         let n = items.len();
         let Some(o) = items.get(page) else {
-            return format!(
-                "{} · {title}\nНет распоряжений для показа.",
-                case.profile.number
-            );
+            return format!("{}\n{title}\nНет распоряжений для показа.", case.heading());
         };
-        let status = if !o.active {
+        let status = if o.party.is_none() {
+            "Сверьте адресата"
+        } else if !o.active {
             "Дата прошла"
         } else if o.hidden {
             "Скрыто из плана"
@@ -149,9 +171,10 @@ impl State {
             ""
         };
         format!(
-            "{} · {title} · {} из {n}\n{status}\n{}\n«{quote}{tail}»",
-            case.profile.number,
+            "{}\n{title} · {} из {n}\n{status}\nАкт {} · {}\n«{quote}{tail}»",
+            case.heading(),
             page + 1,
+            o.event,
             o.in_plan(orders)
         )
     }
@@ -166,7 +189,7 @@ impl State {
     ) -> Result<()> {
         let tx = db.case_session()?;
         let link = &task.link;
-        let now = req.as_of;
+        let now = channel.at();
         let Some(mut case) = Case::read(&tx, link)? else {
             self.pending = None;
             return self.save(tx);
@@ -188,7 +211,7 @@ impl State {
         let body = match choice {
             Choice::Page(index, role) => self.page(&case, &orders, *index, role, &mut rows),
             Choice::Hidden(ticket, hidden) => {
-                if let Some(o) = find(ticket).filter(|o| o.ours && o.active) {
+                if let Some(o) = find(ticket).filter(|o| o.personal()) {
                     case.set_hidden(&tx, o, now, *hidden)?;
                     rows.push(self.add(link, "Все сроки", Choice::Page(0, None)));
                     let message = if *hidden {
@@ -196,7 +219,7 @@ impl State {
                     } else {
                         "Возвращено в план."
                     };
-                    format!("{} · {}\n{message}", case.profile.number, o.label())
+                    format!("{}\n{}\n{message}", case.heading(), o.label())
                 } else {
                     unavailable.into()
                 }
@@ -241,7 +264,22 @@ impl State {
         let outcome = if !channel.current(link, false) || !req.can_view(db) {
             Outcome::Rejected
         } else if let Some(file) = file {
-            channel.api.file(chat, &file)
+            let at = channel.at();
+            let current = Case::read(&db.case_session()?, link)?;
+            let valid = current.is_some_and(|case| {
+                case.as_of(at) == at
+                    && case.orders(at).iter().any(|o| {
+                        matches!(choice, Choice::File(ticket, _) if o.ticket() == *ticket)
+                            && o.calendar(&case, now).as_ref() == Some(&file)
+                    })
+            });
+            if valid && channel.current(link, false) {
+                channel.api.file(chat, &file)
+            } else if channel.current(link, false) {
+                channel.api.text(chat, unavailable, Vec::new())
+            } else {
+                Outcome::Rejected
+            }
         } else {
             channel.api.text(chat, &body, rows)
         };
