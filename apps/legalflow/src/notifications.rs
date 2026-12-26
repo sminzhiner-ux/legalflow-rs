@@ -173,12 +173,18 @@ pub fn previous_calendars(attempts: &[Attempt], job: i64) -> Vec<&str> {
     dates
 }
 
-pub fn pending_details(
+struct Correction {
+    action: Action,
+    before: Status,
+    announced: bool,
+}
+
+fn pending_details(
     hearing: &Hearing,
     attempts: &[Attempt],
     job: i64,
     now: DateTime<Utc>,
-    correction: Option<(Action, Option<Status>)>,
+    correction: Option<Correction>,
 ) -> Option<String> {
     if attempts
         .iter()
@@ -194,7 +200,7 @@ fn details(
     attempts: &[Attempt],
     job: i64,
     now: DateTime<Utc>,
-    correction: Option<(Action, Option<Status>)>,
+    correction: Option<Correction>,
 ) -> Option<String> {
     let previous = previous_calendars(attempts, job);
     if let Some(reason) = hearing.order_warning() {
@@ -206,24 +212,34 @@ fn details(
     }
     let current = hearing.status();
     let mut text = String::new();
-    let (action, before) = match correction {
-        Some((action, Some(prior))) => (Some(action), prior),
-        Some((action, None)) => {
-            // О самом переносе могло ещё не быть подтверждённого сообщения.
-            // Сначала указываем прежнее заседание, затем выбор юриста.
-            let source = hearing.automatic_status();
-            if let Status::Scheduled(old) = hearing.before_current_act() {
-                let moved = match &source {
-                    Status::Scheduled(new) => new.start != old.start,
-                    _ => matches!(&current, Status::Scheduled(new) if new.start != old.start),
-                };
-                if moved {
-                    write!(text, "Заседание перенесено с {}. ", old.label()).unwrap();
+    let (action, before) = if let Some(edit) = correction {
+        if !edit.announced
+            && let Status::Scheduled(old) = hearing.before_current_act()
+        {
+            match hearing.automatic_status() {
+                Status::Scheduled(new) if old.start != new.start => {
+                    write!(
+                        text,
+                        "Заседание перенесено с {} на {}. ",
+                        old.label(),
+                        new.label()
+                    )
+                    .unwrap();
                 }
+                Status::Review => {
+                    write!(
+                        text,
+                        "Источники расходятся. Сверьте, перенесено ли заседание с {}. ",
+                        old.label()
+                    )
+                    .unwrap();
+                }
+                _ => {}
             }
-            (Some(action), source)
         }
-        None => (None, hearing.before_current_act()),
+        (Some(edit.action), edit.before)
+    } else {
+        (None, hearing.before_current_act())
     };
     text.push_str(&change_description(&before, &current, &previous, action));
     if let Status::Scheduled(_) = current {

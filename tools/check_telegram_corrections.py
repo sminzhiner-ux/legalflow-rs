@@ -114,7 +114,8 @@ def closed(exe, root, chat, mode):
         else:
             cancel(root)
             cancelled, = chat.tick(at=at(2))
-            assert "отменено" in cancelled["text"] and "Исправить" not in str(cancelled)
+            assert "Отменено заседание 30.01.2030 11:00" in cancelled["text"], cancelled["text"]
+            assert "Исправить" not in str(cancelled) and not chat.files
             stale, = chat.tick("30.01.2030 12:30", at=at(3), reply=prompt)
             assert "Правка не применена" in stale["text"]
             assert not chat.tick(key(move, "Исправить"), at=at(4))
@@ -326,6 +327,49 @@ def silent(exe, root, chat):
         assert time_in_moscow(event(chat.files[0], False)) == "28.01.2030 11:00"
 
 
+def repeat_receipt(exe, root, chat):
+    env = fresh(root)
+    rights(root, {LINK: dict(since=100, subscribed=False)})
+    with chat.run(exe, root, env):
+        party, = chat.tick("/lf40 Д-011/2030")
+        choice, = chat.tick(key(party, "Ромашка"))
+        chat.tick(key(choice, "Взять на контроль"))
+        card, = chat.tick("/lf40 Д-011/2030", at=at(1))
+        prompt = ask(chat, card, 2)
+        chat.reject = "Выбор сохранён"
+        assert not chat.tick("28.01.2030 12:30", at=at(3), reply=prompt)
+        assert not chat.files and len(edits(root)) == 1
+        again_from_card(root)
+        chat.reject = "Сведения изменились"
+        assert not chat.tick(at="2030-01-15T15:00:00Z") and chat.reject is None
+    with chat.run(exe, root, env):
+        warning, = chat.tick(at="2030-01-15T15:02:00Z")
+        assert "Сведения изменились" in warning["text"] and "Выбор сохранён" not in warning["text"]
+        assert "30.01.2030" not in warning["text"] and not chat.files and len(edits(root)) == 1
+        card, = chat.tick("/lf40 Д-011/2030", at="2030-01-15T15:03:00Z")
+        assert "30.01.2030 11:00" in card["text"]
+
+
+def subscribe(exe, root, chat):
+    prepare(exe, root)
+    with chat.run(exe, root):
+        chat.tick()
+        rights(root, {LINK: dict(since=100, subscribed=False)})
+        card, = chat.tick("/lf40 Д-011/2030", at=at(1))
+        prompt = ask(chat, card, 2)
+        saved, = chat.tick("30.01.2030 12:30", at=at(3), reply=prompt)
+        assert "Выбор сохранён" in saved["text"] and not chat.files
+        assert not chat.tick(key(saved, "В календарь · 30.01"), at=at(4))
+        slot(chat, "30.01.2030 12:30")
+        rights(root)
+        undo = ask(chat, saved, 5)
+        confirmed, = chat.tick(key(undo, "Отменить правку"), at=at(6))
+        assert "Отмена правки" in confirmed["text"]
+        assert "Было 30.01.2030 12:30" in confirmed["text"]
+        assert "Стало 30.01.2030 11:00" in confirmed["text"]
+        slot(chat, "30.01.2030 11:00")
+
+
 def delayed(exe, root, chat, ai):
     prepare(exe, root)
     env = settings(exe, root, ai, timeout=11000)
@@ -359,7 +403,8 @@ def delayed(exe, root, chat, ai):
 
 if __name__ == "__main__":
     errors = []
-    additional = {"direct": direct, "unknown": unknown, "elapsed": elapsed, "silent": silent}
+    additional = {"direct": direct, "unknown": unknown, "elapsed": elapsed, "silent": silent,
+                  "receipt": repeat_receipt, "subscribe": subscribe}
     for mode in ("timeline", "cancel", "revoked", "concurrent", "room", "zone", "interrupted",
                  "slow", "permission", "withdraw", *additional):
         try:

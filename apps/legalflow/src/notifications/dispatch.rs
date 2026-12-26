@@ -1,6 +1,6 @@
 //! Один порядок отправки. Под блокировкой выбираем актуальное содержание
 //! и фиксируем попытку. Канал не получает транзакцию или доступ к базе.
-use super::{Chat, Context, Result, invitations, message, pending_details};
+use super::{Chat, Context, Correction, Result, invitations, message, pending_details};
 use crate::cases::{calendar::Target, orders, output};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Identity, Slot};
@@ -89,18 +89,21 @@ pub fn select(
     // переносе ещё не было принято, сохраняем обе даты судебного переноса.
     let mut correction = None;
     if let Entry::Edit(edit) = entry {
-        let mut previous = None;
+        let mut announced = false;
         if let Some(sent) = attempts
             .iter()
             .rev()
             .find(|a| a.outcome == Outcome::Accepted)
         {
             let old = tx.history_at(hearing.identity(), sent.job)?;
-            if old.hearing().current_order() == hearing.current_order() {
-                previous = Some(old.hearing().status());
-            }
+            announced = old.hearing().current_order() == hearing.current_order();
         }
-        correction = Some((edit.action, previous));
+        let prior = tx.history_at(hearing.identity(), job - 1)?;
+        correction = Some(Correction {
+            action: edit.action,
+            before: prior.hearing().status(),
+            announced,
+        });
     }
     Ok(
         match pending_details(hearing, attempts, job, now, correction) {

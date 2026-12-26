@@ -250,7 +250,9 @@ impl State {
                 rows = self.calendar(&tx, &case, now)?;
             }
         }
-        let retry = if prompt {
+        // Повтор подтверждает ровно то решение, которое уже записано.
+        // Новый акт не меняет версию первоначального ответа.
+        let retry = if prompt || matches!(choice, Choice::Receipt { .. }) {
             choice.clone()
         } else {
             let ticket = Ticket {
