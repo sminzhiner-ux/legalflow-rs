@@ -7,6 +7,24 @@ import sys
 from recognition import CONDITIONAL, VIDEO, recognize
 from language import CASE_NUMBER, different_subjects, normalize
 from instructions import instructions
+from orders import HEADING
+
+
+def sections(raw):
+    """До смыслового разбора отделяем распорядительную часть от вводной."""
+    pages = raw.removesuffix("\f").split("\f")
+    headings = [(n, m.start()) for n, page in enumerate(pages) for m in HEADING.finditer(page)]
+    if len(headings) != 1:
+        return None
+    first, start = headings[0]
+    if len(pages) - first > 4:
+        return None
+    chosen = [(first + 1, pages[first][start:].strip())]
+    chosen.extend((n + 1, pages[n].strip()) for n in range(first + 1, len(pages)))
+    if sum(len(body) for _, body in chosen) > 12000:
+        return None
+    text = normalize(" ".join(pages))
+    return sorted(set(CASE_NUMBER.findall(text))), different_subjects(text), chosen
 
 
 def read(raw):
@@ -24,4 +42,6 @@ def read(raw):
 
 
 if __name__ == "__main__":
-    print(json.dumps(read(sys.stdin.buffer.read().decode()), default=str, ensure_ascii=False))
+    raw = sys.stdin.buffer.read().decode()
+    value = sections(raw) if sys.argv[1:] == ["--sections"] else read(raw)
+    print(json.dumps(value, default=str, ensure_ascii=False))

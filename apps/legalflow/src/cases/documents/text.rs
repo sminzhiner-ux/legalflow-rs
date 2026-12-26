@@ -29,12 +29,32 @@ pub(super) struct Reading {
 const INSTRUCTIONS: u8 = 1;
 
 impl Reading {
+    fn parsed(parsed: std::result::Result<Text, &'static str>) -> Self {
+        match parsed {
+            Ok(text) => Self {
+                text,
+                instruction_version: INSTRUCTIONS,
+                ..Self::default()
+            },
+            Err(reason) => Self {
+                retry: Some(reason.into()),
+                ..Self::default()
+            },
+        }
+    }
+
     pub(super) fn old_orders(&self) -> bool {
         self.instruction_version != INSTRUCTIONS && !self.text.instructions.is_empty()
     }
 }
 
 pub(super) struct Readings(BTreeMap<String, Reading>);
+
+impl Readings {
+    pub(super) fn single(sha: String, parsed: std::result::Result<Text, &'static str>) -> Self {
+        Self(BTreeMap::from([(sha, Reading::parsed(parsed))]))
+    }
+}
 
 pub(super) fn rows<'a>(
     kad: &'a super::super::Stream,
@@ -126,7 +146,12 @@ impl Archive {
         proceeding.strip_prefix("kad-").or(self.current.as_deref())
     }
 
-    pub(super) fn read_saved(&self, root: &Path, count: usize) -> Readings {
+    pub(super) fn read_saved(
+        &self,
+        root: &Path,
+        count: usize,
+        mut defer: impl FnMut(&str, &[u8]) -> Result<bool>,
+    ) -> Result<Readings> {
         let mut cache = BTreeMap::new();
         for doc in &self.entries[..count] {
             if let (Some(file), Some(pdf)) = (&doc.file, &doc.pdf)
@@ -138,6 +163,7 @@ impl Archive {
             }
         }
         let mut results = BTreeMap::new();
+        let mut deferred = BTreeSet::new();
         for doc in &self.entries[..count] {
             let Some(file) = &doc.file else {
                 continue;
@@ -150,27 +176,23 @@ impl Archive {
             {
                 continue;
             }
-            if results.contains_key(&file.sha256) {
+            if results.contains_key(&file.sha256) || deferred.contains(&file.sha256) {
                 continue;
             }
             let parsed = match file.read_verified(root) {
                 Ok(bytes) => match cache.get(&file.sha256) {
                     Some(previous) => Ok(previous.clone()),
+                    None if defer(&file.sha256, &bytes)? => {
+                        deferred.insert(file.sha256.clone());
+                        continue;
+                    }
                     None => legalflow_pdf::read(&bytes),
                 },
                 Err(_) => Err("Не подтверждено содержимое оригинала в папке дела."),
             };
-            let mut reading = Reading::default();
-            match parsed {
-                Ok(text) => {
-                    reading.text = text;
-                    reading.instruction_version = INSTRUCTIONS;
-                }
-                Err(reason) => reading.retry = Some(reason.into()),
-            }
-            results.insert(file.sha256.clone(), reading);
+            results.insert(file.sha256.clone(), Reading::parsed(parsed));
         }
-        Readings(results)
+        Ok(Readings(results))
     }
 
     pub(super) fn attach(&mut self, results: Readings, count: usize) {

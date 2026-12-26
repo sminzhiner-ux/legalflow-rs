@@ -9,9 +9,12 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+mod analysis;
+
 const DISK: &str = "Проверьте доступ к папке дела и сохранность оригинала.";
 pub(super) const PUBLISHING: &str = "Запись оригинала не подтверждена. Требуется сверка файла.";
 
+#[derive(Clone)]
 struct Batch {
     root: PathBuf,
     generation: u64,
@@ -44,6 +47,49 @@ fn exclusive(db: &Path, wait: bool) -> Result<Option<File>> {
 }
 
 impl Request {
+    /// Возобновляем уже сохранённые оригиналы даже при обрыве IMAP.
+    /// Этот путь сам не загружает файлы и не меняет позицию почты.
+    pub(in crate::cases) fn resume_saved(&mut self, db: &Path, store: &mut Store) -> Result<()> {
+        let Some(runtime) = &self.chat.runtime else {
+            return Ok(());
+        };
+        let Some(_lock) = exclusive(db, false)? else {
+            runtime
+                .queued
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        };
+        let keys = store.case_session()?.keys()?;
+        for link in keys {
+            let tx = store.case_session()?;
+            if !self.chat.can_collect(&tx)? {
+                break;
+            }
+            let Some(case) = Case::read(&tx, &link)? else {
+                continue;
+            };
+            let Some(root) = case.archive.directory.as_ref() else {
+                continue;
+            };
+            if case.mode.is_none()
+                || !case.archive.entries.iter().any(|doc| {
+                    doc.file.is_some() && doc.error.is_none() && doc.pdf.is_none()
+                })
+            {
+                continue;
+            }
+            let batch = Batch {
+                root: root.clone(),
+                count: case.archive.entries.len(),
+                generation: case.archive.generation,
+            };
+            tx.finish()?;
+            self.query = link;
+            self.complete_files(store, &batch, None)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::cases) fn download(
         &self,
         db: &Path,
@@ -201,7 +247,11 @@ impl Request {
             return Ok(json!({"superseded": true}));
         };
         tx.finish()?;
-        let results = snapshot.archive.read_saved(&batch.root, batch.count);
+        let results = snapshot
+            .archive
+            .read_saved(&batch.root, batch.count, |sha, bytes| {
+                analysis::schedule(self, store, batch, &snapshot, sha, bytes)
+            })?;
         let tx = store.case_session()?;
         let Some(mut current) = batch.current(&tx, &self.query)? else {
             return Ok(json!({"superseded": true}));

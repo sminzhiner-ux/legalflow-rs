@@ -76,7 +76,14 @@ fn run(dir: &Path, program: PathBuf, args: &[&str], input: &[u8]) -> io::Result<
     Ok(bytes)
 }
 
-fn extract(data: &[u8]) -> io::Result<Text> {
+pub struct Sections {
+    pub header: Text,
+    pub pages: Vec<(u32, String)>,
+}
+
+type Extracted = (Vec<String>, bool, Vec<(u32, String)>);
+
+fn extract(data: &[u8], first: Option<&mut dyn FnMut(Sections)>) -> io::Result<Text> {
     let poppler = program("LEGALFLOW_PDFTOTEXT", "/usr/bin/pdftotext")?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -111,12 +118,34 @@ fn extract(data: &[u8]) -> io::Result<Text> {
     ] {
         fs::write(dir.join(file), source)?;
     }
+    if let Some(first) = first {
+        let args = ["-I", "-B", "-S", "-X", "utf8", ".", "--sections"];
+        if let Ok(json) = run(dir, python.clone(), &args, &raw)
+            && let Ok((numbers, separate, pages)) = serde_json::from_slice::<Extracted>(&json)
+        {
+            first(Sections {
+                header: Text {
+                    numbers,
+                    separate,
+                    ..Text::default()
+                },
+                pages,
+            });
+        }
+    }
     let json = run(dir, python, &["-I", "-B", "-S", "-X", "utf8", "."], &raw)?;
     Ok(serde_json::from_slice(&json)?)
 }
 
 pub fn read(data: &[u8]) -> Result<Text, &'static str> {
-    extract(data).map_err(|error| match error.kind() {
+    read_with(data, None)
+}
+
+pub fn read_with(
+    data: &[u8],
+    first: Option<&mut dyn FnMut(Sections)>,
+) -> Result<Text, &'static str> {
+    extract(data, first).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => UNAVAILABLE,
         io::ErrorKind::TimedOut => "Истекло время чтения PDF. Сверьте оригинал.",
         _ => FAILED,
