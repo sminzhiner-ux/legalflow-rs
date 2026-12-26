@@ -18,7 +18,7 @@ ORDER = re.compile(
     r"(?P<party>" + "|".join(ROLES) + r")\b\s*[:,-]?\s*(?P<body>.*)"
 )
 NEGATIVE = re.compile(r"\b(?:не требуется|не обязан\w*|просит|просил\w*|отказать|отказано|отклон\w*|вправе|не представлять)\b")
-LIST = re.compile(r":\s*(?:\d+[.)]|$)")
+LIST = re.compile(r":\s*(?:(\d+)([.)])|$)")
 # Только однозначные формы в распорядительной части. Остальные требуют сверки.
 ACTION = re.compile(
     r"(?:(?:представить|предоставить|направить|передать) (?:(?P<recipient>в суд|истцу|ответчику) )?)?"
@@ -85,9 +85,8 @@ def instructions(pages):
     if not anchors:
         return
     start, offset = anchors[0]
-    refused = False
-    numbered = False
-    uncertain = False
+    refusal = pending = None
+    conditional_list = False
     for index in range(start, len(pages)):
         page = pages[index]
         pos = offset if index == start else 0
@@ -96,28 +95,37 @@ def instructions(pages):
             pos = stop.end()
             if not quote:
                 continue
+            # Точка отделяет номер пункта от его текста, скобка остаётся
+            # в том же фрагменте. Различаем основной и вложенный перечни.
+            if re.fullmatch(r"\d+\.", quote):
+                pending = "."
+                continue
+            marker, pending = pending, None
+            if re.match(r"^\d+\)", quote):
+                marker = ")"
             original = " ".join(quote.rstrip(".;!?").split())
-            text = normalize(original)
-            # Номер первого пункта может отделить отказ или просьбу от списка.
-            # Контекст действует и при переходе на следующую страницу.
-            if LIST.search(normalize(quote)):
-                if NEGATIVE.search(text):
-                    refused = True
-                    numbered = bool(re.search(r":\s*\d+\.$", quote))
+            text = re.sub(r"^\d+\)\s*", "", normalize(original))
+            intro = LIST.search(normalize(quote))
+            if intro and NEGATIVE.search(text):
+                refusal = (marker, intro[2])
+                if intro[2] == ".":
+                    pending = "."
+                continue
+            if intro and re.search(r"\b(?:если|в случае|при условии)\b", text):
+                conditional_list = True
+            uncertain = conditional_list
+            if refusal:
+                outer, inner = refusal
+                if marker and not inner:
+                    refusal = (outer, marker)
                     continue
-                elif re.search(r"\b(?:если|в случае|при условии)\b", text):
+                if marker and marker == inner and marker != outer:
+                    continue
+                if marker and marker == outer and marker != inner:
+                    refusal = None
+                else:
+                    # Граница неясна. Не теряем цитату и не подтверждаем дату.
                     uncertain = True
-            if refused:
-                if re.fullmatch(r"\d+\.", quote):
-                    numbered = True
-                    continue
-                if numbered or re.match(r"\d+\)", quote):
-                    numbered = False
-                    continue
-                # Отдельный абзац после списка не считаем продолжением отказа.
-                refused = False
-                uncertain = True
-            text = re.sub(r"^\d+\)\s*", "", text)
             result = classify(text)
             if not result:
                 continue

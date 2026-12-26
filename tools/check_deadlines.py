@@ -45,6 +45,16 @@ def controls():
     assert not recognize(refused)
     extra, = recognize(refused + "\nОбязать ответчика представить отзыв не позднее 28.01.2030.")
     assert extra["role"] == "ответчик" and extra["reason"] and not extra.get("day")
+    for outer, inner in [(".", ")"), (")", ".")]:
+        final = "Предложить истцу представить расчёт не позднее 22.01.2030."
+        nested = (f"1{outer} Отказать в удовлетворении следующих требований истца:\n"
+                  f"1{inner} Обязать ответчика представить отзыв не позднее 25.01.2030;\n"
+                  f"2{inner} Истребовать у истца документы не позднее 24.01.2030.\n"
+                  f"2{outer} {final}")
+        actual, = recognize(nested)
+        assert final in actual["quote"] and str(actual["day"]) == "2030-01-22"
+    unclear = "1. " + refused
+    assert all(r["reason"] and not r.get("day") for r in recognize(unclear))
     assert not recognize(refused.replace("Отказать в удовлетворении следующих требований ответчика",
                                         "Истец просит"))
 
