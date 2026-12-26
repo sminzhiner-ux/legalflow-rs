@@ -1,6 +1,7 @@
-//! Учебный ящик. Данные о проверенной подписи даёт сервер отдельно от письма.
+//! Судебный ящик. Проверку подписи подтверждает доверенный приёмник.
 mod digest;
 mod eml;
+mod imap;
 mod parse;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -107,6 +108,7 @@ pub struct Letter {
 
 pub struct Mailbox {
     root: PathBuf,
+    client: Option<imap::Client>,
     candidates: Vec<Envelope>,
     pending_search: Option<DateTime<Utc>>,
     pub log: Vec<String>,
@@ -153,11 +155,24 @@ impl Mailbox {
 
     pub fn retry(dir: &Path, at: DateTime<Utc>) -> Result<Self> {
         Ok(Self {
+            client: None,
             candidates: Vec::new(),
             pending_search: Some(at),
             root: dir.canonicalize().map_err(|_| UNAVAILABLE)?,
             log: Vec::new(),
         })
+    }
+
+    pub fn imap(dir: &Path, settings: &Path, at: DateTime<Utc>) -> Result<Self> {
+        let mut mailbox = Self::retry(dir, at)?;
+        mailbox.client = Some(imap::Client::connect(settings, at)?);
+        mailbox.pending_search = None;
+        mailbox.log.extend(["EXAMINE".into(), "UID SEARCH".into()]);
+        Ok(mailbox)
+    }
+
+    pub fn stamp(&self) -> &str {
+        self.client.as_ref().map_or("demo", |c| &c.stamp)
     }
 
     fn search(&mut self) -> Result<()> {
@@ -171,6 +186,9 @@ impl Mailbox {
     }
 
     pub fn candidates(&self) -> Vec<u32> {
+        if let Some(client) = &self.client {
+            return client.ids.clone();
+        }
         self.candidates.iter().map(|row| row.uid).collect()
     }
 
@@ -194,6 +212,9 @@ impl Mailbox {
     }
 
     pub fn letter(&mut self, uid: u32) -> Result<Letter> {
+        if let Some(client) = &mut self.client {
+            return Ok(client.open(uid, &mut self.log)?.letter);
+        }
         let at = self.authenticated(uid)?;
         let path = self.root.join(format!("{uid}.eml"));
         match path.symlink_metadata() {
@@ -255,6 +276,10 @@ impl Mailbox {
     /// При занятой очереди отличаем ожидающее вложение от отсутствующего
     /// в учебном ящике. Перед чтением всё равно проверяем само письмо.
     pub fn attachment_present(&self, notice: &Notice) -> bool {
+        if let Some(client) = &self.client {
+            return matches!(notice.original, Original::Embedded { .. })
+                && client.ids.binary_search(&notice.uid).is_ok();
+        }
         let ext = match notice.original {
             Original::Attachment(_) => "pdf",
             Original::Embedded { .. } => "eml",
@@ -269,16 +294,21 @@ impl Mailbox {
     pub fn attachment(&mut self, expected: &Notice) -> Result<Vec<u8>> {
         let uid = expected.uid;
         if let Original::Embedded { name, .. } = &expected.original {
-            let at = self.authenticated(uid)?;
-            let path = self.root.join(format!("{uid}.eml"));
-            let mail = eml::open(&path, uid, at, &mut self.log)?;
+            let mail = if let Some(client) = &mut self.client {
+                client.open(uid, &mut self.log)?
+            } else {
+                let at = self.authenticated(uid)?;
+                let path = self.root.join(format!("{uid}.eml"));
+                eml::open(&path, uid, at, &mut self.log)?
+            };
             if !mail.letter.notices.contains(expected) {
                 return Err(AUTH);
             }
             self.log.push(format!("ATTACHMENT {uid}"));
             return mail.attachment(name);
         }
-        if !matches!(expected.original, Original::Attachment(_))
+        if self.client.is_some()
+            || !matches!(expected.original, Original::Attachment(_))
             || self.letter(uid)?.notices.as_slice() != std::slice::from_ref(expected)
         {
             return Err(AUTH);

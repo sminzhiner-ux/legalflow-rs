@@ -171,6 +171,30 @@ impl CaseSession<'_> {
         delivery::remove_pending(&self.0, &id.key())
     }
 
+    /// Номера UID действуют только внутри одного ящика и одной нумерации.
+    pub fn bind_mailbox(&self, stamp: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO mailbox(id, stamp) VALUES(1, ?1) ON CONFLICT(id) DO NOTHING",
+            [stamp],
+        )?;
+        self.check_mailbox(stamp)
+    }
+
+    pub fn mailbox_stamp(&self) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row("SELECT stamp FROM mailbox WHERE id=1", [], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Повтор загрузки без поиска писем не выбирает ящик за владельца.
+    pub fn check_mailbox(&self, stamp: &str) -> Result<()> {
+        if self.mailbox_stamp()?.as_deref() != Some(stamp) {
+            return Err("Изменились ящик или нумерация писем. Нужна сверка.".into());
+        }
+        Ok(())
+    }
+
     pub fn mail_receipts(&self) -> Result<Vec<(u32, Option<String>)>> {
         let mut stmt = self
             .0

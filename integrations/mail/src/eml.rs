@@ -24,7 +24,7 @@ pub(super) struct Opened {
     message: Message<'static>,
 }
 
-enum Subject {
+pub(super) enum Subject {
     Digest,
     Act(String),
     Accepted(String),
@@ -119,6 +119,29 @@ fn header_filter_never_reads_past_the_blank_line() {
     }
 }
 
+fn parser() -> MessageParser {
+    MessageParser::new()
+        .max_depth(4)
+        .max_parts(64)
+        .max_headers(128)
+        .max_header_size(64 * 1024)
+        .max_encoded_nesting(0)
+}
+
+pub(super) fn verified(mut data: &[u8], authserv: &str) -> Result<Subject> {
+    let head = headers(&mut data)?;
+    let message = parser().parse_headers(&head).ok_or(AUTH)?;
+    let fields = message.headers();
+    let key = "Authentication-Results";
+    if !data.is_empty()
+        || fields.all(key).count() != 1
+        || !super::imap::signed(fields.get(key).ok_or(AUTH)?.raw_value(), authserv)
+    {
+        return Err(AUTH);
+    }
+    identify(&message)
+}
+
 pub(super) fn open(
     path: &Path,
     uid: u32,
@@ -129,16 +152,10 @@ pub(super) fn open(
     if !meta.is_file() || meta.len() > LIMIT {
         return Err(UNAVAILABLE);
     }
-    let parser = MessageParser::new()
-        .max_depth(4)
-        .max_parts(64)
-        .max_headers(128)
-        .max_header_size(64 * 1024)
-        .max_encoded_nesting(0);
     log.push(format!("HEADERS {uid}"));
     let mut file = File::open(path).map_err(|_| UNAVAILABLE)?;
     let mut data = headers(&mut file)?;
-    let subject = identify(&parser.parse_headers(&data).ok_or(AUTH)?)?;
+    let subject = identify(&parser().parse_headers(&data).ok_or(AUTH)?)?;
     log.push(format!("BODY {uid}"));
     file.take(LIMIT + 1 - data.len() as u64)
         .read_to_end(&mut data)
@@ -146,8 +163,17 @@ pub(super) fn open(
     if data.len() as u64 != meta.len() {
         return Err(UNAVAILABLE);
     }
-    let message = parser.parse_owned(data).ok_or(MIME)?;
-    let letter = parse(&message, &subject, uid, at)?;
+    decode(data, uid, at, &subject)
+}
+
+pub(super) fn decode(
+    data: Vec<u8>,
+    uid: u32,
+    at: DateTime<Utc>,
+    subject: &Subject,
+) -> Result<Opened> {
+    let message = parser().parse_owned(data).ok_or(MIME)?;
+    let letter = parse(&message, subject, uid, at)?;
     Ok(Opened { message, letter })
 }
 

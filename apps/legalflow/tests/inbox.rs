@@ -75,6 +75,8 @@ fn a_version_ten_card_can_finish_its_queued_attachment_after_upgrade() {
         let mut db = Store::open(&root.join("db")).unwrap();
         let tx = db.case_session().unwrap();
         tx.put(key, &card.to_string()).unwrap();
+        // Так помечается прежний журнал при переходе на версию 16.
+        tx.bind_mailbox("demo").unwrap();
         tx.record_mail(2, None).unwrap();
         tx.finish().unwrap();
     }

@@ -115,12 +115,50 @@ impl Request {
         if overlaps_archive(&tx, &root)? {
             return Ok(unsafe_path);
         }
+        // Другой процесс может впервые принять почту, пока повтор ждёт
+        // освобождения архива. До привязки не начинаем ни поиск, ни загрузку.
+        if self.action == Action::MailFiles && tx.mailbox_stamp()?.is_none() {
+            return Ok(json!({
+                "warning":"Сначала выполните первый приём почты.",
+                "calls":[], "received":[]
+            }));
+        }
+        let settings = std::env::var_os("LEGALFLOW_IMAP_CONFIG");
+        let imap = settings.as_deref().map(Path::new);
+        if let Some(path) = imap {
+            let config = path.canonicalize()?;
+            if !path.is_absolute()
+                || config.starts_with(&root)
+                || config == db.canonicalize()?
+                || overlaps_archive(&tx, &config)?
+            {
+                return Ok(unsafe_path);
+            }
+        }
         tx.finish()?;
-        let mut mailbox = if self.action == Action::Inbox {
+        let mut mailbox = if let Some(path) = imap {
+            Mailbox::imap(dir, path, self.as_of)?
+        } else if self.action == Action::Inbox {
             Mailbox::examine(dir, self.as_of)?
         } else {
             Mailbox::retry(dir, self.as_of)?
         };
+        let tx = store.case_session()?;
+        if !self.chat.can_collect(&tx)? {
+            return Ok(super::denied());
+        }
+        let binding = if self.action == Action::Inbox {
+            tx.bind_mailbox(mailbox.stamp())
+        } else {
+            tx.check_mailbox(mailbox.stamp())
+        };
+        if binding.is_err() {
+            return Ok(json!({
+                "warning":"Не удалось подтвердить ящик и нумерацию писем. Нужна сверка.",
+                "calls":[], "received":[]
+            }));
+        }
+        tx.finish()?;
         let mut received = Vec::new();
         let mut calls = Vec::new();
         let mut review = Vec::new();
@@ -244,6 +282,7 @@ impl Request {
         results: &mut Vec<Value>,
     ) -> Result<()> {
         let tx = store.case_session()?;
+        tx.bind_mailbox(mailbox.stamp())?;
         let known: BTreeSet<_> = tx.mail_receipts()?.into_iter().map(|r| r.0).collect();
         tx.finish()?;
         let letters: Vec<_> = mailbox
@@ -254,6 +293,10 @@ impl Request {
             .collect();
         // Пока читали письма, другой процесс мог принять то же уведомление.
         let tx = store.case_session()?;
+        if !self.chat.can_collect(&tx)? {
+            return Err("Доступ к почте отозван.".into());
+        }
+        tx.check_mailbox(mailbox.stamp())?;
         let mut processed = BTreeSet::new();
         for (uid, payload) in tx.mail_receipts()? {
             processed.insert(uid);
