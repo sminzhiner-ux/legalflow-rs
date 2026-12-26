@@ -15,7 +15,7 @@ grep -Fq 'Заседание: session | 2 | ' "$kit/examples/2.txt"
 for mode in chat together; do
     sed "s/MODE/$mode/g" dsm/kit/linked.yml > "$kit/$mode.yml"
 done
-cp dsm/kit/check.py tools/{demo_scenario,demo_telegram,demo_ai,demo_ai_service}.py "$kit/input/"
+cp dsm/kit/check.py dsm/check-week.py tools/{demo_scenario,demo_telegram,demo_ai,demo_ai_service}.py "$kit/input/"
 cp "$RUNNER_TEMP/browser-check/browser.json" "$kit/"
 sed "s/RELEASE/$GITHUB_SHA/g" dsm/kit/compose.yml > "$kit/compose.yml"
 cp examples/kad/romashka11.first.demo.html "$kit/examples/initial.html"
