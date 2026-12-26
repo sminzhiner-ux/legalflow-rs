@@ -57,6 +57,15 @@ def main(exe, server, root):
     inspect(dict(hermes, model="changed"))
     call([exe, "ai-test", file, previous], False)
     assert not server.calls
+    token = inspect(hermes)["код"]
+    key.unlink()
+    for bad in (None, "", "bad key", "a" * 8193):
+        if bad is not None:
+            key.write_text(bad)
+        report = call([exe, "ai-test", file, token])
+        assert report["обращений"] == 0 and not server.calls
+        assert report["источник"] == "Программа" and "20300130T080000Z" in report["файл"]
+    key.write_text("fictional-key\n")
 
     for route, path in [
         (hermes, "/p/legalflow/v1/chat/completions"),

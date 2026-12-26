@@ -128,7 +128,9 @@ impl Expected {
         let mut remaining = self.fields.clone();
         for value in &rows[4..rows.len() - 2] {
             let (name, text) = value.split_once(':')?;
-            let pos = remaining.iter().position(|(k, v)| *k == name && v == text)?;
+            let pos = remaining
+                .iter()
+                .position(|(k, v)| *k == name && v == text)?;
             remaining.swap_remove(pos);
         }
         let mut output = String::new();

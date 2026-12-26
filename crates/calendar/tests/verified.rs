@@ -27,8 +27,14 @@ fn only_one_identical_event() {
         ("Лист 2", "Лист 3"),
         ("CLASS:PRIVATE", "CLASS:PUBLIC"),
         ("CLASS:PRIVATE", "URL:https://example.invalid"),
-        ("END:VEVENT", "ORGANIZER:mailto:user@example.invalid\nEND:VEVENT"),
-        ("END:VEVENT", "ATTENDEE:mailto:user@example.invalid\nEND:VEVENT"),
+        (
+            "END:VEVENT",
+            "ORGANIZER:mailto:user@example.invalid\nEND:VEVENT",
+        ),
+        (
+            "END:VEVENT",
+            "ATTENDEE:mailto:user@example.invalid\nEND:VEVENT",
+        ),
         ("END:VEVENT", "BEGIN:VALARM\nEND:VALARM\nEND:VEVENT"),
         ("END:VEVENT", "END:VEVENT\nBEGIN:VEVENT\nEND:VEVENT"),
         ("END:VEVENT", "ATTACH:file:///example\nEND:VEVENT"),

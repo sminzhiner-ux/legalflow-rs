@@ -148,7 +148,8 @@ impl Route {
         Some(Endpoint { url, wire, direct })
     }
 
-    pub fn complete(&self, text: &str) -> Option<Answer> {
+    /// До вызова возвращённой функции передачи в сеть нет.
+    pub fn prepare(&self, text: &str) -> Option<impl FnOnce() -> Option<Answer> + use<>> {
         let route = self.endpoint()?;
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
@@ -183,16 +184,18 @@ impl Route {
             body["tools"] = serde_json::json!([]);
             body["tool_choice"] = serde_json::json!("none");
         }
-        let mut response = post.send(body.to_string().as_bytes()).ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(256 * 1024)
-            .read_to_vec()
-            .ok()?;
-        Some(route.wire.answer(&serde_json::from_slice(&bytes).ok()?))
+        Some(move || {
+            let mut response = post.send(body.to_string().as_bytes()).ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            let bytes = response
+                .body_mut()
+                .with_config()
+                .limit(256 * 1024)
+                .read_to_vec()
+                .ok()?;
+            Some(route.wire.answer(&serde_json::from_slice(&bytes).ok()?))
+        })
     }
 }

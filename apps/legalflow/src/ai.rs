@@ -78,13 +78,15 @@ pub(crate) fn inspect(path: &Path, code: Option<&str>) -> Option<String> {
     }
     .prepare("2030-01-15T06:00:00Z".parse().ok()?)?;
     let start = Instant::now();
-    let result = route.complete(&prompt(&expected));
+    let call = route.prepare(&prompt(&expected));
+    let attempts = usize::from(call.is_some());
+    let result = call.and_then(|send| send());
     let candidate = result
         .as_ref()
         .and_then(|a| a.content.as_deref())
         .and_then(|file| expected.verify(file));
     let output = json!({
-        "подключение":calendar, "обращений":1, "время_мс":start.elapsed().as_millis(),
+        "подключение":calendar, "обращений":attempts, "время_мс":start.elapsed().as_millis(),
         "вход":result.as_ref().and_then(|a| a.input),
         "выход":result.as_ref().and_then(|a| a.output),
         "источник":if candidate.is_some() {"ИИ"} else {"Программа"},
