@@ -24,33 +24,36 @@ class Inbox(socketserver.StreamRequestHandler):
             elif command.startswith(b"LOGIN "):
                 assert command == b'LOGIN study "' + server.password.encode() + b'"'
             elif command == b"EXAMINE INBOX":
-                send(b"* 5 EXISTS\r\n* OK [UIDVALIDITY %d] Id\r\n" % server.validity)
+                send(b"* %d EXISTS\r\n* OK [UIDVALIDITY %d] Id\r\n" % (len(server.messages), server.validity))
             elif command == b'UID SEARCH FROM "guard@arbitr.ru"':
                 send(b"* SEARCH " + b" ".join(str(i).encode() for i in server.messages) + b"\r\n")
             elif command == b"LOGOUT":
                 send(b"* BYE demo\r\n")
                 return
             else:
-                match = re.fullmatch(rb"UID FETCH (\d+) \(UID INTERNALDATE BODY\.PEEK\[(HEADER)?\]\)", command)
+                match = re.fullmatch(rb"UID FETCH (\d+) \(UID INTERNALDATE RFC822.SIZE "
+                                     rb"BODY\.PEEK(?:\[(HEADER)\]<0\.65537>|\[\])\)", command)
                 if not match:
                     server.violations.append("write or unsupported command")
                     return
                 uid = int(match[1])
                 header = bool(match[2])
                 server.calls.append((uid, header))
-                if not header and uid < 17:
+                if not header and (uid < 17 or uid == 29):
                     server.violations.append("unexpected body")
                     return
                 data = server.messages[uid]
+                size = 64 * 1024 * 1024 + 1 if uid == 12 else len(data)
                 if header:
-                    data = data.split(b"\r\n\r\n")[0] + b"\r\n\r\n"
+                    data = (data.split(b"\r\n\r\n")[0] + b"\r\n\r\n")[:65537]
                 elif server.interrupt:
                     return
                 elif server.mismatch:
                     data = data.replace(b"dkim=pass", b"dkim=fail")
-                section = b"HEADER" if header else b""
-                send(b'* %d FETCH (UID %d INTERNALDATE "15-Jan-2030 08:00:00 +0000" BODY[%s] {%d}\r\n'
-                     % (uid - 13, uid, section, len(data)))
+                section = b"BODY[HEADER]<0>" if header else b"BODY[]"
+                at = {13: b"09:03:00", 21: b"09:13:00"}.get(uid, b"08:00:00")
+                send(b'* %d FETCH (UID %d INTERNALDATE "15-Jan-2030 %s +0000" RFC822.SIZE %d %s {%d}\r\n'
+                     % (uid - 10, uid, at, size, section, len(data)))
                 send(data + b")\r\n")
             send(tag + b" OK done\r\n")
 
@@ -81,7 +84,8 @@ def fixture(root):
     proof = b"Authentication-Results: mx.demo; dkim=pass header.d=arbitr.ru\r\n"
     valid = proof + Path("examples/eml/17.eml").read_text(encoding="utf-8").replace("\n", "\r\n").encode()
     ordinary = b"From: guard@arbitr.ru\r\nSubject: Other\r\nContent-Type: text/plain\r\n\r\nPRIVATE-MARKER"
-    server.messages = {14: proof + ordinary, 15: valid.replace(b"dkim=pass", b"dkim=fail"),
+    server.messages = {11: b"X-Long: " + b"a" * 65536 + b"\r\n" + valid, 12: valid, 13: proof + ordinary,
+                       14: proof + ordinary, 15: valid.replace(b"dkim=pass", b"dkim=fail"),
                        16: proof + valid, 17: valid, 18: valid}
     config = {"host": "127.0.0.1", "port": server.server_address[1], "user": "study",
               "password": server.password, "authserv_id": "mx.demo", "strips_inbound_results": True,
@@ -96,6 +100,11 @@ def test(exe, root):
     mail.mkdir()
     source = Path("examples/case.json")
     subprocess.run([exe, "case", source, "--db", db], stdout=subprocess.DEVNULL, check=True)
+    retry = root / "retry.json"
+    retry.write_text(json.dumps({**json.loads(Path("examples/inbox.json").read_text()),
+                                 "as_of": "2030-01-15T07:00:00Z", "action": "mail_files"}))
+    subprocess.run([exe, "case", retry, "--db", db, "--mail-dir", mail],
+                   stdout=subprocess.DEVNULL, check=True)
 
     def tick(minute, connection):
         server.calls.clear()
@@ -116,10 +125,10 @@ def test(exe, root):
     server.interrupt = True
     one = tick(2, settings)
     assert not one["received"] and one["cases"][0]["mail_count"] == 0
-    assert server.calls == [(14, True), (15, True), (16, True), (17, True), (17, False)]
+    assert server.calls == [(i, True) for i in range(11, 18)] + [(17, False)]
     server.interrupt = False
     done = tick(3, settings)
-    assert server.calls == [(17, True), (17, False), (18, True), (18, False)]
+    assert server.calls == [(13, True), (17, True), (17, False), (18, True), (18, False)]
     assert done["cases"][0]["mail_count"] == 1
     assert len(done["received"]) == 1
     files = done["received"][0]["files"]
@@ -143,6 +152,14 @@ def test(exe, root):
     server.messages[20] = server.messages[17]
     assert tick(10, {**settings, "authserv_id": "other.demo"})["warning"] and not server.calls
     assert not tick(11, settings)["received"] and server.calls == [(20, True), (20, False)]
+    for uid in range(21, 29):
+        server.messages[uid] = server.messages[17]
+    server.messages[29] = server.messages[14]
+    assert not tick(12, settings)["received"]
+    expected = [(uid, header) for uid in range(22, 29) for header in (True, False)]
+    assert server.calls == [(21, True)] + expected + [(29, True)]
+    assert not tick(13, settings)["received"] and server.calls == [(21, True), (21, False)]
+    assert not tick(14, settings)["received"] and not server.calls
     assert server.password.encode() not in db.read_bytes()
     server.shutdown()
     server.server_close()

@@ -177,10 +177,16 @@ impl CaseSession<'_> {
             "INSERT INTO mailbox(id, stamp) VALUES(1, ?1) ON CONFLICT(id) DO NOTHING",
             [stamp],
         )?;
-        let saved: String = self
+        self.check_mailbox(stamp)
+    }
+
+    /// Повтор загрузки без поиска писем не выбирает ящик за владельца.
+    pub fn check_mailbox(&self, stamp: &str) -> Result<()> {
+        let saved: Option<String> = self
             .0
-            .query_row("SELECT stamp FROM mailbox WHERE id=1", [], |r| r.get(0))?;
-        if saved != stamp {
+            .query_row("SELECT stamp FROM mailbox WHERE id=1", [], |r| r.get(0))
+            .optional()?;
+        if saved.is_some_and(|s| s != stamp) {
             return Err("Изменились ящик или нумерация писем. Нужна сверка.".into());
         }
         Ok(())

@@ -48,21 +48,23 @@ def ok(reply):
 
 
 def fetch(server, uid, header):
-    section = "HEADER" if header else ""
-    server.limit = 65536 if header else 64 * 1024 * 1024
-    reply = ok(server.uid("FETCH", uid, f"(UID INTERNALDATE BODY.PEEK[{section}])"))
+    section = "[HEADER]<0.65537>" if header else "[]"
+    server.limit = 65537 if header else 64 * 1024 * 1024
+    reply = ok(server.uid("FETCH", uid, f"(UID INTERNALDATE RFC822.SIZE BODY.PEEK{section})"))
     server.limit = 0
     check(server.response("UIDVALIDITY")[1] == [None])
     check(len(reply) == 2 and isinstance(reply[0], tuple))
     (before, data), after = reply
-    marker = f"BODY[{section}] {{{len(data)}}}".encode()
+    label = "BODY[HEADER]<0>" if header else "BODY[]"
+    marker = f"{label} {{{len(data)}}}".encode()
     check(before.endswith(marker))
     line = before[:-len(marker)] + after
-    check(re.fullmatch(rb'[1-9][0-9]* \((?: *(?:UID [0-9]+|INTERNALDATE "[^"]+")){2} *\)', line))
+    check(re.fullmatch(rb'[1-9][0-9]* \((?: *(?:UID [0-9]+|RFC822\.SIZE [0-9]+|INTERNALDATE "[^"]+")){3} *\)', line))
     check(re.findall(rb"UID ([0-9]+)", line) == [uid])
     dates = re.findall(rb'INTERNALDATE "([^"]+)"', line)
-    check(len(dates) == 1)
-    send([len(data), dates[0].decode("ascii")], data)
+    sizes = re.findall(rb'RFC822\.SIZE ([0-9]+)', line)
+    check(len(dates) == 1 and len(sizes) == 1)
+    send([int(uid), header, len(data), dates[0].decode("ascii"), int(sizes[0])], data)
 
 
 def main():

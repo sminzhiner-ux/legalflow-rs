@@ -139,7 +139,12 @@ impl Request {
         if !self.chat.can_collect(&tx)? {
             return Ok(super::denied());
         }
-        if tx.bind_mailbox(mailbox.stamp()).is_err() {
+        let binding = if self.action == Action::Inbox {
+            tx.bind_mailbox(mailbox.stamp())
+        } else {
+            tx.check_mailbox(mailbox.stamp())
+        };
+        if binding.is_err() {
             return Ok(json!({
                 "warning":"Не удалось подтвердить ящик и нумерацию писем. Нужна сверка.",
                 "calls":[], "received":[]
@@ -282,7 +287,7 @@ impl Request {
         if !self.chat.can_collect(&tx)? {
             return Err("Доступ к почте отозван.".into());
         }
-        tx.bind_mailbox(mailbox.stamp())?;
+        tx.check_mailbox(mailbox.stamp())?;
         let mut processed = BTreeSet::new();
         for (uid, payload) in tx.mail_receipts()? {
             processed.insert(uid);

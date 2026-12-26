@@ -1,6 +1,6 @@
 //! Сеанс IMAP живёт один опрос. Сначала запрашиваем только заголовки.
 //! До проверки доверенного результата DKIM и типа уведомления тело недоступно.
-use super::{AUTH, Result, UNAVAILABLE, eml, read};
+use super::{Result, UNAVAILABLE, eml, read};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -26,6 +26,7 @@ pub(super) struct Client {
     pub stamp: String,
     pub ids: Vec<u32>,
     at: DateTime<Utc>,
+    broken: bool,
 }
 
 impl Drop for Client {
@@ -77,6 +78,7 @@ impl Client {
             stamp: String::new(),
             ids: Vec::new(),
             at,
+            broken: false,
         };
         client.send(&serde_json::to_string(&config).map_err(|_| UNAVAILABLE)?)?;
         (client.stamp, client.ids) = client.receive()?;
@@ -104,18 +106,29 @@ impl Client {
         serde_json::from_slice(&data).map_err(|_| UNAVAILABLE)
     }
 
-    fn fetch(&mut self, uid: u32, kind: &str) -> Result<(Vec<u8>, DateTime<Utc>)> {
+    fn fetch(&mut self, uid: u32, header: bool) -> Result<(Vec<u8>, DateTime<Utc>, u64)> {
+        if self.broken {
+            return Err(UNAVAILABLE);
+        }
+        self.broken = true;
+        let kind = if header { "HEADER" } else { "ALL" };
         self.send(&format!("{kind} {uid}"))?;
-        let (size, date): (usize, String) = self.receive()?;
-        let at = DateTime::parse_from_str(date.trim(), "%d-%b-%Y %H:%M:%S %z")
-            .map_err(|_| UNAVAILABLE)?
-            .with_timezone(&Utc);
-        if size > 64 * 1024 * 1024 || at > self.at {
+        let (id, part, size, date, total): (u32, bool, usize, String, u64) = self.receive()?;
+        let limit = if header { 65537 } else { 64 * 1024 * 1024 };
+        if id != uid || part != header || size > limit {
             return Err(UNAVAILABLE);
         }
         let mut data = vec![0; size];
         self.output.read_exact(&mut data).map_err(|_| UNAVAILABLE)?;
-        Ok((data, at))
+        // Ошибка даты одного письма не должна сдвинуть ответ следующего UID.
+        self.broken = false;
+        let at = DateTime::parse_from_str(date.trim(), "%d-%b-%Y %H:%M:%S %z")
+            .map_err(|_| UNAVAILABLE)?
+            .with_timezone(&Utc);
+        if at > self.at || total < size as u64 {
+            return Err(UNAVAILABLE);
+        }
+        Ok((data, at, total))
     }
 
     pub fn open(&mut self, uid: u32, log: &mut Vec<String>) -> Result<eml::Opened> {
@@ -123,11 +136,14 @@ impl Client {
             return Err(UNAVAILABLE);
         }
         log.push(format!("HEADERS {uid}"));
-        let (head, at) = self.fetch(uid, "HEADER")?;
+        let (head, at, total) = self.fetch(uid, true)?;
+        if head.len() > 65536 || total > 64 * 1024 * 1024 {
+            return Err("Превышен размер заголовка или письма. Сверьте его в ящике.");
+        }
         let subject = eml::verified(&head, &self.authserv)?;
         log.push(format!("BODY {uid}"));
-        let (raw, received) = self.fetch(uid, "ALL")?;
-        if at != received || !raw.starts_with(&head) {
+        let (raw, received, size) = self.fetch(uid, false)?;
+        if at != received || total != size || size != raw.len() as u64 || !raw.starts_with(&head) {
             return Err(UNAVAILABLE);
         }
         eml::decode(raw, uid, at, &subject)
