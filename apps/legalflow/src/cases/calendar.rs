@@ -262,6 +262,21 @@ impl File {
         self.target.blocked(store, chat, self.as_of)
     }
 
+    pub(crate) fn current(&self, tx: &CaseSession<'_>, chat: &Chat) -> Result<bool> {
+        let Some(runtime) = &chat.runtime else {
+            return Ok(true);
+        };
+        let now = runtime.now(self.as_of);
+        Ok(runtime.allowed(tx, &self.target, now)?
+            && self
+                .target
+                .event(tx, now)?
+                .and_then(|input| input.event.prepare(self.stamp))
+                .is_some_and(|e| {
+                    e.product == self.expected.product && e.fields == self.expected.fields
+                }))
+    }
+
     /// Повторная проверка в самом конце, после записи попытки выдачи.
     pub(crate) fn checked(&self, store: &mut Store, chat: &Chat) -> Result<Option<String>> {
         let Some(runtime) = &chat.runtime else {

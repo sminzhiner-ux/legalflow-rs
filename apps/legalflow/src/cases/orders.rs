@@ -262,12 +262,18 @@ pub(crate) fn files(
             tx.finish()?;
             continue;
         };
-        tx.finish()?;
-        if file.blocked(store, sender.chat)? {
-            continue;
+        let mut selected = tx;
+        if sender.chat.runtime.is_some() {
+            selected.finish()?;
+            if file.blocked(store, sender.chat)? {
+                continue;
+            }
+            selected = store.case_session()?;
+            if !file.current(&selected, sender.chat)? {
+                continue;
+            }
         }
-        let tx = store.case_session()?;
-        let Some(call) = tx.begin_order_file(
+        let Some(call) = selected.begin_order_file(
             link,
             &ticket,
             &sender.chat.recipient,
@@ -276,7 +282,7 @@ pub(crate) fn files(
         else {
             continue;
         };
-        tx.finish()?;
+        selected.finish()?;
         let Some(file) = file.checked(store, sender.chat)? else {
             store
                 .case_session()?

@@ -220,13 +220,23 @@ impl Sender<'_> {
             tx.finish()?;
             return Ok(true);
         };
-        tx.finish()?;
-        if file.blocked(store, self.chat)? {
-            return Ok(true);
+        let mut selected = tx;
+        if self.chat.runtime.is_some() {
+            selected.finish()?;
+            if file.blocked(store, self.chat)? {
+                return Ok(true);
+            }
+            selected = store.case_session()?;
+            let (latest, pending) = selected.hearing(id)?;
+            if pending.last().is_none_or(|a| a.id != attempt.id)
+                || self.waiting_file(&selected, &latest, &pending)?.is_none()
+                || !file.current(&selected, self.chat)?
+            {
+                return Ok(true);
+            }
         }
-        let tx = store.case_session()?;
-        let call = tx.begin_file(attempt.id, &self.now.to_rfc3339(), &slot.label())?;
-        tx.finish()?;
+        let call = selected.begin_file(attempt.id, &self.now.to_rfc3339(), &slot.label())?;
+        selected.finish()?;
         let Some(file) = file.checked(store, self.chat)? else {
             store.case_session()?.file_reply(call, Outcome::Rejected)?;
             return Ok(true);

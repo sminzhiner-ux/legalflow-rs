@@ -219,7 +219,11 @@ impl State {
         let mut rows = Vec::new();
         let mut file = None;
         let mut call = None;
-        let unavailable = "Сверьте срок по акту. Подтверждённой даты для выдачи сейчас нет.";
+        let unavailable = if blocked {
+            "Сверьте срок по акту. Не удалось подтвердить оригинал."
+        } else {
+            "Сверьте срок по акту. Подтверждённой даты для выдачи сейчас нет."
+        };
         self.pending = None;
         let body = match choice {
             Choice::Page(index, role) => self.page(&case, &orders, *index, role, &mut rows),
@@ -238,7 +242,9 @@ impl State {
                 }
             }
             Choice::File(ticket, key) => {
-                let event = find(ticket).filter(|_| !blocked).and_then(|o| o.event(&case));
+                let event = find(ticket)
+                    .filter(|_| !blocked)
+                    .and_then(|o| o.event(&case));
                 let delivery = tx.order_delivery(link, ticket)?;
                 let waiting = delivery.as_ref().is_some_and(|d| {
                     !d.skipped
@@ -250,7 +256,7 @@ impl State {
                     && waiting
                     && channel.policy.allows(link, true)
                     && authorized(&tx, &req.chat)?;
-                let request = if blocked { unavailable } else { ticket };
+                let request = if event.is_none() { unavailable } else { ticket };
                 if self.used.get(key).is_some_and(|used| used == request) {
                     let lost = delivery.is_some_and(|d| d.text == Some(Outcome::Unknown))
                         && self.awaiting_text.remove(key).is_some();

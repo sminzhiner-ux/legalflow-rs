@@ -194,18 +194,26 @@ def changed_copy(exe, root, ai, chat):
         originals = list((root / "case").rglob("*.pdf"))
         assert originals
         for path in originals:
+            copies[path] = path.read_bytes()
             path.write_bytes(b"changed")
 
+    copies = {}
     with chat.run(exe, root, env):
         chat.tick()
         until(lambda: done(exe, root))
         chat.tick()
         page, = chat.tick("Покажи сроки ответчика")
-        assert not chat.tick(key(page, "В календарь")) and not chat.files
+        save = key(page, "В календарь")
+        assert not chat.tick(save) and not chat.files
         until(lambda: len(ai.calls) == 3 and done(exe, root))
         chat.on_poll = corrupt
         message, = chat.tick()
-        assert "Сверьте срок" in message["text"] and not chat.files
+        assert "Сверьте срок" in message["text"] and "подтвердить оригинал" in message["text"]
+        assert not chat.files
+        for path, original in copies.items():
+            path.write_bytes(original)
+        assert not chat.tick(save) and len(chat.files) == 1 and "20300125" in chat.files[0]
+        assert len(ai.calls) == 3
 
 
 def embedded(exe, root, ai, chat):
