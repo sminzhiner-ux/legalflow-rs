@@ -194,9 +194,15 @@ impl State {
         task: &Task,
         choice: &Choice,
     ) -> Result<()> {
-        let tx = db.case_session()?;
         let link = &task.link;
         let now = channel.at();
+        let blocked = if let Choice::File(ticket, _) = choice {
+            super::super::calendar::Target::order(link, ticket, false)
+                .blocked(db, &req.chat, now)?
+        } else {
+            false
+        };
+        let tx = db.case_session()?;
         let Some(mut case) = Case::read(&tx, link)? else {
             self.pending = None;
             return self.save(tx);
@@ -232,7 +238,7 @@ impl State {
                 }
             }
             Choice::File(ticket, key) => {
-                let event = find(ticket).and_then(|o| o.event(&case));
+                let event = find(ticket).filter(|_| !blocked).and_then(|o| o.event(&case));
                 let delivery = tx.order_delivery(link, ticket)?;
                 let waiting = delivery.as_ref().is_some_and(|d| {
                     !d.skipped
@@ -244,14 +250,15 @@ impl State {
                     && waiting
                     && channel.policy.allows(link, true)
                     && authorized(&tx, &req.chat)?;
-                if self.used.contains_key(key) {
+                let request = if blocked { unavailable } else { ticket };
+                if self.used.get(key).is_some_and(|used| used == request) {
                     let lost = delivery.is_some_and(|d| d.text == Some(Outcome::Unknown))
                         && self.awaiting_text.remove(key).is_some();
                     if !lost {
                         return self.save(tx);
                     }
                 }
-                self.used.insert(key.clone(), ticket.clone());
+                self.used.insert(key.clone(), request.into());
                 if auto {
                     self.awaiting_text.insert(key.clone(), 0);
                     return self.save(tx);
@@ -283,8 +290,9 @@ impl State {
                 && channel.current(link, false)
             {
                 channel.api.file(chat, &file)
-            } else if let Some((index, _)) = call {
+            } else if let Some((index, key)) = call {
                 self.requests[index]["file"] = json!(false);
+                self.used.insert(key.clone(), unavailable.into());
                 self.save(db.case_session()?)?;
                 if channel.current(link, false) && req.can_view(db) {
                     channel.api.text(chat, unavailable, Vec::new())

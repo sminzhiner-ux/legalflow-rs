@@ -31,6 +31,8 @@ pub(crate) struct Job {
     pub at: DateTime<Utc>,
     pub result: Output,
     pub called: bool,
+    #[serde(default)]
+    pub warned: bool,
     pub sent: Option<u64>,
     pub received: Option<u64>,
     pub elapsed_ms: Option<u64>,
@@ -54,6 +56,7 @@ impl Job {
             code: None,
             result: Output::Program,
             called: false,
+            warned: false,
             sent: None,
             received: None,
             elapsed_ms: None,

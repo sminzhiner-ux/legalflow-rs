@@ -356,13 +356,16 @@ impl State {
         id: &Identity,
         key: &str,
     ) -> Result<()> {
+        let target = super::calendar::Target::hearing(id, false);
+        let blocked = target.blocked(db, &req.chat, channel.at())?;
         let tx = db.case_session()?;
         let link = &task.link;
         let case = Case::read(&tx, link)?.ok_or("Дело недоступно")?;
         let (history, attempts) = tx.hearing(id)?;
         let hearing = history.hearing();
         let now = req.as_of;
-        let delayed = case.as_of(now) > now || case.delay(&history, now).is_some();
+        let delayed = blocked || case.as_of(now) > now || case.delay(&history, now).is_some();
+        let missing = "Сверьте заседание по акту. Не удалось подтвердить оригинал.";
         let event = if delayed { None } else { hearing.event(now) };
         let label = if event.is_some() {
             hearing
@@ -371,6 +374,8 @@ impl State {
                 .unwrap_or_default()
         } else if !delayed && hearing.status() == Status::Cancelled {
             "Заседание отменено. Проверьте прежнюю запись в календаре.".into()
+        } else if blocked {
+            missing.into()
         } else {
             "Сейчас нет подтверждённой даты для календаря.".into()
         };
@@ -409,7 +414,6 @@ impl State {
             }
         }
         let file = if let Some(event) = event {
-            let target = super::calendar::Target::hearing(id, false);
             let Some(file) = target.file(&tx, &req.chat, event, now)? else {
                 return self.park(tx, task, key);
             };
@@ -434,6 +438,16 @@ impl State {
                 && channel.current(link, false)
             {
                 channel.api.file(chat, &data)
+            } else if req.can_view(db) && channel.current(link, false) {
+                self.requests[index]["file"] = json!(false);
+                let verify = "Сверьте заседание по карточке. Файл сейчас недоступен.";
+                self.used.insert(key.into(), verify.into());
+                self.save(db.case_session()?)?;
+                if req.can_view(db) && channel.current(link, false) {
+                    channel.api.text(chat, verify, Vec::new())
+                } else {
+                    Outcome::Rejected
+                }
             } else {
                 Outcome::Rejected
             }

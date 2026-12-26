@@ -87,19 +87,12 @@ impl Archive {
                 if report.act_id.as_ref() != Some(&doc.event) {
                     continue;
                 }
-                if let Some(mail) = &doc.mail {
-                    use legalflow_mail::Original;
-                    match &mail.original {
-                        Original::Embedded { sha256, .. } => {
-                            if &doc.file.as_ref()?.sha256 != sha256 {
-                                return None;
-                            }
-                        }
-                        Original::Attachment(_) => {
-                            doc.file.as_ref()?;
-                        }
-                        Original::Link(_) => (),
-                    }
+                // Почта при извлечении сверяет исходную MIME-часть.
+                // Разрешение владельца относится к декодированному файлу.
+                if let Some(mail) = &doc.mail
+                    && !matches!(mail.original, legalflow_mail::Original::Link(_))
+                {
+                    doc.file.as_ref()?;
                 }
                 if let Some(file) = &doc.file {
                     if doc.error.is_some() {

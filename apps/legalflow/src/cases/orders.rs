@@ -262,6 +262,11 @@ pub(crate) fn files(
             tx.finish()?;
             continue;
         };
+        tx.finish()?;
+        if file.blocked(store, sender.chat)? {
+            continue;
+        }
+        let tx = store.case_session()?;
         let Some(call) = tx.begin_order_file(
             link,
             &ticket,

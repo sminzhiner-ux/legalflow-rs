@@ -220,6 +220,11 @@ impl Sender<'_> {
             tx.finish()?;
             return Ok(true);
         };
+        tx.finish()?;
+        if file.blocked(store, self.chat)? {
+            return Ok(true);
+        }
+        let tx = store.case_session()?;
         let call = tx.begin_file(attempt.id, &self.now.to_rfc3339(), &slot.label())?;
         tx.finish()?;
         let Some(file) = file.checked(store, self.chat)? else {

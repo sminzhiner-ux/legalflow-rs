@@ -5,7 +5,7 @@ use crate::ai::registry::{Job, Output, hash};
 use crate::notifications::{Chat, authorized, owner};
 use chrono::{DateTime, Utc};
 use legalflow_calendar::{Event, Expected};
-use legalflow_hearings::{Fact, Identity, Source};
+use legalflow_hearings::Identity;
 use legalflow_storage::{CaseSession, Store};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -141,6 +141,47 @@ impl Target {
         Ok(originals.filter(|files| case.archive.unchanged(files)))
     }
 
+    /// Если основание пропало, кнопку можно повторить после восстановления.
+    /// Автоматическая очередь ждёт, не записывая отказ от имени Telegram.
+    pub(crate) fn blocked(&self, store: &mut Store, chat: &Chat, at: Time) -> Result<bool> {
+        let Some(runtime) = &chat.runtime else {
+            return Ok(false);
+        };
+        let verified = self.verified(store, runtime, runtime.now(at))?;
+        let now = runtime.now(at);
+        let tx = store.case_session()?;
+        if !runtime.allowed(&tx, self, now)? {
+            return Ok(true);
+        }
+        let Some(input) = self.event(&tx, now)? else {
+            return Ok(self.automatic);
+        };
+        if input.independent.is_some() || verified.is_some() && verified == input.originals {
+            return Ok(false);
+        }
+        if self.automatic {
+            let key = input.key()?;
+            if let Some(mut job) = Job::load(&tx, &key)?
+                && !job.warned
+                && let Some(case) = Case::read(&tx, &self.link)?
+            {
+                let kind = match self.which {
+                    Which::Hearing(_) => "Сверьте заседание",
+                    Which::Order(_) => "Сверьте срок",
+                };
+                let warning = format!(
+                    "{}\n{kind} по акту. При выдаче файла не удалось подтвердить оригинал.",
+                    case.heading()
+                );
+                tx.queue_notice(&self.link, Some(&warning))?;
+                job.warned = true;
+                job.save(&tx, &key)?;
+                tx.finish()?;
+            }
+        }
+        Ok(true)
+    }
+
     fn event(&self, tx: &CaseSession<'_>, now: Time) -> Result<Option<Input>> {
         let Some(case) = Case::read(tx, &self.link)? else {
             return Ok(None);
@@ -155,16 +196,10 @@ impl Target {
                     return Ok(None);
                 }
                 let hearing = history.hearing();
-                let slot = hearing.calendar_slot(now);
-                let independent = hearing.selected().is_some()
-                    || hearing.current_facts().any(|(fact, _, source)| {
-                        matches!(source, Source::Kad | Source::Mail)
-                            && matches!(fact, Fact::Scheduled(s) if Some(s) == slot.as_ref())
-                    });
                 (
                     hearing.event(now),
                     case.archive.grounds(&history),
-                    independent,
+                    hearing.without_original(now),
                 )
             }
             Which::Order(ticket) => {
@@ -176,7 +211,7 @@ impl Target {
                     return Ok(None);
                 };
                 let sha = order.key.split_once('.').map(|(s, _)| vec![s.into()]);
-                (order.event(&case), sha, false)
+                (order.event(&case), sha, None)
             }
         };
         Ok(event.map(|event| Input {
@@ -191,7 +226,7 @@ impl Target {
 struct Input {
     proceeding: String,
     originals: Option<Vec<String>>,
-    independent: bool,
+    independent: Option<Event>,
     event: Event,
 }
 
@@ -223,6 +258,10 @@ pub(crate) struct File {
 }
 
 impl File {
+    pub(crate) fn blocked(&self, store: &mut Store, chat: &Chat) -> Result<bool> {
+        self.target.blocked(store, chat, self.as_of)
+    }
+
     /// Повторная проверка в самом конце, после записи попытки выдачи.
     pub(crate) fn checked(&self, store: &mut Store, chat: &Chat) -> Result<Option<String>> {
         let Some(runtime) = &chat.runtime else {
@@ -240,18 +279,17 @@ impl File {
             return Ok(None);
         };
         let unchanged = verified.is_some() && verified == current.originals;
-        if !unchanged && !current.independent {
-            return Ok(None);
-        }
         let (input, expected) = current.data(self.stamp)?;
         if expected.product != self.expected.product || expected.fields != self.expected.fields {
             return Ok(None);
         }
+        if !unchanged {
+            return Ok(current.independent.and_then(|e| e.encode(self.stamp)));
+        }
         if let Some((original, code, order)) = &self.proof {
             let key = current.key()?;
             let mut job = Job::load(&tx, &key)?.ok_or("Задание недоступно")?;
-            if unchanged
-                && *original == input
+            if *original == input
                 && job.input == input
                 && matches!(&job.result, Output::Calendar(saved) if saved == order)
                 && current
@@ -359,7 +397,7 @@ impl Drop for Active {
 impl Session {
     fn reserve(&self) -> Option<Active> {
         self.active
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 8).then_some(n + 1)
             })
             .ok()?;

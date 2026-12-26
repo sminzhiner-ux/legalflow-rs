@@ -102,6 +102,45 @@ fn lifecycle_move_cancel_late_mail_and_reappointment() {
 }
 
 #[test]
+fn missing_original_requires_independent_time_and_room() {
+    let mut h = hearing("b");
+    let at = "2030-01-30T11:00:00";
+    let zone = "Europe/Moscow";
+    h.apply(appointment(3, Source::Mail, at, zone)).unwrap();
+    let mut pdf = appointment(3, Source::ActText, at, zone);
+    if let Decision::Scheduled { room, .. } = &mut pdf.decision {
+        *room = Some("зал 7".into());
+    }
+    h.apply(pdf).unwrap();
+    let scheduled = h.event(now()).unwrap();
+    assert!(scheduled.location.unwrap().contains("зал 7"));
+    let fallback = h.without_original(now()).unwrap();
+    assert_eq!(fallback.location.unwrap(), h.identity().court);
+    assert_eq!(scheduled.sequence, fallback.sequence);
+    assert_eq!(scheduled.key, fallback.key);
+    assert!(!fallback.description.contains("Текст определения"));
+    assert!(fallback.description.contains("Судебная почта"));
+    h.apply(appointment(3, Source::Kad, "2030-01-30T10:00:00", zone))
+        .unwrap();
+    assert!(h.resolved_by_act());
+    assert!(h.without_original(now()).is_none());
+    let edit = legalflow_hearings::Edit {
+        author: "Юрист".into(),
+        act_id: "Акт 3".into(),
+        edited_at: now(),
+        action: legalflow_hearings::Action::Manual {
+            local: "2030-01-30T12:30:00".parse().unwrap(),
+        },
+    };
+    h.revise(3, edit).unwrap();
+    let file = h.without_original(now()).unwrap().encode(now()).unwrap();
+    assert!(file.contains("20300130T093000Z"));
+    assert!(!file.contains("зал 7"));
+    h.dispute_order(3, "Требуется сверка");
+    assert!(h.without_original(now()).is_none());
+}
+
+#[test]
 fn lifecycle_conflict_is_order_independent() {
     let pdf = appointment(1, Source::Pdf, "2030-01-09T14:00:00", "Asia/Yekaterinburg");
     for reports in [[initial(), pdf.clone()], [pdf, initial()]] {

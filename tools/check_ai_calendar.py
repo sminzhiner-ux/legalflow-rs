@@ -1,5 +1,7 @@
 """Служба и личный чат. Независимые воспроизведения одного вымышленного события."""
 from pathlib import Path
+import base64
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -214,7 +216,9 @@ def embedded(exe, root, ai, chat):
     raw = (sample / "11.eml").read_text()
     start = raw.split("--sample-mixed\n", 1)[0]
     body = raw.split("--sample-alt\n", 1)[1].split("Скачать:", 1)[0]
-    pdf = raw.rsplit("--sample-mixed\n", 1)[1]
+    decoded = demo()
+    header = raw.rsplit("--sample-mixed\n", 1)[1].split("\n\n", 1)[0]
+    pdf = header + "\n\n" + base64.encodebytes(decoded).decode() + "--sample-mixed--\n"
     mail = root / "mail"
     letter = f"{start}--sample-mixed\n{body}Документ № a41\nВложение: Запрос.pdf\n--sample-mixed\n{pdf}"
     (mail / "11.eml").write_text(letter)
@@ -224,6 +228,53 @@ def embedded(exe, root, ai, chat):
         assert "30.01.2030" in move["text"] and len(chat.files) == 1
         assert "20300130T080000Z" in chat.files[0] and not by_ai(chat.files[0])
         assert not ai.calls and report(exe, root)["обращений"] == 0
+    (root / "db").rename(root / "unbound")
+    (root / "bound").rename(root / "db")
+    env = settings(exe, root, ai, originals={"only": [hashlib.sha256(decoded).hexdigest()]})
+    with chat.run(exe, root, env):
+        move, = chat.tick()
+        assert "30.01.2030" in move["text"] and not chat.files
+        until(lambda: done(exe, root))
+        assert not chat.tick() and len(chat.files) == len(ai.calls) == 1
+        assert "20300130T080000Z" in chat.files[0] and by_ai(chat.files[0])
+
+
+def lost_basis(exe, root, ai, chat):
+    env = settings(exe, root, ai)
+    mail = root / "mail" / "2.txt"
+    mail.write_text(mail.read_text().replace("30.01.2030 11:00", "30.01.2030 10:00"))
+    copies = {}
+
+    def lose():
+        for path in (root / "case").rglob("*.pdf"):
+            copies[path] = path.read_bytes()
+            path.write_bytes(b"changed")
+        assert copies
+
+    def attempts():
+        with sqlite3.connect(root / "db") as db:
+            return db.execute("SELECT (SELECT count(*) FROM file_calls) + (SELECT count(*) FROM order_calls)").fetchone()[0]
+
+    with chat.run(exe, root, env):
+        move, = chat.tick()
+        until(lambda: len(ai.calls) == 2 and done(exe, root))
+        chat.on_poll = lose
+        messages = list(chat.tick())
+        assert not chat.files and attempts() == 0
+        for day in ("22", "30"):
+            messages.extend(chat.tick(key(move, "В календарь · " + day + ".01")))
+            assert not chat.files and attempts() == 0
+        assert any("Сверьте заседание" in m["text"] for m in messages)
+        assert any("Сверьте срок" in m["text"] for m in messages)
+        assert not chat.tick() and not chat.files and attempts() == 0
+    with chat.run(exe, root, env):
+        assert not chat.tick() and not chat.files and attempts() == 0
+        for path, original in copies.items():
+            path.write_bytes(original)
+        assert not chat.tick() and len(chat.files) == 2
+        assert any("20300130T080000Z" in f for f in chat.files)
+        assert not chat.tick() and not chat.files and attempts() == 2
+        assert len(ai.calls) == 2
 
 
 def cancel(root):
@@ -304,7 +355,7 @@ def change(exe, root, ai, chat, option):
 
 
 if __name__ == "__main__":
-    cases = [(success,), (independent,), (busy,), (revoke_on_commit,), (changed_copy,), (embedded,)]
+    cases = [(success,), (independent,), (busy,), (revoke_on_commit,), (changed_copy,), (embedded,), (lost_basis,)]
     cases += [(refusal, mode) for mode in ("error", "delay", "extra")]
     cases += [(denied, mode) for mode in ("cloud", "document", "off", "route")]
     cases += [(change, mode) for mode in ("cancel", "access", "revoke", "restart", "manual")]
