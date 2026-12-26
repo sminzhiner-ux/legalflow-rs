@@ -7,7 +7,8 @@ fn ai_jobs_upgrade_and_rollback() -> Result<(), Box<dyn std::error::Error>> {
     let path = temp.path().join("service");
     let mut db = Store::open(&path)?;
     let tx = db.case_session()?;
-    tx.put("case", "original")?;
+    let original = r#"{"title":"Учебное дело","original":true}"#;
+    tx.put("case", original)?;
     tx.queue_notice("case", Some("Отмена"))?;
     tx.finish()?;
     drop(db);
@@ -21,7 +22,7 @@ fn ai_jobs_upgrade_and_rollback() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut db = Store::open(&path)?;
     let tx = db.case_session()?;
-    assert_eq!(tx.load("case")?.as_deref(), Some("original"));
+    assert_eq!(tx.load("case")?.as_deref(), Some(original));
     assert_eq!(tx.notices("case")?.len(), 1);
     tx.save_ai_job("version", "pending")?;
     drop(tx);

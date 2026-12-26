@@ -298,10 +298,11 @@ impl State {
                 channel.api.file(chat, &file)
             } else if let Some((index, key)) = call {
                 self.requests[index]["file"] = json!(false);
-                self.used.insert(key.clone(), unavailable.into());
+                let verify = "Сверьте срок по акту. Оригинал или дата не подтверждены.";
+                self.used.insert(key.clone(), verify.into());
                 self.save(db.case_session()?)?;
-                if channel.current(link, false) && req.can_view(db) {
-                    channel.api.text(chat, unavailable, Vec::new())
+                if req.can_view(db) && channel.current(link, false) {
+                    channel.api.text(chat, verify, Vec::new())
                 } else {
                     Outcome::Rejected
                 }
