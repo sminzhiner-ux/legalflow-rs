@@ -34,6 +34,8 @@ pub struct Context {
 pub struct Chat {
     #[serde(skip)]
     pub network: bool,
+    #[serde(skip)]
+    pub deferred_order: Option<String>,
     pub recipient: String,
     confirmed_private_chat: bool,
     access: bool,

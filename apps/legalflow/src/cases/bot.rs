@@ -523,9 +523,8 @@ impl Channel {
         if self.commands(&mut db, &req, &mut state, stop).is_err() {
             eprintln!("Команда отложена. Проверьте доступ и сведения дела.");
         }
-        // Сброс pending в памяти мог опередить ошибку записи в SQLite.
-        // Учитываем только зафиксированный результат обработки нажатия.
-        let pending = State::load(&db.case_session()?)?.pending;
+        // Могла сорваться первая запись нажатия или сброс уже записанного.
+        let pending = state.pending.or(State::load(&db.case_session()?)?.pending);
         req.network = Some(self.clone());
         let links = db.case_session()?.keys()?;
         for link in links {
@@ -534,15 +533,15 @@ impl Channel {
             }
             if self.current(&link, true) {
                 req.as_of = self.at();
-                // До обработки отложенного нажатия не обгоняем его повтором
-                // файла по этой карточке. Независимые дела продолжают работу.
-                if let Some(task) = &pending
-                    && task.link == link
-                    && let Command::Deadlines(choice) = &task.command
-                    && choice.affects_delivery()
-                {
-                    continue;
-                }
+                // Задерживаем только затронутое вложение, в том числе при
+                // отказе Telegram. Отмену заседания передаём немедленно.
+                req.chat.deferred_order = match &pending {
+                    Some(Task {
+                        link: card,
+                        command: Command::Deadlines(choice),
+                    }) if card == &link => choice.deferred(),
+                    _ => None,
+                };
                 let mut view = json!({"link":link});
                 if req.dispatch(&mut db, &mut view, &mut Vec::new()).is_err() {
                     eprintln!("Проверьте очередь доставки дела.");

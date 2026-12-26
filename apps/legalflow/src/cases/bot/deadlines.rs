@@ -28,8 +28,11 @@ pub(super) enum Choice {
 }
 
 impl Choice {
-    pub(super) fn affects_delivery(&self) -> bool {
-        matches!(self, Self::File(..) | Self::Hidden(_, true))
+    pub(super) fn deferred(&self) -> Option<String> {
+        match self {
+            Self::File(ticket, _) | Self::Hidden(ticket, true) => Some(ticket.clone()),
+            _ => None,
+        }
     }
 
     pub(super) fn file_request(&self, key: &str) -> Option<Command> {

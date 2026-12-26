@@ -227,6 +227,7 @@ pub(crate) fn files(
     for order in case.orders(sender.now) {
         let ticket = order.ticket();
         if order.visible()
+            && sender.chat.deferred_order.as_ref() != Some(&ticket)
             && order.source.day.is_some()
             && let Some(d) = tx.order_delivery(link, &ticket)?
             && !d.skipped

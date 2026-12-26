@@ -111,7 +111,7 @@ def uncertain(exe, root):
         assert "Скрыть" not in str(page) and "В календарь" not in str(page)
 
 
-def interrupted(exe, root):
+def interrupted(exe, root, initial=False):
     prepare(exe, root)
     with telegram() as chat, chat.run(exe, root):
         chat.reject = "20300122"
@@ -119,18 +119,42 @@ def interrupted(exe, root):
         save = key(move, "В календарь · 22.01")
         sql = sqlite3.connect(root / "db")
         with sql:
-            sql.executescript("""
+            old, new = ("null", "object") if initial else ("object", "null")
+            sql.executescript(f"""
                 CREATE TRIGGER interrupted BEFORE UPDATE ON telegram
-                WHEN json_type(OLD.state,'$.pending')='object' AND json_type(NEW.state,'$.pending')='null'
+                WHEN json_type(OLD.state,'$.pending')='{old}' AND json_type(NEW.state,'$.pending')='{new}'
                 BEGIN SELECT RAISE(ABORT,'stop'); END;""")
         assert not chat.tick(save) and not chat.files
         with sql:
             state, = sql.execute("SELECT state FROM telegram").fetchone()
-            assert json.loads(state)["pending"]
+            assert (json.loads(state)["pending"] is None) == initial
             sql.execute("DROP TRIGGER interrupted")
         sql.close()
         assert not chat.tick() and len(chat.files) == 1 and "20300122" in chat.files[0]
         assert not chat.tick() and not chat.files
+
+
+def refusal(exe, root):
+    prepare(exe, root)
+    with telegram() as chat, chat.run(exe, root):
+        chat.tick()
+        page, = chat.tick("Покажи сроки ответчика")
+        save = key(page, "В календарь")
+        chat.reject = "20300125"
+        assert not chat.tick(save) and not chat.files and chat.reject is None
+        mail = root / "mail"
+        items = json.loads((mail / "inbox.json").read_text())
+        items.append(dict(items[1], uid=4, received_at="2030-01-15T10:01:00Z"))
+        (mail / "inbox.json").write_text(json.dumps(items))
+        shutil.copyfile(mail / "2.headers", mail / "4.headers")
+        cancel = (mail / "2.txt").read_text().replace("a41", "a42").replace("об отложении", "об отмене")
+        (mail / "4.txt").write_text(cancel.replace("3 | 30.01.2030 11:00 | Europe/Moscow | зал 7", "4 | отменено"))
+        chat.reject = "20300125"
+        messages = chat.tick(at="2030-01-15T10:02:00Z")
+        assert any("отменено" in m["text"].lower() for m in messages)
+        assert not chat.files and chat.reject is None
+        assert not chat.tick(at="2030-01-15T10:03:00Z")
+        assert len(chat.files) == 1 and "20300125" in chat.files[0]
 
 
 def separate(exe, root):
@@ -159,6 +183,8 @@ def separate(exe, root):
 
 
 if __name__ == "__main__":
-    for scenario in (check, delayed, uncertain, separate, interrupted):
+    for scenario in (check, delayed, uncertain, separate, interrupted, refusal):
         with tempfile.TemporaryDirectory() as temp:
             scenario(sys.argv[1], Path(temp))
+    with tempfile.TemporaryDirectory() as temp:
+        interrupted(sys.argv[1], Path(temp), initial=True)
