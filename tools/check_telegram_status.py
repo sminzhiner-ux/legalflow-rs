@@ -197,6 +197,10 @@ def elapsed(exe, root, chat):
     with chat.run(exe, root, env):
         chat.reject = "КАД на паузе"
         assert not chat.tick(at=at(0)) and chat.reject is None
+    with sqlite3.connect(root / "db") as db:
+        body, = db.execute("SELECT body FROM notices WHERE card='' AND pending=1").fetchone()
+        assert json.loads(body) == {"Pause": at(0)}
+        db.execute("PRAGMA user_version=22")
     del kad["retry_after_503"]
     (root / "source").write_text(json.dumps(source))
     del grants[LINK.replace("first", "z7")]

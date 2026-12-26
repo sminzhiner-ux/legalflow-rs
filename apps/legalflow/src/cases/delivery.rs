@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 #[derive(Serialize, Deserialize)]
 pub(super) enum Alert {
     Pause(String),
-    Temporary(String),
     Elapsed(String),
 }
 
@@ -106,13 +105,7 @@ impl Request {
         if let Some(start) = tx.paused_since()?
             && !tx.take_alerts()?.is_empty()
         {
-            let pause = super::recovery::Recovery::load(&tx)?;
-            let alert = if pause.and_then(|p| p.automatic_retry()).is_some() {
-                Alert::Temporary(start)
-            } else {
-                Alert::Pause(start)
-            };
-            tx.queue_notice("", Some(&serde_json::to_string(&alert)?))?;
+            tx.queue_notice("", Some(&serde_json::to_string(&Alert::Pause(start))?))?;
         }
         let jobs = tx.notices("")?;
         tx.finish()?;
@@ -128,18 +121,18 @@ impl Request {
             let data = notice.body.ok_or("Нет текста предупреждения")?;
             let elapsed = "Срок ожидания КАД истёк. Запросите «Проверки» для сверки пропусков.";
             let body = match serde_json::from_str(&data)? {
-                // Отказ в доставке до истечения срока. Даже если уже прошёл
-                // очередной обход, оставляем одно предупреждение без старых чисел.
-                Alert::Temporary(start) if tx.paused_since()?.as_ref() != Some(&start) => {
-                    elapsed.into()
+                Alert::Pause(start) if tx.paused_since()?.as_ref() == Some(&start) => {
+                    self.pause_notice(&tx)?
                 }
-                Alert::Pause(start) | Alert::Temporary(start) => {
-                    if tx.paused_since()?.as_ref() != Some(&start) {
+                // В том числе при отказе Telegram до обновления с версии 22.
+                // Сверяем завершённый перерыв по идентификатору самой попытки.
+                Alert::Pause(start) => {
+                    if !super::recovery::Recovery::expired(&tx, &start)? {
                         tx.dismiss(job.id)?;
                         tx.finish()?;
                         continue;
                     }
-                    self.pause_notice(&tx)?
+                    elapsed.into()
                 }
                 // В старом тексте могут быть числа по уже отозванным делам.
                 Alert::Elapsed(_) if self.chat.network => elapsed.into(),

@@ -79,6 +79,14 @@ impl Recovery {
             .transpose()?)
     }
 
+    pub(super) fn expired(tx: &CaseSession<'_>, started: &str) -> Result<bool> {
+        let Some(data) = tx.closed_recovery(started)? else {
+            return Ok(false);
+        };
+        let saved: Self = serde_json::from_str(&data)?;
+        Ok(saved.automatic_retry().is_some())
+    }
+
     pub(super) fn status(&self, count: usize) -> Value {
         json!({"stage": self.stage, "reason": self.reason, "retry_at": self.retry_at,
             "remaining": count, "temporary": self.temporary})
