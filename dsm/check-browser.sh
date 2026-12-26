@@ -25,6 +25,12 @@ docker inspect browser | jq -e '.[0] | .HostConfig.NetworkMode == "none" and
     .HostConfig.ReadonlyRootfs and .Config.User == "65532:65532" and
     ([.Mounts[] | select(.Type != "tmpfs") | .Destination] == ["/run/kad"])'
 docker exec browser sh -ec 'test ! -e /private && test ! -e /input && test ! -e /var/run/docker.sock'
+# Пустая страница позволяет отличить ошибку запуска песочницы от ошибки разбора карточки.
+timeout 50 docker exec browser sh -ec '
+    export HOME="$(mktemp -d)"
+    cd "$HOME"
+    chromium --headless --dump-dom --user-data-dir=profile about:blank | grep -q "<html>"
+'
 run_app() {
     docker run -i --rm "${common[@]}" -v "$tmp/exchange:/run/kad:ro" \
         -v "$tmp/input:/input:ro" -v "$tmp/private:/private" \
@@ -35,7 +41,8 @@ socket=(-e LEGALFLOW_KAD_SOCKET=/run/kad/render.sock)
 pages=(-e LEGALFLOW_KAD_PAGES=/input)
 settings=("${socket[@]}" "${pages[@]}")
 run_app case /input/open.json --db /private/db --kad-pages /input |
-    jq -e '.kad_count == 40 and .plan[0].start == "2030-01-28T08:00:00Z"'
+    jq -e 'if .kad_count == 40 and .plan[0].start == "2030-01-28T08:00:00Z" then true
+        else {kad_count, plan, gap} | error(tostring) end'
 page=romashka11.first.demo.html
 echo '<form id="confirm"></form>' > "$tmp/input/$page"
 tick() {

@@ -111,7 +111,8 @@ jobs:
   dsm:
     needs: architecture
     name: DSM / Linux amd64
-    runs-on: ubuntu-latest
+    # Как и в проверке Chromium, нужны пространства имён для его песочницы.
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
