@@ -1,5 +1,6 @@
 """Закрытый учебный ящик. Без приёма SMTP, свободного текста и внешних адресов."""
 import imaplib
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ import time
 DATA = Path("/data")
 CONFIG = Path("/config/imap.json")
 BOX = DATA / "Maildir"
+STUDY_CLOCK = os.environ.get("STUDY_CLOCK") == "1"
+RECEIPT = datetime(2030, 1, 15, 10, 0, 30, tzinfo=timezone.utc).timestamp()
 
 
 def initialize():
@@ -50,6 +53,8 @@ def deliver(name):
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
+    if STUDY_CLOCK:
+        os.utime(tmp, (RECEIPT, RECEIPT))
     flags = "S" if name == "ordinary" else "F" if name == "move" else ""
     tmp.rename(BOX / "cur" / (filename + ":2," + flags))
 
@@ -73,8 +78,10 @@ def inspect():
             raise ValueError
         records = {}
         for uid in uids:
-            status, reply = server.uid("FETCH", uid, "(UID FLAGS RFC822.SIZE)")
+            status, reply = server.uid("FETCH", uid, "(UID FLAGS RFC822.SIZE INTERNALDATE)")
             if status != "OK" or len(reply) != 1:
+                raise ValueError
+            if STUDY_CLOCK and time.mktime(imaplib.Internaldate2tuple(reply[0])) != RECEIPT:
                 raise ValueError
             flags = sorted(x.decode() for x in imaplib.ParseFlags(reply[0]) if x != b"\\Recent")
             records[int(uid)] = flags

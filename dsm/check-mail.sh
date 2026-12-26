@@ -11,7 +11,7 @@ net=mail-trial
 docker network create --internal "$net"
 finish() {
     if docker inspect study-mail >/dev/null 2>&1; then
-        docker logs study-mail
+        docker logs study-mail 2>&1 | grep -oE 'Fatal:|Error:|Warning:' | sort | uniq -c || true
         docker rm -f study-mail
     fi
     docker network rm "$net"
@@ -21,10 +21,10 @@ common=(--read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit
     --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m)
 network=(--network "$net" "${common[@]}")
 mailbox() {
-    docker run --rm --network none "${common[@]}" -v "$tmp/data:/data" legalflow:inbox "$1"
+    docker run --rm --network none "${common[@]}" -e STUDY_CLOCK=1 -v "$tmp/data:/data" legalflow:inbox "$1"
 }
 status() {
-    docker run --rm "${network[@]}" -v "$tmp/config:/config:ro" legalflow:inbox status
+    docker run --rm "${network[@]}" -e STUDY_CLOCK=1 -v "$tmp/config:/config:ro" legalflow:inbox status
 }
 ready() {
     for n in {1..15}; do
@@ -79,9 +79,13 @@ for kind in move orders; do
     ready
     cmp "$tmp/before" "$tmp/state"
     service 2
-    jq -e --slurpfile inbox "$tmp/before" '
+    jq -e --slurpfile inbox "$tmp/before" --arg kind "$kind" '
         ($inbox[0].messages|to_entries[]|select(.value==["\\Seen"])|.key) as $uid |
-        (.mail_log|index("HEADERS "+$uid))!=null and (.mail_log|index("BODY "+$uid))==null
+        (.mail_log|index("HEADERS "+$uid))!=null and (.mail_log|index("BODY "+$uid))==null and
+        (.mail_results|map(.uid|tostring)|sort)==($inbox[0].messages|keys|sort) and
+        ([.mail_results[]|select((.uid|tostring)!=$uid)|select(.status=="Полностью" and (.accepted|length)==1)
+          |.accepted[0]|[.event,.result]]|sort)==
+        (if $kind=="move" then [["a41","Добавлено"],["a41","Повтор письма"]] else [["a41","Добавлено"]] end)
     ' "$tmp/check"
     jq -e --slurpfile start "$tmp/start" --arg kind "$kind" '
         def field($name): split("\r\n") | map(select(startswith($name))) | first;
@@ -96,7 +100,9 @@ for kind in move orders; do
         then true else {warning, calls, review, mail_log, events:(.received|length)}|error(tostring) end' "$tmp/check"
     test "$(sudo find "$tmp/private/archive" -type f -iname '*.pdf' | wc -l)" = 1
     service 3
-    jq -e '.received==[] and .cases[0].mail_success=="2030-01-15T10:03:00Z"' "$tmp/check"
+    jq -e '.received==[] and .mail_results==[] and .mail_log==["EXAMINE","UID SEARCH"] and
+        .cases[0].mail_count==1 and .cases[0].mail_success=="2030-01-15T10:03:00Z"' "$tmp/check"
+    test "$(sudo find "$tmp/private/archive" -type f -iname '*.pdf' | wc -l)" = 1
     status > "$tmp/after"
     cmp "$tmp/before" "$tmp/after"
     docker rm -f study-mail
