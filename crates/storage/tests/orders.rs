@@ -8,7 +8,7 @@ fn order_upgrade_rolls_back() -> Result<(), Box<dyn std::error::Error>> {
     let mut store = Store::open(&path)?;
     let tx = store.case_session()?;
     tx.queue_notice("card", Some("Старая новость"))?;
-    tx.put("card", "сохранённое поручение")?;
+    tx.put("card", "[17]")?;
     tx.finish()?;
     drop(store);
     let sql = Connection::open(&path)?;
@@ -26,7 +26,7 @@ fn order_upgrade_rolls_back() -> Result<(), Box<dyn std::error::Error>> {
     for _ in 0..2 {
         let mut db = Store::open(&path)?;
         let tx = db.case_session()?;
-        assert_eq!(tx.load("card")?.as_deref(), Some("сохранённое поручение"));
+        assert_eq!(tx.load("card")?.as_deref(), Some("[17]"));
         assert!(tx.notices("card")?[0].event.is_none());
         tx.queue_order("card", "ticket", false)?;
         let delivery = tx.order_delivery("card", "ticket")?.unwrap();

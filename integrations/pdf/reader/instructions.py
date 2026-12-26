@@ -86,7 +86,7 @@ def instructions(pages):
         return
     start, offset = anchors[0]
     refusal = pending = None
-    conditional_list = False
+    conditional_list = None
     for index in range(start, len(pages)):
         page = pages[index]
         pos = offset if index == start else 0
@@ -113,9 +113,15 @@ def instructions(pages):
                 if intro[2] == ".":
                     pending = "."
                 continue
+            if conditional_list:
+                outer, inner = conditional_list
+                if marker and not inner:
+                    conditional_list = (outer, marker)
+                elif marker and marker == outer and marker != inner:
+                    conditional_list = None
             if intro and re.search(r"\b(?:если|в случае|при условии|требован\w*|просьб\w*)\b", text):
-                conditional_list = True
-            uncertain = conditional_list
+                conditional_list = (marker, intro[2])
+            uncertain = bool(conditional_list)
             if refusal:
                 outer, inner = refusal
                 if marker and not inner:

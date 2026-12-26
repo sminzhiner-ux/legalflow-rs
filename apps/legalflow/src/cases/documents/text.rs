@@ -12,6 +12,8 @@ use std::path::Path;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Reading {
+    #[serde(default)]
+    instruction_version: u8,
     #[serde(flatten)]
     pub(super) text: Text,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -22,6 +24,14 @@ pub(super) struct Reading {
     review: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry: Option<String>,
+}
+
+const INSTRUCTIONS: u8 = 1;
+
+impl Reading {
+    pub(super) fn old_orders(&self) -> bool {
+        self.instruction_version != INSTRUCTIONS && !self.text.instructions.is_empty()
+    }
 }
 
 pub(super) struct Readings(BTreeMap<String, Reading>);
@@ -74,6 +84,7 @@ impl Archive {
             if let (Some(file), Some(pdf)) = (&doc.file, &doc.pdf)
                 && doc.error.is_none()
                 && pdf.retry.is_none()
+                && pdf.instruction_version == INSTRUCTIONS
             {
                 cache.insert(file.sha256.clone(), pdf.text.clone());
             }
@@ -83,7 +94,12 @@ impl Archive {
             let Some(file) = &doc.file else {
                 continue;
             };
-            if doc.error.is_some() || doc.pdf.as_ref().is_some_and(|p| p.retry.is_none()) {
+            if doc.error.is_some()
+                || doc
+                    .pdf
+                    .as_ref()
+                    .is_some_and(|p| p.retry.is_none() && !p.old_orders())
+            {
                 continue;
             }
             if results.contains_key(&file.sha256) {
@@ -98,7 +114,10 @@ impl Archive {
             };
             let mut reading = Reading::default();
             match parsed {
-                Ok(text) => reading.text = text,
+                Ok(text) => {
+                    reading.text = text;
+                    reading.instruction_version = INSTRUCTIONS;
+                }
                 Err(reason) => reading.retry = Some(reason.into()),
             }
             results.insert(file.sha256.clone(), reading);
@@ -109,11 +128,21 @@ impl Archive {
     pub(super) fn attach(&mut self, results: Readings, count: usize) {
         for doc in &mut self.entries[..count] {
             if doc.error.is_none()
-                && doc.pdf.as_ref().is_none_or(|p| p.retry.is_some())
                 && let Some(file) = &doc.file
                 && let Some(reading) = results.0.get(&file.sha256)
             {
-                doc.pdf = Some(reading.clone());
+                if let Some(old) = &mut doc.pdf
+                    && old.old_orders()
+                {
+                    // Обновляем только извлечение поручений, не меняя уже
+                    // принятые сведения о заседании и решения юриста.
+                    if reading.retry.is_none() && reading.text.warning.is_none() {
+                        old.text.instructions.clone_from(&reading.text.instructions);
+                        old.instruction_version = INSTRUCTIONS;
+                    }
+                } else if doc.pdf.as_ref().is_none_or(|p| p.retry.is_some()) {
+                    doc.pdf = Some(reading.clone());
+                }
             }
         }
     }

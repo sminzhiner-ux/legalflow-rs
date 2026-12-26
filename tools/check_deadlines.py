@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -57,6 +58,9 @@ def controls():
                   f"2{outer} {final}")
         actual, = recognize(nested)
         assert final in actual["quote"] and str(actual["day"]) == "2030-01-22"
+        clauses = recognize(nested.replace("Отказать в удовлетворении следующих требований",
+                                           "Удовлетворить следующие требования"))
+        assert final in clauses[-1]["quote"] and str(clauses[-1]["day"]) == "2030-01-22"
     unclear = "1. " + refused
     review = recognize(unclear)
     assert len(review) == 2 and all(r["reason"] and not r.get("day") for r in review)
@@ -82,7 +86,7 @@ def check(exe, root, pdf, *, legacy=None, reply="accepted", extra=False):
         (mail / "inbox.json").write_text(json.dumps(items))
         shutil.copyfile(mail / "2.headers", mail / "4.headers")
         letter = (mail / "2.txt").read_text().replace("a41", "a42")
-        letter = letter.replace("Определение об отложении", "Заявление об ознакомлении")
+        letter = letter.replace("Определение об отложении", "Определение об ознакомлении")
         lines = [line for line in letter.splitlines() if not line.startswith("Заседание:")]
         (mail / "4.txt").write_text("\n".join(lines) + "\n")
 
@@ -155,17 +159,50 @@ def main(exe, root):
     (root / "later").write_text(json.dumps(later))
     report = json.loads(subprocess.check_output([exe, "case", root / "later", "--db", root / "db",
                                                   "--mail-dir", mail]))
-    assert any("отменено" in message["text"] for message in report["received"])
+    assert any("отменено" in message["text"].lower() for message in report["received"])
     assert not report["cases"][0]["plan"] and report["cases"][0]["deadlines"] == case["deadlines"]
     assert not files(report)
 
 
+def upgrade(exe, root, refused):
+    clauses = ["В удовлетворении следующих требований ответчика:",
+               "1. Обязать истца представить расчёт не позднее 22.01.2030;",
+               "2. Истребовать у истца документы",
+               "не позднее 25.01.2030 - отказать."]
+    pdf = demo(clauses=clauses) if refused else demo(deadlines=True)
+    check(exe, root, pdf, reply="text_lost")
+    # Воспроизводим содержимое версии 17 на двух записях одного оригинала.
+    db = sqlite3.connect(root / "db")
+    with db:
+        payload, = db.execute("SELECT payload FROM cases").fetchone()
+        case = json.loads(payload)
+        copies = [e["pdf"] for e in case["archive"]["entries"] if e.get("pdf")]
+        assert len(copies) == 2
+        for old in copies:
+            old.pop("instruction_version")
+            if refused:
+                old["instructions"] = [dict(page=2, quote=clauses[1][3:], role="истец",
+                                            action="представить расчёт", day="2030-01-22")]
+        db.execute("UPDATE cases SET payload=?", (json.dumps(case),))
+        db.executescript("DROP TABLE order_calls; DROP TABLE order_notices;"
+                         "ALTER TABLE notices DROP COLUMN event; PRAGMA user_version=17;")
+    db.close()
+    args = [exe, "case", "examples/inbox.json", "--db", root / "db", "--mail-dir", root / "mail"]
+    read = json.loads(subprocess.check_output(args))
+    assert len(deadlines(read)) == (0 if refused else 1)
+    assert len(read["cases"][0]["orders"]) == (0 if refused else 2)
+    assert not json.loads(subprocess.check_output(args))["received"]
+
+
 def exceptions(exe):
+    for refused in (True, False):
+        with tempfile.TemporaryDirectory() as tmp:
+            upgrade(exe, Path(tmp), refused)
     for reply in ("accepted", "lost"):
         with tempfile.TemporaryDirectory() as tmp:
             _, result, _ = check(exe, Path(tmp), demo(deadlines=True), reply=reply, extra=True)
             extra, moved = result["received"]
-            assert "Заявление об ознакомлении" in extra["text"] and not extra["files"]
+            assert "Определение об ознакомлении" in extra["text"] and not extra["files"]
             assert "22.01.2030" not in extra["text"] and "22.01.2030" in moved["text"]
             assert "30.01.2030" in moved["text"] and len(moved["files"]) == 2
     with tempfile.TemporaryDirectory() as tmp:

@@ -28,6 +28,7 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030"):
         if number == 2 and len(clauses) > 8:
             extra = (len(clauses) - 8) * 18
             c.setPageSize((460, 500 + extra))
+            c.saveState()
             c.translate(0, extra)
         line(454, "LEGALFLOW    /    УЧЕБНЫЙ ПРИМЕР", "Heading", 9, "#15685e")
         c.drawRightString(420, 454, f"{number} / 2")
@@ -57,6 +58,8 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030"):
                 line(132, "не позднее 25.01.2030.")
             for index, clause in enumerate(clauses):
                 line(198 - 18 * index, clause.strip(), size=10)
+        if number == 2 and len(clauses) > 8:
+            c.restoreState()
         c.line(40, 66, 420, 66)
         line(42, "Дело и все обстоятельства вымышлены.", "Label", 9, "#526578")
         c.showPage()

@@ -121,7 +121,9 @@ impl Case {
                 received_at,
             };
             let records = rows(&self.kad, &self.mail, &doc.event);
-            let problem = if doc.error.is_some() || variants[&doc.event].len() != 1 {
+            let problem = if pdf.old_orders() {
+                Some("Поручение ждёт повторного чтения оригинала.")
+            } else if doc.error.is_some() || variants[&doc.event].len() != 1 {
                 Some("Сверьте версии оригинала.")
             } else {
                 input
