@@ -74,6 +74,10 @@ impl Api {
     }
 
     pub fn text(&self, chat: i64, text: &str, rows: Vec<Value>) -> Outcome {
+        self.text_id(chat, text, rows).0
+    }
+
+    pub fn text_id(&self, chat: i64, text: &str, rows: Vec<Value>) -> (Outcome, Option<i64>) {
         let mut args = json!({
             "chat_id":chat, "text":text,
             "link_preview_options":{"is_disabled":true}
@@ -82,7 +86,12 @@ impl Api {
             args["reply_markup"] = json!({"inline_keyboard":rows});
         }
         let reply = self.post("sendMessage", "application/json", &args.to_string());
-        result(reply, chat)
+        let id = reply
+            .as_ref()
+            .and_then(|v| v["result"]["message_id"].as_i64());
+        let outcome = result(reply, chat);
+        let id = id.filter(|id| *id > 0 && outcome == Outcome::Accepted);
+        (outcome, id)
     }
 
     pub fn file(&self, chat: i64, file: &str) -> Outcome {

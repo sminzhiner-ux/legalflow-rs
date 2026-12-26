@@ -290,6 +290,8 @@ fn manual_time_keeps_both_dates_of_an_unsent_move() {
     assert!(text.contains("25.01.2030 10:00"), "{text}");
     assert!(text.contains("28.01.2030 11:00"), "{text}");
     assert!(text.contains("перенесено") && text.contains("юристом"));
+    assert!(text.contains("Источники расходятся"), "{text}");
+    assert!(!text.contains("Заседание перенесено"), "{text}");
 }
 
 #[test]

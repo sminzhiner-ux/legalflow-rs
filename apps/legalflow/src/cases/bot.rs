@@ -1,5 +1,6 @@
 //! Один исполнитель команд на установку. До подтверждения позиции храним
 //! действие, до обращения в сеть - неопределённый исход. Тексты чата не нужны.
+mod correction;
 mod deadlines;
 use super::{Action, Card, Case, Mode, Request, Result};
 use crate::notifications::{Part, Sender, authorized, result};
@@ -62,6 +63,7 @@ enum Command {
     Set(Mode),
     Calendar(Identity, String),
     Deadlines(deadlines::Choice),
+    Correction(correction::Choice),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,6 +84,8 @@ struct State {
     buttons: BTreeMap<String, Task>,
     #[serde(default)]
     waiting: BTreeMap<String, Task>,
+    #[serde(default)]
+    prompts: BTreeMap<i64, Task>,
     pending: Option<Task>,
     uncertain: bool,
 }
@@ -141,12 +145,16 @@ impl State {
         let mut rows = Vec::new();
         for id in case.hearings(tx)? {
             let (history, _) = tx.hearing(&id)?;
-            if case.delay(&history, now).is_none()
-                && let Some(slot) = history.hearing().calendar_slot(now)
-            {
+            if case.delay(&history, now).is_some() {
+                continue;
+            }
+            if let Some(slot) = history.hearing().calendar_slot(now) {
                 let label = format!("В календарь · {}", slot.label());
                 let action = Command::Calendar(id, String::new());
                 rows.push(self.button(&link, &label, action));
+            }
+            if let Some(edit) = self.correction_button(tx, &link, &history)? {
+                rows.push(edit);
             }
         }
         Ok(rows)
@@ -165,6 +173,7 @@ impl State {
                         != policy.cases.get(link).map(|g| g.since)
             };
             self.buttons.retain(|_, task| !changed(&task.link));
+            self.prompts.retain(|_, task| !changed(&task.link));
             self.waiting.retain(|_, task| !changed(&task.link));
             if self.pending.as_ref().is_some_and(|t| changed(&t.link)) {
                 self.pending = None;
@@ -251,6 +260,11 @@ impl State {
             self.clear_menu(&selected.link);
             return Some(selected);
         }
+        if msg["reply_to_message"].is_object()
+            && let Some(reply) = self.reply(msg, date)
+        {
+            return Some(reply);
+        }
         let (query, command) = deadlines::query(msg["text"].as_str()?)?;
         let mut matches = req.cards.as_ref()?.iter().filter_map(|raw| {
             let card = Card::deserialize(raw).ok()?;
@@ -267,6 +281,7 @@ impl State {
     }
 
     fn clear_menu(&mut self, link: &str) {
+        self.prompts.retain(|_, t| t.link != link);
         self.buttons.retain(|_, t| {
             t.link != link
                 || matches!(
@@ -320,6 +335,8 @@ impl Channel {
             if let Some(case) = Case::read(&tx, link)? {
                 if *files {
                     rows = state.calendar(&tx, &case, req.as_of)?;
+                } else {
+                    state.review_buttons(&tx, &case, req.as_of, *dispatch, &mut rows)?;
                 }
                 let screen = deadlines::Screen::Dispatch(*dispatch);
                 state.order_buttons(&tx, &mut rows, &case, req.as_of, screen)?;
@@ -477,6 +494,9 @@ impl State {
         if let Command::Deadlines(choice) = &task.command {
             return self.deadlines(db, req, channel, &task, choice);
         }
+        if let Command::Correction(choice) = &task.command {
+            return self.correct(db, req, channel, &task, choice);
+        }
         let mut open = req.clone();
         open.query = link.clone();
         open.mode = None;
@@ -599,6 +619,13 @@ impl Channel {
                 req.as_of = self.at();
                 // Задерживаем только затронутое вложение, в том числе при
                 // отказе Telegram. Отмену заседания передаём немедленно.
+                req.chat.deferred_hearing = match &pending {
+                    Some(Task {
+                        command: Command::Correction(choice),
+                        ..
+                    }) => choice.deferred(),
+                    _ => None,
+                };
                 req.chat.deferred_order = match &pending {
                     Some(Task {
                         link: card,

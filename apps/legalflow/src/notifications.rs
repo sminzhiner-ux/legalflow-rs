@@ -9,7 +9,7 @@ pub use dispatch::{
 mod recovery;
 
 use chrono::{DateTime, Utc};
-use legalflow_hearings::{Fact, Hearing, Identity, Source, Status};
+use legalflow_hearings::{Action, Fact, Hearing, Identity, Source, Status};
 use legalflow_storage::{Attempt, Outcome};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
@@ -36,6 +36,8 @@ pub struct Chat {
     pub network: bool,
     #[serde(skip)]
     pub deferred_order: Option<String>,
+    #[serde(skip)]
+    pub deferred_hearing: Option<String>,
     #[serde(skip)]
     pub runtime: Option<std::sync::Arc<crate::cases::calendar::Session>>,
     pub recipient: String,
@@ -74,7 +76,29 @@ pub fn source_name(source: Source) -> &'static str {
 }
 
 pub fn describe(before: &Status, after: &Status, previous: &[&str]) -> String {
+    change_description(before, after, previous, None)
+}
+
+fn change_description(
+    before: &Status,
+    after: &Status,
+    previous: &[&str],
+    correction: Option<Action>,
+) -> String {
     let mut text = match (before, after) {
+        (_, Status::Scheduled(slot)) if correction.is_some() => {
+            let title = match correction {
+                Some(Action::Undo {}) => "Отмена правки",
+                Some(Action::Automatic {}) => "Возврат к автоматическому выбору",
+                _ => "Правка времени юристом",
+            };
+            match before {
+                Status::Scheduled(old) => {
+                    format!("{title}. Было {}. Стало {}.", old.label(), slot.label())
+                }
+                _ => format!("{title}. {}", slot.label()),
+            }
+        }
         (Status::Scheduled(old), Status::Scheduled(new)) => {
             let title = if old.start == new.start {
                 "Изменились сведения о заседании"
@@ -149,11 +173,18 @@ pub fn previous_calendars(attempts: &[Attempt], job: i64) -> Vec<&str> {
     dates
 }
 
-pub fn pending_details(
+struct Correction {
+    action: Action,
+    before: Status,
+    announced: bool,
+}
+
+fn pending_details(
     hearing: &Hearing,
     attempts: &[Attempt],
     job: i64,
     now: DateTime<Utc>,
+    correction: Option<Correction>,
 ) -> Option<String> {
     if attempts
         .iter()
@@ -161,7 +192,7 @@ pub fn pending_details(
     {
         return None;
     }
-    details(hearing, attempts, job, now)
+    details(hearing, attempts, job, now, correction)
 }
 
 fn details(
@@ -169,6 +200,7 @@ fn details(
     attempts: &[Attempt],
     job: i64,
     now: DateTime<Utc>,
+    correction: Option<Correction>,
 ) -> Option<String> {
     let previous = previous_calendars(attempts, job);
     if let Some(reason) = hearing.order_warning() {
@@ -178,9 +210,38 @@ fn details(
         }
         return Some(text);
     }
-    let before = hearing.before_current_act();
     let current = hearing.status();
-    let mut text = describe(&before, &current, &previous);
+    let mut text = String::new();
+    let (action, before) = if let Some(edit) = correction {
+        if !edit.announced
+            && let Status::Scheduled(old) = hearing.before_current_act()
+        {
+            match hearing.automatic_status() {
+                Status::Scheduled(new) if old.start != new.start => {
+                    write!(
+                        text,
+                        "Заседание перенесено с {} на {}. ",
+                        old.label(),
+                        new.label()
+                    )
+                    .unwrap();
+                }
+                Status::Review => {
+                    write!(
+                        text,
+                        "Источники расходятся. Сверьте, перенесено ли заседание с {}. ",
+                        old.label()
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+        }
+        (Some(edit.action), edit.before)
+    } else {
+        (None, hearing.before_current_act())
+    };
+    text.push_str(&change_description(&before, &current, &previous, action));
     if let Status::Scheduled(_) = current {
         if hearing.selected().is_some() {
             text.push_str(" Время подтверждено юристом.");
@@ -188,7 +249,7 @@ fn details(
             text.push_str(" Время выбрано по тексту определения.");
         }
         if hearing.upcoming(now).is_none() {
-            if previous.is_empty() {
+            if previous.is_empty() && action.is_none() {
                 return None;
             }
             text.push_str(" Указанное время уже прошло. Новый файл не выдаётся.");

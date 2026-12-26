@@ -43,7 +43,7 @@ fn ai_jobs_upgrade_and_rollback() -> Result<(), Box<dyn std::error::Error>> {
     drop(upgraded);
     let db = Connection::open(&path)?;
     let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    assert_eq!(version, 21);
+    assert_eq!(version, 22);
     drop(db);
     let db = Store::read_only(&path)?;
     assert_eq!(db.ai_jobs()?, vec!["done"]);

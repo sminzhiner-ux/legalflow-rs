@@ -336,6 +336,13 @@ impl Hearing {
             .map_or(Status::Empty, |(_, evidence)| evidence.status())
     }
 
+    /// Для объяснения правки отдельно показываем результат самих источников.
+    pub fn automatic_status(&self) -> Status {
+        self.orders
+            .last_key_value()
+            .map_or(Status::Empty, |(_, evidence)| evidence.combined(None))
+    }
+
     pub fn current_facts(&self) -> impl Iterator<Item = (&Fact, &str, Source)> {
         self.orders
             .last_key_value()

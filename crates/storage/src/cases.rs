@@ -135,6 +135,34 @@ impl CaseSession<'_> {
         Ok(true)
     }
 
+    /// Одна версия включает определения из всех источников и выбор юриста.
+    pub fn hearing_version(&self, id: &Identity) -> Result<i64> {
+        Ok(self.0.query_row(
+            "SELECT COALESCE(MAX(id),0) FROM reports WHERE hearing=?1",
+            [id.key()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Правка из личного чата не занимает позицию внешнего потока replay.
+    /// Успех команды и отметку Telegram фиксирует эта же транзакция.
+    pub fn record_edit(
+        &self,
+        id: &Identity,
+        edit: legalflow_hearings::Edit,
+        notify: bool,
+    ) -> Result<()> {
+        let (mut history, total) = restore(&self.0, id, &id.key())?;
+        if history.hearing().revisions().iter().any(|r| r.edit == edit) {
+            return Ok(());
+        }
+        let next = total.checked_add(1).ok_or("Исчерпаны позиции")?;
+        let entry = Entry::Edit(edit);
+        let payload = serde_json::to_string(&entry)?;
+        super::save(&self.0, id, &mut history, next, &entry, &payload, notify)?;
+        Ok(())
+    }
+
     pub fn enqueue_latest(&self, id: &Identity) -> Result<()> {
         self.0.execute(
             "INSERT INTO pending(report_id)

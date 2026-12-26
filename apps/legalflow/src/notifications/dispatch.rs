@@ -1,6 +1,6 @@
 //! Один порядок отправки. Под блокировкой выбираем актуальное содержание
 //! и фиксируем попытку. Канал не получает транзакцию или доступ к базе.
-use super::{Chat, Context, Result, invitations, message, pending_details};
+use super::{Chat, Context, Correction, Result, invitations, message, pending_details};
 use crate::cases::{calendar::Target, orders, output};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Identity, Slot};
@@ -76,17 +76,41 @@ pub fn select(
     files_only: bool,
 ) -> Result<Selection> {
     let hearing = history.hearing();
-    if output::delayed(tx, history, now)?
-        || files_only
-            && (matches!(tx.entry(hearing.identity(), job)?, Entry::Edit(_))
-                || history.records().any(|(r, _)| r.received_at > now))
+    if output::delayed(tx, history, now)? {
+        return Ok(Selection::Wait);
+    }
+    let entry = tx.entry(hearing.identity(), job)?;
+    if files_only
+        && (matches!(entry, Entry::Edit(_)) || history.records().any(|(r, _)| r.received_at > now))
     {
         return Ok(Selection::Wait);
     }
-    Ok(match pending_details(hearing, attempts, job, now) {
-        Some(title) => Selection::Send(title),
-        None => Selection::Retire,
-    })
+    // Для уже переданного акта меняется выбор юриста. Если сообщение о
+    // переносе ещё не было принято, сохраняем обе даты судебного переноса.
+    let mut correction = None;
+    if let Entry::Edit(edit) = entry {
+        let mut announced = false;
+        if let Some(sent) = attempts
+            .iter()
+            .rev()
+            .find(|a| a.outcome == Outcome::Accepted)
+        {
+            let old = tx.history_at(hearing.identity(), sent.job)?;
+            announced = old.hearing().current_order() == hearing.current_order();
+        }
+        let prior = tx.history_at(hearing.identity(), job - 1)?;
+        correction = Some(Correction {
+            action: edit.action,
+            before: prior.hearing().status(),
+            announced,
+        });
+    }
+    Ok(
+        match pending_details(hearing, attempts, job, now, correction) {
+            Some(title) => Selection::Send(title),
+            None => Selection::Retire,
+        },
+    )
 }
 
 impl Sender<'_> {
@@ -175,7 +199,8 @@ impl Sender<'_> {
         };
         let hearing = history.hearing();
         let id = hearing.identity();
-        if attempt.recipient != self.chat.recipient
+        if self.chat.deferred_hearing.as_ref() == Some(&id.key())
+            || attempt.recipient != self.chat.recipient
             || attempt.outcome != Outcome::Accepted
             || !matches!(attempt.file, None | Some(Outcome::Rejected))
             || attempt.planned.is_none()
