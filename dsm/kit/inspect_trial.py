@@ -6,11 +6,16 @@ import sqlite3
 import subprocess
 import sys
 
+sys.path.insert(0, "/control")
+from backup import restrict
+
 DB = Path("/state/db")
 
 
 def inspect():
     with sqlite3.connect("file:/state/db?mode=ro", uri=True) as db:
+        restrict(db)
+
         def one(sql):
             (value,), = db.execute(sql).fetchall()
             return value
@@ -35,7 +40,8 @@ def inspect():
         assert pdf.is_file() and not pdf.is_symlink()
         sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
         assert len(documents) >= 2 and all(row["file"]["sha256"] == sha and row["file"]["path"] == str(pdf.relative_to("/archive")) for row in documents)
-        text = subprocess.check_output(["pdftotext", "-f", "2", "-l", "2", pdf, "-"]).decode()
+        text = subprocess.check_output(["pdftotext", "-f", "2", "-l", "2", pdf, "-"],
+                                       stderr=subprocess.DEVNULL).decode()
         assert "Перенести" in text and "11:00" in text and "30 января" in text
         orders = {(item["role"], item["day"], item["page"]) for doc in documents
                   for item in doc["pdf"].get("instructions", [])}
@@ -49,7 +55,8 @@ def inspect():
         identity = json.loads(one("SELECT identity FROM hearings"))
         scenario = Path("/tmp/hearing.json")
         scenario.write_text(json.dumps(dict(as_of="2030-01-15T16:00:00Z", hearing=identity, reports=[])))
-        data = subprocess.check_output(["/legalflow", "calendar", scenario, "--db", DB])
+        data = subprocess.check_output(["/legalflow", "calendar", scenario, "--db", DB],
+                                       stderr=subprocess.DEVNULL)
         assert data.count(b"BEGIN:VEVENT") == data.count(b"END:VEVENT") == 1
         if orders:
             edit = json.loads(one("SELECT payload FROM reports WHERE json_extract(payload,'$.edited_at') IS NOT NULL"))

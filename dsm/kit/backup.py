@@ -1,5 +1,5 @@
 """Холодная копия изолированной учебной установки и проверка без отправки."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 import fcntl
 from hashlib import file_digest, sha256
@@ -37,9 +37,19 @@ def open_file(path):
     return open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW))
 
 
-def digest(path):
+def reading(path, held):
+    if held is None:
+        return open_file(path)
+    # Закрытие другого дескриптора той же базы в этом процессе снимает
+    # блокировку SQLite в Linux. Одно открытие до конца транзакции.
+    require(path == DB and os.path.samestat(path.lstat(), os.fstat(held.fileno())))
+    held.seek(0)
+    return nullcontext(held)
+
+
+def digest(path, held=None):
     size = regular(path)
-    with open_file(path) as stream:
+    with reading(path, held) as stream:
         return dict(size=size, sha256=file_digest(stream, "sha256").hexdigest())
 
 
@@ -61,13 +71,28 @@ def visit(root, relative=Path(".")):
             yield name, digest(path)
 
 
-def inventory(db, settings, archive):
-    items = {"state/db": digest(db)}
+def inventory(db, settings, archive, held=None):
+    items = {"state/db": digest(db, held)}
     for name in INPUTS:
         items["settings/" + name] = digest(settings / name)
     for path, info in visit(archive):
         items["archive/" + str(path)] = info
     return items
+
+
+def restrict(db):
+    db.execute("PRAGMA query_only=ON")
+    db.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
+    db.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+    db.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_VIEW, False)
+    # В проверках целостности используются CHECK с json_valid. Некоторые
+    # сборки SQLite ещё не отмечают эту встроенную функцию как INNOCUOUS.
+    flags, = [row[5] for row in db.execute("PRAGMA function_list")
+              if row[0] == "json_valid" and row[1] == 1 and row[4] == 1]
+    if flags & 0x200000:
+        db.execute("PRAGMA trusted_schema=OFF")
+    require(not db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') "
+                           "OR upper(sql) LIKE 'CREATE VIRTUAL TABLE%' LIMIT 1").fetchone())
 
 
 def inspect(db, items):
@@ -103,14 +128,15 @@ def sync(path):
         os.close(fd)
 
 
-def transfer(items, source, target):
+def transfer(items, source, target, held=None):
     for name, info in items.items():
         group, relative = name.split("/", 1)
         output = target[group] / relative
         if info is None:
             output.mkdir()
         else:
-            with open_file(source[group] / relative) as stream, output.open("xb") as out:
+            source_file = reading(source[group] / relative, held if name == "state/db" else None)
+            with source_file as stream, output.open("xb") as out:
                 shutil.copyfileobj(stream, out)
                 out.flush()
                 os.fsync(out.fileno())
@@ -131,21 +157,21 @@ def snapshot():
         # Служба остановлена. Отклоняем незавершённую запись и режим WAL.
         for suffix in ("-journal", "-wal", "-shm"):
             require(not os.path.lexists(str(DB) + suffix))
-        regular(DB)
-        with closing(sqlite3.connect("file:/state/db?mode=ro", uri=True)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
+        with open_file(DB) as held, closing(sqlite3.connect("file:/state/db?mode=ro", uri=True)) as db:
+            restrict(db)
             db.execute("BEGIN")
             require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
             require(db.execute("SELECT count(*) FROM cases").fetchone()[0])
-            items = inventory(DB, SETTINGS, ARCHIVE)
+            items = inventory(DB, SETTINGS, ARCHIVE, held)
             inspect(db, items)
             staging = Path(tempfile.mkdtemp(prefix=".pending-", dir=COPIES))
             target = {key: staging / key for key in source_tree()}
             for folder in target.values():
                 folder.mkdir()
-            transfer(items, source_tree(), target)
-            require(inventory(DB, SETTINGS, ARCHIVE) == items)
+            transfer(items, source_tree(), target, held)
+            require(inventory(DB, SETTINGS, ARCHIVE, held) == items)
     with closing(sqlite3.connect(staging / "state/db")) as db:
+        restrict(db)
         inspect(db, items)
     manifest = staging / "index.json"
     with manifest.open("x") as out:
@@ -186,7 +212,7 @@ def restore(stamp):
     transfer(items, tree, source_tree())
     require(inventory(DB, SETTINGS, ARCHIVE) == items)
     with closing(sqlite3.connect("file:/state/db?mode=ro", uri=True)) as db:
-        db.execute("PRAGMA trusted_schema=OFF")
+        restrict(db)
         inspect(db, items)
     print("Копия от", meta["created"], "восстановлена и проверена", datetime.now(timezone.utc).isoformat())
     print("Внешняя копия не подтверждена. Сверьте отдельно доступы, ящик и внешние папки.")

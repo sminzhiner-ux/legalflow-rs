@@ -163,7 +163,11 @@ def restore(chat, orders, ai):
         requested_deadline(chat, card, {fields["UID"], ours})
     print("После остановки проверен пропуск. Два источника, один PDF, выдача по запросу.")
     if orders:
+        # После смены меню прежняя кнопка правки не даёт доступа к действию.
+        assert not chat.tick(key(card, "Исправить"), at=LATER) and not chat.files
+        card, = chat.tick("/lf40 Д-011/2030", at=LATER)
         prompt, = chat.tick(key(card, "Исправить"), at=LATER)
+        assert "Ответить" in prompt["text"] and not chat.files
         when = "2030-01-15T15:10:00Z"
         notice, = chat.tick("30.01.2030 12:30", at=when, reply=prompt)
         assert "Правка времени юристом" in notice["text"] and "12:30" in notice["text"]
