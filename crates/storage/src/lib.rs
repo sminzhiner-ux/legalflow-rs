@@ -65,7 +65,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (id, 1..=21) if id == expected => {}
+            (id, 1..=22) if id == expected => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -154,6 +154,10 @@ impl Store {
         if writable && version < 21 {
             // В журнале появляется отдельный результат разбора документа.
             tx.pragma_update(None, "user_version", 21)?;
+        }
+        if writable && version < 22 {
+            // В сообщениях владельца сохраняется ссылка на версию правки.
+            tx.pragma_update(None, "user_version", 22)?;
         }
         tx.commit()?;
         Ok(Self(db))

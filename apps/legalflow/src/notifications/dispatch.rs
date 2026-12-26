@@ -76,14 +76,27 @@ pub fn select(
     files_only: bool,
 ) -> Result<Selection> {
     let hearing = history.hearing();
-    if output::delayed(tx, history, now)?
-        || files_only
-            && (matches!(tx.entry(hearing.identity(), job)?, Entry::Edit(_))
-                || history.records().any(|(r, _)| r.received_at > now))
+    if output::delayed(tx, history, now)? {
+        return Ok(Selection::Wait);
+    }
+    let entry = tx.entry(hearing.identity(), job)?;
+    if files_only
+        && (matches!(entry, Entry::Edit(_)) || history.records().any(|(r, _)| r.received_at > now))
     {
         return Ok(Selection::Wait);
     }
-    Ok(match pending_details(hearing, attempts, job, now) {
+    // Для уже переданного акта меняется выбор юриста. Если сообщение о
+    // переносе ещё не было принято, сохраняем обе даты судебного переноса.
+    let mut correction = None;
+    if let Entry::Edit(edit) = entry
+        && let Some(sent) = attempts.iter().rev().find(|a| a.outcome == Outcome::Accepted)
+    {
+        let old = tx.history_at(hearing.identity(), sent.job)?;
+        if old.hearing().current_order() == hearing.current_order() {
+            correction = Some((edit.action, old.hearing().status()));
+        }
+    }
+    Ok(match pending_details(hearing, attempts, job, now, correction) {
         Some(title) => Selection::Send(title),
         None => Selection::Retire,
     })
@@ -175,7 +188,8 @@ impl Sender<'_> {
         };
         let hearing = history.hearing();
         let id = hearing.identity();
-        if attempt.recipient != self.chat.recipient
+        if self.chat.deferred_hearing.as_ref() == Some(&id.key())
+            || attempt.recipient != self.chat.recipient
             || attempt.outcome != Outcome::Accepted
             || !matches!(attempt.file, None | Some(Outcome::Rejected))
             || attempt.planned.is_none()

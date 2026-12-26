@@ -141,6 +141,7 @@ fn late_mail_before_claim_changes_both_notice_and_receipt() -> Result<()> {
         batch.attempts(),
         job,
         context.as_of,
+        None,
     )
     .unwrap();
     assert!(title.contains("25.01.2030"));

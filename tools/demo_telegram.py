@@ -36,6 +36,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(b'{"ok":false,"error_code":400}')
                     return
+                self.server.last_id += 1
+                msg["test_id"] = self.server.last_id
                 self.server.messages.append(msg)
             else:
                 assert method == "sendDocument" and 'name="chat_id"\r\n\r\n17\r\n' in data
@@ -45,8 +47,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(b'{"ok":false,"error_code":400}')
                     return
+                self.server.last_id += 1
                 self.server.files.append(data.replace("\r\n ", ""))
-            result = {"chat": {"id": 17}, "message_id": len(self.server.messages) + len(self.server.files)}
+            result = {"chat": {"id": 17}, "message_id": self.server.last_id}
         reply = json.dumps({"ok": True, "result": result}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(reply)))
@@ -67,11 +70,14 @@ def key(message, label):
 
 
 class Chat(HTTPServer):
-    def tick(self, action=None, *, at=NOW, user=17):
+    def tick(self, action=None, *, at=NOW, user=17, reply=None):
         self.messages, self.files = [], []
         if action:
             who = {"id": user, "is_bot": False}
             message = {"date": 101, "chat": {"id": user, "type": "private"}}
+            if reply is not None:
+                message["reply_to_message"] = {"message_id": reply["test_id"], "from": {"is_bot": True},
+                                               "chat": {"id": 17, "type": "private"}}
             if action.startswith("lf40:"):
                 change = {"callback_query": {"message": message, "from": who, "id": "callback", "data": action}}
             else:
@@ -101,6 +107,7 @@ class Chat(HTTPServer):
 @contextmanager
 def telegram():
     with Chat(("127.0.0.1", 0), Handler) as chat:
+        chat.last_id = 0
         chat.updates = []
         chat.reject = None
         chat.on_poll = None
