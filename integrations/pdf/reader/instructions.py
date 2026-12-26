@@ -18,11 +18,12 @@ ORDER = re.compile(
     r"(?P<party>" + "|".join(ROLES) + r")\b\s*[:,-]?\s*(?P<body>.*)"
 )
 NEGATIVE = re.compile(r"\b(?:не требуется|не обязан\w*|просит|просил\w*|отказать|отказано|отклон\w*|вправе|не представлять)\b")
+LIST = re.compile(r":\s*(?:\d+[.)]|$)")
 # Только однозначные формы в распорядительной части. Остальные требуют сверки.
 ACTION = re.compile(
-    r"(?:(?:представить|предоставить|направить|передать) (?:в суд |истцу |ответчику )?)?"
+    r"(?:(?:представить|предоставить|направить|передать) (?:(?P<recipient>в суд|истцу|ответчику) )?)?"
     r"(?:уточненный |письменный |мотивированный )?"
-    r"(?:расчет(?: задолженности| неустойки)?|контррасчет|отзыв(?: на иск)?|"
+    r"(?P<subject>расчет(?: задолженности| неустойки)?|контррасчет|отзыв(?: на иск)?|"
     r"возражения(?: на отзыв)?|пояснения|документы|доказательства|копию расчета)"
 )
 TRIGGER = re.compile(r"в течение (?:\d+|трех|пяти|десяти) (?:рабочих |календарных )?дней "
@@ -68,11 +69,15 @@ def classify(text):
         action = before.removesuffix(" в срок по")
     else:
         return result
-    if not ACTION.fullmatch(action):
+    item = ACTION.fullmatch(action)
+    if not item:
         return result
     if not demand and not action.startswith(("представить ", "предоставить ", "направить ", "передать ")):
         return result
-    return dict(role=role, action=action, day=day)
+    result = dict(role=role, action=action, day=day)
+    if item["subject"].split()[0] in ("расчет", "отзыв"):
+        result["provides"] = (item["subject"].split()[0], ROLES.get(item["recipient"], item["recipient"]))
+    return result
 
 
 def instructions(pages):
@@ -80,6 +85,9 @@ def instructions(pages):
     if not anchors:
         return
     start, offset = anchors[0]
+    refused = False
+    numbered = False
+    uncertain = False
     for index in range(start, len(pages)):
         page = pages[index]
         pos = offset if index == start else 0
@@ -90,6 +98,25 @@ def instructions(pages):
                 continue
             original = " ".join(quote.rstrip(".;!?").split())
             text = normalize(original)
+            # Номер первого пункта может отделить отказ или просьбу от списка.
+            # Контекст действует и при переходе на следующую страницу.
+            if LIST.search(normalize(quote)):
+                if NEGATIVE.search(text):
+                    refused = True
+                    numbered = bool(re.search(r":\s*\d+\.$", quote))
+                    continue
+                elif re.search(r"\b(?:если|в случае|при условии)\b", text):
+                    uncertain = True
+            if refused:
+                if re.fullmatch(r"\d+\.", quote):
+                    numbered = True
+                    continue
+                if numbered or re.match(r"\d+\)", quote):
+                    numbered = False
+                    continue
+                # Отдельный абзац после списка не считаем продолжением отказа.
+                refused = False
+                uncertain = True
             text = re.sub(r"^\d+\)\s*", "", text)
             result = classify(text)
             if not result:
@@ -100,7 +127,7 @@ def instructions(pages):
             if text.startswith("истребовать у ") and ACTION.fullmatch(normalize(result["action"])):
                 if not normalize(result["action"]).startswith(("представить ", "предоставить ", "направить ", "передать ")):
                     result["action"] = "представить " + result["action"]
-            if len(anchors) > 1 or not quote.endswith((".", ";")) or len(quote) > 1024:
+            if uncertain or len(anchors) > 1 or not quote.endswith((".", ";")) or len(quote) > 1024:
                 result.pop("day", None)
                 result["reason"] = CHECK
             yield dict(**result, page=index + 1, quote=quote)

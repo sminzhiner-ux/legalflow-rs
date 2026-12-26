@@ -113,9 +113,13 @@ impl Case {
         }
         plan.sort_by(|a, b| a["start"].as_str().cmp(&b["start"].as_str()));
         view["plan"] = json!(plan);
-        let orders = self.orders(now);
+        let (orders, review_orders): (Vec<_>, Vec<_>) = self
+            .orders(now)
+            .into_iter()
+            .partition(|order| order.proceeding.is_some());
         view["deadlines"] = json!(self.deadlines(&orders));
         view["orders"] = json!(orders);
+        view["order_review"] = json!(review_orders);
         view["hearing_review"] = json!(review);
         Ok(())
     }
@@ -133,13 +137,7 @@ impl Case {
             .iter()
             .filter(|d| d.party == self.client)
         {
-            if !orders.iter().any(|order| {
-                order.ours
-                    && order.source.action.to_lowercase() == d.action.to_lowercase()
-                    && order.source.day.is_some_and(|day| {
-                        d.due.ends_with(&day.format("%d.%m.%Y").to_string())
-                    })
-            }) {
+            if !orders.iter().any(|order| order.repeats(&d.action, &d.due)) {
                 plan.push(format!("{} · {}", d.action, d.due));
             }
         }

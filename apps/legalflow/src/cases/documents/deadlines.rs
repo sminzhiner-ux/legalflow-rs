@@ -12,7 +12,7 @@ pub(in crate::cases) struct Order {
     pub event: String,
     pub basis: String,
     pub path: Option<PathBuf>,
-    pub proceeding: String,
+    pub proceeding: Option<String>,
     pub party: Option<String>,
     pub ours: bool,
     pub active: bool,
@@ -20,7 +20,20 @@ pub(in crate::cases) struct Order {
     pub source: Instruction,
 }
 
+fn normalized(action: &str) -> String {
+    action.to_lowercase().replace('ё', "е")
+}
+
 impl Order {
+    pub fn repeats(&self, action: &str, due: &str) -> bool {
+        self.ours
+            && normalized(&self.source.action) == normalized(action)
+            && self.source.day.is_some_and(|day| {
+                let date = day.format("%d.%m.%Y").to_string();
+                due == date || due == format!("до {date}") || due == format!("не позднее {date}")
+            })
+    }
+
     pub fn in_plan(&self, orders: &[Self]) -> String {
         let mut label = self.label();
         if let Some((role, action)) = &self.source.prerequisite {
@@ -29,12 +42,9 @@ impl Order {
                     && !other.ours
                     && other.source.role == *role
                     && other.source.day.is_some()
-                    && other
-                        .source
-                        .action
-                        .to_lowercase()
-                        .replace('ё', "е")
-                        .ends_with(&format!(" {action}"))
+                    && other.source.provides.as_ref().is_some_and(|(kind, to)| {
+                        kind == action && to.as_ref().is_none_or(|role| *role == self.source.role)
+                    })
             });
             if let Some(other) = related.next()
                 && related.next().is_none()
@@ -113,7 +123,7 @@ impl Case {
             for line in &pdf.text.instructions {
                 if let Some(day) = line.day {
                     dates
-                        .entry((&line.role, &line.action))
+                        .entry((&line.role, normalized(&line.action)))
                         .or_default()
                         .insert(day);
                 }
@@ -137,7 +147,7 @@ impl Case {
                 if let Some(reason) = problem {
                     source.reason = Some(reason.into());
                 } else if dates
-                    .get(&(&line.role, &line.action))
+                    .get(&(&line.role, normalized(&line.action)))
                     .is_some_and(|days| days.len() > 1)
                 {
                     source.reason = Some("В акте указаны разные даты одного действия.".into());
@@ -150,10 +160,10 @@ impl Case {
                     event: doc.event.clone(),
                     basis: doc.title.clone(),
                     path: doc.error.is_none().then(|| file.path.clone()),
-                    proceeding: key.clone(),
-                    party,
-                    ours: parties.iter().any(|p| p.id == self.client),
-                    active: source.day.is_none_or(|day| day >= today),
+                    proceeding: problem.is_none().then(|| key.clone()),
+                    party: party.filter(|_| problem.is_none()),
+                    ours: problem.is_none() && parties.iter().any(|p| p.id == self.client),
+                    active: problem.is_none() && source.day.is_none_or(|day| day >= today),
                     source,
                 };
                 // Если одна из двух копий пропала, используем проверенную.

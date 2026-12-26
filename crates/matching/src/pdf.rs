@@ -29,6 +29,7 @@ pub struct Instruction {
     pub day: Option<NaiveDate>,
     pub condition: Option<String>,
     pub prerequisite: Option<(String, String)>,
+    pub provides: Option<(String, Option<String>)>,
     pub reason: Option<String>,
 }
 

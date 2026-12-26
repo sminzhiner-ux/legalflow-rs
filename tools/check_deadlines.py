@@ -39,17 +39,24 @@ def controls():
     assert "получения" in dependent["condition"] and "day" not in dependent
     linked, = recognize("Истцу представить возражения в течение трёх рабочих дней с даты получения расчёта от ответчика.")
     assert linked["prerequisite"] == ("ответчик", "расчет") and "day" not in linked
+    refused = ("Отказать в удовлетворении следующих требований ответчика:\n"
+               "1. Обязать истца представить расчёт не позднее 22.01.2030.\n"
+               "2. Истребовать у истца документы не позднее 25.01.2030.")
+    assert not recognize(refused)
+    extra, = recognize(refused + "\nОбязать ответчика представить отзыв не позднее 28.01.2030.")
+    assert extra["role"] == "ответчик" and extra["reason"] and not extra.get("day")
+    assert not recognize(refused.replace("Отказать в удовлетворении следующих требований ответчика",
+                                        "Истец просит"))
 
 
-def check(exe, root):
+def check(exe, root, pdf, *, legacy=None):
     source = json.loads(Path("examples/case.json").read_text())
-    source["cards"][0]["deadlines"] = []
+    source["cards"][0]["deadlines"] = legacy or []
     invitation = root / "open.json"
     invitation.write_text(json.dumps(source))
     archive, mail = root / "case", root / "mail"
     archive.mkdir()
     shutil.copytree("examples/mail", mail)
-    pdf = demo(deadlines=True)
     (mail / "2.pdf").write_bytes(pdf)
     linked = mail / "romashka11/a41/move.pdf"
     linked.parent.mkdir(parents=True)
@@ -61,20 +68,66 @@ def check(exe, root):
     assert not run(invitation, "--case-dir", archive)["orders"]
     accepted = run("examples/inbox.json", "--mail-dir", mail)
     case = accepted["cases"][0]
+    repeat = run("examples/inbox.json", "--mail-dir", mail)
+    assert repeat["cases"][0]["orders"] == case["orders"] and not repeat["received"]
+    return case, accepted, archive
+
+
+def main(exe, root):
+    pdf = demo(deadlines=True)
+    hint = [{"party": "seller", "action": "Представить расчет", "due": "до 22.01.2030"}]
+    case, accepted, archive = check(exe, root, pdf, legacy=hint)
     assert len(case["orders"]) == 2
     first, second = case["orders"]
     assert first["party"] == "seller" and first["ours"] and first["day"] == "2030-01-22"
     assert second["party"] == "buyer" and not second["ours"] and second["day"] == "2030-01-25"
-    assert first["page"] == 2 and "расчёт" in first["quote"] and "\n" in first["quote"]
+    assert first["page"] == second["page"] == 2
+    assert " ".join(first["quote"].split()) == "Предложить истцу представить расчёт не позднее 22 января 2030 года."
+    assert " ".join(second["quote"].split()) == "Обязать ответчика представить отзыв не позднее 25.01.2030."
+    assert "\n" in first["quote"] and "\n" in second["quote"]
     assert first["event"] == "a41" and (archive / first["path"]).read_bytes() == pdf
     assert len(case["deadlines"]) == 1 and "22.01.2030" in case["deadlines"][0]
     assert "25.01.2030" not in case["deadlines"][0]
     assert len(case["plan"]) == 1 and case["plan"][0]["start"] == "2030-01-30T08:00:00Z"
-    repeat = run("examples/inbox.json", "--mail-dir", mail)
-    assert repeat["cases"][0]["orders"] == case["orders"] and not repeat["received"]
+
+
+def exceptions(exe):
+    conflict = ["Предложить истцу представить расчёт не позднее 22.01.2030.",
+                "Истребовать у истца расчет не позднее 25.01.2030."]
+    with tempfile.TemporaryDirectory() as tmp:
+        case, _, _ = check(exe, Path(tmp), demo(clauses=conflict))
+        assert len(case["orders"]) == 2
+        assert all(not r["day"] and "разные даты" in r["reason"] for r in case["orders"])
+    with tempfile.TemporaryDirectory() as tmp:
+        case, _, _ = check(exe, Path(tmp), demo(deadlines=True, case="Д-012/2030"))
+        assert not case["orders"] and not case["deadlines"] and case["order_review"]
+        assert all(not r["party"] and not r["ours"] and not r["active"] for r in case["order_review"])
+    with tempfile.TemporaryDirectory() as tmp:
+        text = "в течение пяти дней после получения акта от 22.01.2030"
+        hint = [{"party": "seller", "action": "Представить расчёт", "due": text}]
+        root = Path(tmp)
+        case, _, _ = check(exe, root, demo(deadlines=True), legacy=hint)
+        assert len(case["deadlines"]) == 2
+        late = json.loads(Path("examples/inbox.json").read_text())
+        late["as_of"] = "2030-01-23T09:00:00Z"
+        (root / "late.json").write_text(json.dumps(late))
+        report = json.loads(subprocess.check_output([exe, "case", root / "late.json", "--db",
+                                                     root / "db", "--mail-dir", root / "mail"]))
+        label, = report["cases"][0]["deadlines"]
+        assert text in label
+    for document, linked in [("направить истцу отзыв", True), ("представить отзыв на иск", True),
+                             ("представить возражения на отзыв", False)]:
+        clauses = [f"Ответчику {document} не позднее 25.01.2030.",
+                   "Истцу представить возражения в течение трёх рабочих дней",
+                   "с даты получения отзыва от ответчика."]
+        with tempfile.TemporaryDirectory() as tmp:
+            case, _, _ = check(exe, Path(tmp), demo(clauses=clauses))
+            label, = case["deadlines"]
+            assert "подтверждения получения" in label and ("25.01.2030" in label) == linked
 
 
 if __name__ == "__main__":
     controls()
     with tempfile.TemporaryDirectory() as temp:
-        check(sys.argv[1], Path(temp))
+        main(sys.argv[1], Path(temp))
+    exceptions(sys.argv[1])
