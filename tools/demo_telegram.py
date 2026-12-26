@@ -23,6 +23,7 @@ class Handler(BaseHTTPRequestHandler):
                 change, self.server.on_poll = self.server.on_poll, None
                 change()
             pos = json.loads(data)["offset"]
+            self.server.offsets.append(pos)
             result = [item for item in self.server.updates if item["update_id"] >= pos]
         elif method == "answerCallbackQuery":
             result = True
@@ -79,8 +80,7 @@ def key(message, label):
 class Chat(HTTPServer):
     base = 0
 
-    def tick(self, action=None, *, at=NOW, user=17, reply=None, restore=None):
-        self.messages, self.files = [], []
+    def submit(self, action, *, user=17, reply=None):
         if action:
             who = {"id": user, "is_bot": False}
             message = {"date": 101, "chat": {"id": user, "type": "private"}}
@@ -92,6 +92,10 @@ class Chat(HTTPServer):
             else:
                 change = {"message": {**message, "from": who, "text": action}}
             self.updates.append(dict(change, update_id=self.base + len(self.updates) + 1))
+
+    def tick(self, action=None, *, at=NOW, user=17, reply=None, restore=None):
+        self.messages, self.files = [], []
+        self.submit(action, user=user, reply=reply)
         self.service.stdin.write(at + (" restore " + restore if restore else "") + "\n")
         self.service.stdin.flush()
         report = self.service.stdout.readline()
@@ -118,6 +122,7 @@ def telegram():
     with Chat(("127.0.0.1", 0), Handler) as chat:
         chat.last_id = 0
         chat.updates = []
+        chat.offsets = []
         chat.reject = None
         chat.unknown = None
         chat.uncertain = False

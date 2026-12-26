@@ -1,0 +1,15 @@
+# Дополнение для одного выбранного режима. Только после поручения владельца.
+# Граница управления одним личным ботом на этом Docker-узле.
+services:
+  browser:
+    restart: unless-stopped
+  inbox:
+    restart: unless-stopped
+  MODE:
+    container_name: legalflow-study-authorized-telegram
+    command: [start, MODE]
+    networks: [outgoing]
+    restart: unless-stopped
+
+networks:
+  outgoing: {}

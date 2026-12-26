@@ -1,0 +1,7 @@
+# Только для явной пробы перед передачей бота.
+services:
+  probe:
+    networks: [outgoing]
+
+networks:
+  outgoing: {}

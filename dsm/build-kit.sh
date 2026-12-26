@@ -4,9 +4,17 @@ set -euo pipefail
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
 kit="$RUNNER_TEMP/kit"
 mkdir -p "$kit"/{input,examples,control}
-cp dsm/kit/{backup,inspect_trial}.py "$kit/control/"
+cp dsm/kit/{backup,inspect_trial,run}.py "$kit/control/"
 cp dsm/kit/{manage.sh,README.md} "$kit/"
-cp dsm/kit/page.py "$kit/examples/"
+cp dsm/kit/probe.yml "$kit/"
+cp dsm/kit/page.py examples/mail/2.headers "$kit/examples/"
+# В комплекте a40 — первое назначение, a41 — следующий акт.
+sed 's/^Заседание: session | 3 | /Заседание: session | 2 | /' examples/mail/2.txt > "$kit/examples/2.txt"
+grep -Fq 'Заседание: session | 2 | ' "$kit/examples/2.txt"
+/usr/bin/python3 -B tools/pdf_study/demo.py > "$kit/examples/phone.pdf"
+for mode in chat together; do
+    sed "s/MODE/$mode/g" dsm/kit/linked.yml > "$kit/$mode.yml"
+done
 cp dsm/kit/check.py tools/{demo_scenario,demo_telegram,demo_ai,demo_ai_service}.py "$kit/input/"
 cp "$RUNNER_TEMP/browser-check/browser.json" "$kit/"
 sed "s/RELEASE/$GITHUB_SHA/g" dsm/kit/compose.yml > "$kit/compose.yml"
@@ -26,6 +34,7 @@ for kind in move orders; do
     flags=()
     if [[ "$kind" == orders ]]; then flags=(--deadlines); fi
     /usr/bin/python3 -B tools/pdf_study/demo.py --initial-eleven "${flags[@]}" > "$kit/examples/$kind.pdf"
+    sha256sum "$kit/examples/$kind.pdf" | cut -d' ' -f1 > "$kit/input/$kind.sha256"
 done
 tags=()
 for name in service browser inbox; do

@@ -39,6 +39,18 @@ impl Store {
         Ok((history, card))
     }
 
+    /// Для проверки состояния на диске не выдаём приложению права на запись.
+    pub fn case_snapshot<T>(
+        path: &std::path::Path,
+        read: impl FnOnce(&CaseSession<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut store = Store::read_only(path)?;
+        let tx = CaseSession(store.0.transaction()?);
+        let result = read(&tx)?;
+        tx.finish()?;
+        Ok(result)
+    }
+
     pub fn case_session(&mut self) -> Result<CaseSession<'_>> {
         let tx = self
             .0
