@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 chrono-tz = "0.10"
+legalflow-calendar = { path = "../calendar" }
 serde.workspace = true
 
 [lints]

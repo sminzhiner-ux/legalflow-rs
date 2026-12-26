@@ -7,6 +7,7 @@ mod delivery_tests;
 mod documents;
 mod history;
 mod inbox;
+pub(crate) mod orders;
 pub(crate) mod output;
 mod recovery;
 mod schedule;
@@ -542,7 +543,7 @@ impl Case {
             if req.action == Action::Inbox {
                 self.mail_updates.push((event.id, text));
             } else {
-                tx.queue_notice(&self.profile.link(), Some(&text))?;
+                tx.queue_event(&self.profile.link(), &event.id, &text)?;
             }
         }
         Ok(())

@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, params};
 pub struct Notice {
     pub id: i64,
     pub body: Option<String>,
+    pub event: Option<String>,
 }
 
 pub struct Dispatch {
@@ -34,6 +35,8 @@ impl CaseSession<'_> {
     }
 
     pub fn skip_files(&self, link: &str) -> Result<()> {
+        self.0
+            .execute("UPDATE order_notices SET skipped=1 WHERE card=?1", [link])?;
         self.0.execute(
             "INSERT OR IGNORE INTO skipped_files
              SELECT attempt FROM members m JOIN dispatches d ON d.id=m.dispatch
@@ -54,7 +57,8 @@ impl CaseSession<'_> {
     pub fn uncertain(&self) -> Result<bool> {
         Ok(self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM dispatches WHERE outcome='unknown')
-             OR EXISTS(SELECT 1 FROM file_calls WHERE outcome='unknown')",
+             OR EXISTS(SELECT 1 FROM file_calls WHERE outcome='unknown')
+             OR EXISTS(SELECT 1 FROM order_calls WHERE outcome='unknown')",
             [],
             |r| r.get(0),
         )?)
@@ -89,14 +93,24 @@ impl CaseSession<'_> {
         Ok(())
     }
 
+    pub fn queue_event(&self, card: &str, event: &str, body: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO notices(card,event,body) VALUES (?1,?2,?3)",
+            params![card, event, body],
+        )?;
+        Ok(())
+    }
+
     pub fn notices(&self, card: &str) -> Result<Vec<Notice>> {
-        let mut stmt = self
-            .0
-            .prepare("SELECT id,body FROM notices WHERE card=?1 AND pending=1 ORDER BY id")?;
+        let mut stmt = self.0.prepare(
+            "SELECT id,body,event FROM notices
+             WHERE card=?1 AND pending=1 ORDER BY id",
+        )?;
         let rows = stmt.query_map([card], |row| {
             Ok(Notice {
                 id: row.get(0)?,
                 body: row.get(1)?,
+                event: row.get(2)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -107,6 +121,8 @@ impl CaseSession<'_> {
             "SELECT d.id,d.attempted_at,d.body,d.outcome,
                     (SELECT count(*) FROM members m JOIN file_calls f ON f.attempt=m.attempt
                      WHERE m.dispatch=d.id AND f.outcome='accepted')
+                    + (SELECT count(*) FROM order_calls f
+                       WHERE f.dispatch=d.id AND f.outcome='accepted')
              FROM dispatches d WHERE d.card=?1 ORDER BY d.id",
         )?;
         let mut rows = stmt.query([card])?;

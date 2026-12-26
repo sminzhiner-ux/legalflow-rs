@@ -24,6 +24,14 @@ fn normalized(action: &str) -> String {
     action.to_lowercase().replace('ё', "е")
 }
 
+fn brief(text: &str) -> String {
+    let mut label: String = text.chars().take(160).collect();
+    if label.len() < text.len() {
+        label.push('…');
+    }
+    label
+}
+
 impl Order {
     pub fn repeats(&self, action: &str, due: &str) -> bool {
         self.ours
@@ -50,7 +58,7 @@ impl Order {
                 && related.next().is_none()
             {
                 label.push_str(&format!(
-                    "\nЖдём документ · {role} · {}. Эта дата не начинает отсчёт.",
+                    "\nЖдём документ · {}. Эта дата не начинает отсчёт.",
                     other.label()
                 ));
             }
@@ -65,11 +73,17 @@ impl Order {
         } else if let Some(day) = s.day {
             day.format("%d.%m.%Y").to_string()
         } else if let Some(condition) = &s.condition {
-            format!("{condition} · ждём подтверждения получения")
+            format!("{} · ждём подтверждения получения", brief(condition))
         } else {
             "сверьте дату".to_owned()
         };
-        format!("{} · {due} · {} · стр. {}", s.action, self.basis, s.page)
+        format!(
+            "{} · {} · {due} · {} · стр. {}",
+            s.role,
+            brief(&s.action),
+            brief(&self.basis),
+            s.page
+        )
     }
 }
 
@@ -107,7 +121,9 @@ impl Case {
                 received_at,
             };
             let records = rows(&self.kad, &self.mail, &doc.event);
-            let problem = if doc.error.is_some() || variants[&doc.event].len() != 1 {
+            let problem = if pdf.old_orders() {
+                Some("Поручение ждёт повторного чтения оригинала.")
+            } else if doc.error.is_some() || variants[&doc.event].len() != 1 {
                 Some("Сверьте версии оригинала.")
             } else {
                 input
@@ -163,7 +179,9 @@ impl Case {
                     proceeding: problem.is_none().then(|| key.clone()),
                     party: party.filter(|_| problem.is_none()),
                     ours: problem.is_none() && parties.iter().any(|p| p.id == self.client),
-                    active: problem.is_none() && source.day.is_none_or(|day| day >= today),
+                    active: problem.is_none()
+                        && received_at <= now
+                        && source.day.is_none_or(|day| day >= today),
                     source,
                 };
                 // Если одна из двух копий пропала, используем проверенную.
