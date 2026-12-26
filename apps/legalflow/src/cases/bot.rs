@@ -92,7 +92,7 @@ struct State {
     pending: Option<Task>,
     uncertain: bool,
     #[serde(default)]
-    copy_warning: Option<i64>,
+    copy_warning: Option<copies::Warning>,
 }
 
 pub(super) fn saved_policy(tx: &CaseSession<'_>) -> Result<bool> {

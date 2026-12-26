@@ -2,9 +2,21 @@
 use super::{Channel, Outcome, Request, Result, State, Store};
 use crate::cases::recovery::moscow;
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) enum Problem {
+    Older,
+    Current,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Warning {
+    problem: Problem,
+    retry: Option<i64>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,41 +55,55 @@ impl Report {
             .id
             .as_deref()
             .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
-        if row.latest > Some(row.checked) || row.latest.is_some() != code || row.external {
+        if row.latest > Some(row.checked)
+            || row.latest.is_some() != code
+            || row.id.is_some() != code
+            || row.external
+        {
             return None;
         }
         Some(row)
     }
 }
 
-pub(super) fn status(now: DateTime<Utc>) -> Option<(String, bool)> {
+pub(super) fn status(now: DateTime<Utc>) -> Option<(String, Option<Problem>)> {
     if std::env::var_os("LEGALFLOW_DAILY_COPY").is_none() {
         return None;
     }
     let data = Report::read();
-    let mut issue = true;
+    let mut issue = Some(Problem::Current);
     let mut text = String::from("\nМестная копия не подтверждена.");
     if let Some(row) = data {
         if let Some(latest) = row.latest {
-            text = format!("\nПоследняя проверенная местная копия от {}.", moscow(latest));
+            text = format!(
+                "\nПоследняя проверенная местная копия от {}.",
+                moscow(latest)
+            );
         }
         let age = now.signed_duration_since(row.checked).num_seconds();
         if (-2..300).contains(&age) {
+            let day = |at: DateTime<Utc>| (at.timestamp() + 10800).div_euclid(86400);
+            let current = row.latest.is_some_and(|at| day(at) == day(row.checked));
             match row.state {
-                Health::Ok => {
-                    let day = |at: DateTime<Utc>| (at.timestamp() + 10800).div_euclid(86400);
-                    issue = row.latest.is_none_or(|at| day(at) != day(row.checked));
-                }
+                Health::Ok if current => issue = None,
                 Health::Waiting if row.latest.is_none() => {
                     text = "\nКопирования ещё не было. Ожидается первое дело.".into();
-                    issue = false;
+                    issue = None;
                 }
-                Health::Damaged => text.push_str(" Обнаружена повреждённая копия."),
+                Health::Damaged => {
+                    text.push_str(" Обнаружена повреждённая копия.");
+                    if current {
+                        issue = Some(Problem::Older);
+                    }
+                }
                 _ => (),
             }
         }
     }
-    if issue {
+    if issue == Some(Problem::Current) {
+        text.push_str(" Копия за текущие сутки не подтверждена.");
+    }
+    if issue.is_some() {
         text.push_str(" Проверьте ежедневное копирование и носитель.");
     }
     text.push_str(" Внешняя копия не подтверждена.");
@@ -92,20 +118,24 @@ impl Channel {
         };
         let tx = db.case_session()?;
         let mut state = State::load(&tx)?;
-        if !issue {
+        let Some(problem) = issue else {
             if state.copy_warning.take().is_some() {
                 state.save(tx)?;
             }
             return Ok(false);
-        }
-        // Ноль отмечает начатую или принятую отправку. Не повторяем её
-        // после перезапуска при неизвестном результате.
-        if let Some(next) = state.copy_warning
-            && (next == 0 || next > now.timestamp())
+        };
+        // Повторный сигнал нужен, если вместо повреждения старой версии
+        // теперь не подтверждена текущая. Не дублируем тот же сбой.
+        if let Some(old) = &state.copy_warning
+            && old.problem == problem
+            && old.retry.is_none_or(|next| next > now.timestamp())
         {
             return Ok(false);
         }
-        state.copy_warning = Some(0);
+        state.copy_warning = Some(Warning {
+            problem,
+            retry: None,
+        });
         let previous = state.uncertain;
         state.uncertain = true;
         state.save(tx)?;
@@ -115,7 +145,10 @@ impl Channel {
             Outcome::Rejected
         };
         if outcome == Outcome::Rejected {
-            state.copy_warning = Some(now.timestamp().saturating_add(300));
+            state.copy_warning = Some(Warning {
+                problem,
+                retry: Some(now.timestamp().saturating_add(300)),
+            });
         }
         state.uncertain = previous || outcome == Outcome::Unknown;
         state.save(db.case_session()?)?;

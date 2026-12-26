@@ -86,6 +86,11 @@ file.write_text(json.dumps(rights))'
     if "${dc[@]}" run --rm -T --no-deps probe probe "$(printf '%064d' 0)"; then exit 1; fi
     manage check-chat
     manage check-together
+    for place in copies notice; do
+        sudo touch "$root/data/$place/foreign"
+        deny check-together
+        sudo mv "$root/data/$place/foreign" "$root/$place.unrelated"
+    done
     sudo cp -a "$root/data/config/imap.json" "$root/expected"
     sudo sed -i 's/"host": "inbox"/"host": "wrong.invalid"/' "$root/data/config/imap.json"
     sudo grep -q 'wrong.invalid' "$root/data/config/imap.json"
@@ -112,19 +117,32 @@ f.chmod(0o600)'
             --entrypoint /usr/local/bin/python3 "$mode" -B /trial.py "$1" "$mode"
     }
     if [[ "$mode" == chat ]]; then closed pages phone chat; fi
-    clock open
-    # Без выхода в сеть. Только в этой проверке задаём время предыдущих суток.
+    # Смещение времени только для этой проверки. Повторное чтение одной
+    # версии не зависит от перехода через полночь во время прогона.
+    reference=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     daily() {
         closed --entrypoint /usr/local/bin/python3 daily -I -B -c '
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import os
 import sys
 sys.path.insert(0, "/control")
 from daily import run_once
 os.umask(0o077)
-run_once(datetime.now(timezone.utc) - timedelta(days=int(sys.argv[1])))' "$1"
+run_once(datetime.fromisoformat(sys.argv[2]) - timedelta(days=int(sys.argv[1])))' "$1" "$reference"
     }
     if [[ "$mode" == together ]]; then
+        daily 0
+        clock open &
+        opening=$!
+        for n in {1..30}; do
+            if sudo test -f "$root/data/state/selected"; then break; fi
+            sleep 1
+        done
+        sudo test -f "$root/data/state/selected"
+        daily 0
+        sudo jq -e '.state=="waiting" and .latest==null and .id==null' "$root/data/notice/last.json"
+        sudo touch "$root/data/state/accept"
+        wait "$opening"
         daily 1
         daily 1
         copies="$root/data/copies"
@@ -132,6 +150,8 @@ run_once(datetime.now(timezone.utc) - timedelta(days=int(sys.argv[1])))' "$1"
         previous=$(sudo jq -er .id "$root/data/notice/last.json")
         sudo test -s "$copies/$previous/state/db"
         test "$(sudo find "$copies/$previous/archive" -name '*.pdf' | wc -l)" = 0
+    else
+        clock open
     fi
     clock busy
     if [[ "$mode" == chat ]]; then
@@ -161,6 +181,7 @@ run_once(datetime.now(timezone.utc) - timedelta(days=int(sys.argv[1])))' "$1"
     manage service-info | jq -e '.["чат"] == {"имитация":true,"позиция":206,"обработка":false,"ожидают":0,"без_подтверждения":false} and .["неизвестная_доставка"]==false'
     if [[ "$mode" == together ]]; then
         # Архив временно недоступен. Предыдущая версия остаётся.
+        reference=$(date -u +%Y-%m-%dT%H:%M:%SZ)
         original=$(sudo find "$root/data/archive" -name '*.pdf')
         sudo mv "$original" "$root/away"
         if daily 0; then exit 1; fi
@@ -185,6 +206,7 @@ run_once(datetime.now(timezone.utc) - timedelta(days=int(sys.argv[1])))' "$1"
         wait "$observer"
         manage copies
         "${dc[@]}" stop daily
+        reference=$(sudo jq -er .checked "$root/data/notice/last.json")
         daily 0
         key=$(sudo jq -er .id "$root/data/notice/last.json")
         test "$key" != "$previous"
@@ -192,15 +214,44 @@ run_once(datetime.now(timezone.utc) - timedelta(days=int(sys.argv[1])))' "$1"
         test "$(sudo find "$copies/$key/archive" -name '*.pdf' | wc -l)" = 1
         sudo test -s "$copies/$previous/state/db"
         if sudo grep -arqE 'fictional-key|BEGIN CERTIFICATE' "$copies"; then exit 1; fi
+        queue() {
+            jq -e --argjson pos "$1" '.["чат"] == {"имитация":true,"позиция":$pos,"обработка":false,
+                "ожидают":0,"без_подтверждения":false} and .["неизвестная_доставка"]==false and .["пауза_кад"]==null'
+        }
+        docker run --rm --pull=never --network none --read-only --user 65532:65532 --cap-drop ALL \
+            --security-opt no-new-privileges -v "$copies/$key/state:/state:ro" \
+            "$image" service-info --db /state/db | queue 302
         # Повреждение вчерашней копии остаётся видимым при исправной сегодняшней.
         sudo mv "$copies/$previous/index.json" "$root/damaged"
         daily 0
         deny copies
         sudo jq -e --arg id "$key" '.state=="damaged" and .id==$id' "$root/data/notice/last.json"
+        clock damaged
+        # Второе сообщение при потере текущей копии даже до восстановления старой.
+        sudo mv "$copies/$key/index.json" "$root/damaged-current"
+        sudo mv "$original" "$root/away"
+        if daily 0; then exit 1; fi
+        sudo mv "$root/away" "$original"
+        sudo jq -e '.state=="error" and .id==null' "$root/data/notice/last.json"
+        clock outage
+        sudo mv "$root/damaged-current" "$copies/$key/index.json"
         sudo mv "$root/damaged" "$copies/$previous/index.json"
         daily 0
         manage copies
-        manage restore "$key"
+    fi
+    clock sweep
+    if [[ "$mode" == together ]]; then
+        # На следующий день уже поступили оба основания. Читаем восстановленную
+        # базу без сети, отдельно от базы, по которой сделан снимок.
+        manage service-info > "$RUNNER_TEMP/queue.json"
+        queue 502 < "$RUNNER_TEMP/queue.json"
+        daily -1
+        latest=$(sudo jq -er .id "$root/data/notice/last.json")
+        test "$key" != "$latest"
+        test "$(sudo find "$copies" -name index.json | wc -l)" = 3
+        manage restore "$latest"
+        closed --entrypoint /legalflow inspect service-info --db /state/db > "$RUNNER_TEMP/restored-queue.json"
+        cmp "$RUNNER_TEMP/queue.json" "$RUNNER_TEMP/restored-queue.json"
         sudo diff -qr "$root/data/archive" "$root/data/test-archive"
         closed --entrypoint /usr/local/bin/python3 inspect -I -B -c '
 import json, sqlite3, subprocess
@@ -215,8 +266,16 @@ with sqlite3.connect("file:/state/db?mode=ro", uri=True) as db:
     assert chat["policy"]["since"] == 100
     assert chat["policy"]["cases"] == {
         "https://kad.arbitr.ru/Card/romashka11.first.demo": dict(since=100, subscribed=True)}
-    assert chat["offset"] > 300
-    assert one("SELECT COUNT(*) FROM mail_receipts") >= 2
+    assert chat["offset"] == 502
+    assert one("SELECT COUNT(*) FROM mail_receipts") == 2
+    assert db.execute("SELECT COUNT(*) FROM file_calls WHERE outcome=?", ("accepted",)).fetchone() == (2,)
+    assert db.execute("SELECT COUNT(*) FROM dispatches WHERE outcome=?", ("accepted",)).fetchone()[0] >= 1
+    case = json.loads(one("SELECT payload FROM cases"))
+    assert len(case["kad"]["entries"]) == 41
+    docs = case["archive"]["entries"]
+    assert any(d.get("mail") for d in docs) and sum(not d.get("mail") for d in docs) == 1
+    assert all(d["event"].rsplit(":", 1)[-1] == "a41" for d in docs)
+    assert len({(d["file"]["path"], d["file"]["sha256"]) for d in docs}) == 1
     identity = json.loads(one("SELECT identity FROM hearings"))
 scenario = Path("/tmp/saved")
 scenario.write_text(json.dumps(dict(as_of="2030-01-15T16:00:00Z", hearing=identity, reports=[])))
@@ -226,7 +285,6 @@ original, = Path("/archive").rglob("*.pdf")
 text = subprocess.check_output(["pdftotext", "-f", "2", original, "-"]).decode()
 assert "30 января" in text and "Перенести" in text'
     fi
-    clock sweep
     manage ai-report | jq -e --arg mode "$mode" '.["обращений"] == (if $mode=="together" then 3 else 0 end)'
     manage stop
 done

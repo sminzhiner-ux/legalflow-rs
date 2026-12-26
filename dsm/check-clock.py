@@ -72,6 +72,13 @@ def sweep(chat, env, ai):
     print("Проверен следующий обход КАД. Письмо и публикация относятся к одному переносу.")
 
 
+def committed(position):
+    info = json.loads(subprocess.check_output([EXE, "service-info", "--db", ROOT / "db"]))
+    return not info["неизвестная_доставка"] and info["чат"] == {
+        "имитация": True, "позиция": position, "обработка": False,
+        "ожидают": 0, "без_подтверждения": False}
+
+
 def busy(chat, env):
     env.pop("LEGALFLOW_BOT_TOKEN_FILE")
     cmd = [sys.executable, "-I", "-B", "/control/run.py", "exercise", str(chat.server_port)]
@@ -89,7 +96,7 @@ def test(phase, together):
     with telegram() as chat, model(port=16432) as ai:
         ai.produce = generate
         env = settings(EXE, Path("/tmp"), ai, document=True, timeout=8000) if together else dict(os.environ)
-        if phase == "copies":
+        if together and phase in ("open", "copies", "damaged", "outage"):
             env["LEGALFLOW_DAILY_COPY"] = "1"
         chat.files, chat.messages = [], []
         if phase == "sweep":
@@ -101,7 +108,7 @@ def test(phase, together):
             chat.submit("/lf40 Д-011/2030")
             chat.submit("Проверки")
             chat.submit("/lf40 Д-011/2030")
-        chat.last_id = chat.base = 100 * ("open", "receipt", "repeat", "copies").index(phase)
+        chat.last_id = chat.base = dict(open=0, receipt=100, repeat=200, copies=300, damaged=400, outage=450)[phase]
 
         def request(text):
             index = len(chat.messages)
@@ -115,6 +122,11 @@ def test(phase, together):
                 wait_for(child, lambda: Path("/tmp/ready").is_file(), "первого цикла")
                 party = request("/lf40 Д-011/2030")
                 choice = request(key(party, "Ромашка"))
+                if together:
+                    wait_for(child, lambda: committed(3), "выбора стороны")
+                    (ROOT / "selected").touch(exist_ok=False)
+                    wait_for(child, lambda: (ROOT / "accept").exists(), "проверки до включения")
+                    assert len(chat.messages) == 2
                 summary = request(key(choice, "Взять на контроль"))
                 assert "Первая сводка" in summary["text"] and "28.01.2030 " + prior in summary["text"]
                 wait_for(child, lambda: chat.files, "первой даты")
@@ -137,6 +149,7 @@ def test(phase, together):
                 assert "Д-011" not in note["text"] and "/archive" not in note["text"]
                 first = request("Проверки")
                 assert "Проверьте ежедневное копирование" in first["text"]
+                wait_for(child, lambda: committed(302), "завершения первой команды")
                 (ROOT / "observed").touch(exist_ok=False)
                 status = Path("/notice/last.json")
                 wait_for(child, lambda: json.loads(status.read_text())["state"] == "ok", "новой копии")
@@ -144,6 +157,16 @@ def test(phase, together):
                 assert "Последняя проверенная местная копия" in latest["text"]
                 assert "Внешняя копия не подтверждена" in latest["text"]
                 assert "Проверьте ежедневное" not in latest["text"] and len(chat.messages) == 3
+            elif phase in ("damaged", "outage"):
+                wait_for(child, lambda: chat.messages, "изменения состояния копий")
+                warning, = chat.messages
+                assert "Проверьте ежедневное копирование" in warning["text"]
+                assert ("за текущие сутки не подтверждена" in warning["text"]) == (phase == "outage")
+                if phase == "damaged":
+                    assert "повреждённая копия" in warning["text"]
+                assert "Внешняя копия не подтверждена" in request("Проверки")["text"]
+                wait_for(child, lambda: committed(chat.base + 2), "ответа о копиях")
+                assert len(chat.messages) == 2
             else:
                 card = request("/lf40 Д-011/2030")
                 assert "30.01.2030 11:00" in card["text"]
@@ -152,7 +175,7 @@ def test(phase, together):
                 assert not chat.files and len(chat.messages) == 2
         if phase in ("open", "receipt", "repeat"):
             assert chat.offsets[0] == (0 if phase == "open" else 4)
-        assert len(chat.files) == (0 if phase in ("repeat", "copies") else 1)
+        assert len(chat.files) == (1 if phase in ("open", "receipt") else 0)
         if phase == "repeat":
             assert not ai.calls and len(chat.messages) == 2
             assert len(list(Path("/archive").rglob("*.pdf"))) == 1

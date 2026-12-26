@@ -128,6 +128,12 @@ connection() {
     mode=$(cat ../data/connection)
     case "$mode" in chat|together) ;; *) fail "Проверьте привязку установки." ;; esac
 }
+fresh_storage() {
+    for folder in state archive mail copies notice; do
+        contents=$(ls -A "../data/$folder")
+        test -z "$contents" || fail "Для первого запуска нужны чистые каталоги службы и копий."
+    done
+}
 exercise() {
     test -f ../data/ready && test ! -e ../data/started || fail "Требуется новая учебная установка."
     mode=$1
@@ -138,10 +144,7 @@ exercise() {
     else
         # Зафиксировать роль до каких-либо внешних обращений.
         mkdir ../data/reserved
-        for folder in state archive mail; do
-            contents=$(ls -A "../data/$folder")
-            test -z "$contents" || fail "Для первого запуска нужны чистые каталоги службы."
-        done
+        fresh_storage
         if test "$mode" = chat; then
             compose run --rm -T --no-deps pages phone chat
         fi
@@ -200,6 +203,7 @@ case "$action" in
         ;;
     check-chat|check-together)
         mode=${action#check-}
+        if test ! -e ../data/connection; then fresh_storage; fi
         compose run --rm -T --no-deps "$mode" check "$mode"
         ;;
     ai-info) compose run --rm -T --no-deps probe ;;

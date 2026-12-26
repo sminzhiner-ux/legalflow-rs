@@ -156,12 +156,18 @@ def upgrade(exe, root, chat):
         party, = chat.tick("/lf40 Д-011/2030")
         button = key(party, "Ромашка")
     with sqlite3.connect(root / "db") as db:
-        # До выбора стороны в очереди только кнопка прежней версии.
-        db.execute("PRAGMA user_version=22")
+        # Версия 23 ещё не знала о предупреждениях про копии.
+        state = json.loads(db.execute("SELECT state FROM telegram").fetchone()[0])
+        del state["copy_warning"]
+        db.execute("UPDATE telegram SET state=?", (json.dumps(state),))
+        db.execute("PRAGMA user_version=23")
     with chat.run(exe, root, env):
         choice, = chat.tick(button)
+        assert chat.offsets[-1] == state["offset"]
         assert key(choice, "Взять на контроль")
+    with chat.run(exe, root, env):
         assert not chat.tick(button) and not chat.files
+        assert chat.offsets[-1] == state["offset"] + 1
     with sqlite3.connect(root / "db") as db:
         assert db.execute("PRAGMA user_version").fetchone() == (24,)
 

@@ -65,6 +65,9 @@ pub(crate) fn trial_originals(db: &Path, root: &Path) -> Result<Option<usize>> {
             return Err("Требуется одно учебное дело.".into());
         };
         let case = Case::read(tx, link)?.ok_or("Нет карточки дела.")?;
+        if case.mode.is_none() && !case.archive.bound() && case.archive.entries.is_empty() {
+            return Ok(None);
+        }
         if case.archive.directory.as_deref() != Some(Path::new("/archive"))
             || !super::bot::saved_policy(tx)?
         {
@@ -73,8 +76,7 @@ pub(crate) fn trial_originals(db: &Path, root: &Path) -> Result<Option<usize>> {
         let mut originals = std::collections::BTreeSet::new();
         for document in case.archive.entries {
             let original = document.file.ok_or("Нет оригинала.")?;
-            if document.error.is_some()
-                || original.path.extension().is_none_or(|ext| ext != "pdf")
+            if document.error.is_some() || original.path.extension().is_none_or(|ext| ext != "pdf")
             {
                 return Err("Проверьте загрузку документа.".into());
             }
