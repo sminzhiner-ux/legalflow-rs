@@ -1,7 +1,7 @@
 //! Один порядок отправки. Под блокировкой выбираем актуальное содержание
 //! и фиксируем попытку. Канал не получает транзакцию или доступ к базе.
 use super::{Chat, Context, Result, invitations, message, pending_details};
-use crate::cases::output;
+use crate::cases::{orders, output};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Identity, Slot};
 use legalflow_matching::{Entry, History};
@@ -139,7 +139,8 @@ impl Sender<'_> {
         let hearing = history.hearing();
         let date = invitations::label(hearing, &attempts, self.now, |job| tx.history_at(id, job))?;
         let current = output::context(&tx, context)?;
-        let body = message(current.as_ref().unwrap_or(context), hearing, &title);
+        let mut body = message(current.as_ref().unwrap_or(context), hearing, &title);
+        let pending = orders::Pending::append(&tx, &link, self.now, &mut body, false)?;
         let dispatch = tx.begin_text(
             &link,
             None,
@@ -148,12 +149,13 @@ impl Sender<'_> {
             &body,
         )?;
         tx.include(dispatch, id, &title, date.as_deref())?;
+        pending.include(&tx, &link, dispatch)?;
         tx.finish()?;
-        self.text(store, dispatch, &body, date.is_some())?;
-        if date.is_some() {
-            self.file(store, id, Some(dispatch))?;
+        self.text(store, dispatch, &body, date.is_some() || pending.files)?;
+        if date.is_some() && !self.file(store, id, Some(dispatch))? {
+            return Ok(());
         }
-        Ok(())
+        orders::files(store, self, &link, Some(dispatch))
     }
 
     pub fn waiting_file(

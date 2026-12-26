@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 legalflow-archive = { path = "../../crates/archive" }
+legalflow-calendar = { path = "../../crates/calendar" }
 legalflow-hearings = { path = "../../crates/hearings" }
 legalflow-kad = { path = "../../integrations/kad" }
 legalflow-mail = { path = "../../integrations/mail" }

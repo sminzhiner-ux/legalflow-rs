@@ -86,13 +86,18 @@ impl Api {
     }
 
     pub fn file(&self, chat: i64, file: &str) -> Outcome {
+        let name = if file.contains("\r\nDTSTART;VALUE=DATE:") {
+            "deadline.ics"
+        } else {
+            "hearing.ics"
+        };
         let mut boundary = "LegalFlowCalendar".to_owned();
         while file.contains(&boundary) {
             boundary.push('X');
         }
         let body = format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat}\r\n\
-             --{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"hearing.ics\"\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{name}\"\r\n\
              Content-Type: text/calendar; charset=utf-8\r\n\r\n{file}\r\n--{boundary}--\r\n"
         );
         let kind = format!("multipart/form-data; boundary={boundary}");

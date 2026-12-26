@@ -2,6 +2,8 @@
 mod cases;
 mod delivery;
 mod dispatch;
+mod orders;
+pub use orders::{OrderCall, OrderDelivery};
 
 pub use dispatch::{Dispatch, Notice};
 
@@ -62,7 +64,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (id, 1..=17) if id == expected => {}
+            (id, 1..=18) if id == expected => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -134,6 +136,9 @@ impl Store {
         if writable && version < 17 {
             // В карточках сохраняются распоряжения из текста определения.
             tx.pragma_update(None, "user_version", 17)?;
+        }
+        if writable && version < 18 {
+            tx.execute_batch(include_str!("orders.sql"))?;
         }
         tx.commit()?;
         Ok(Self(db))

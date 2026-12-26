@@ -7,6 +7,7 @@ mod delivery_tests;
 mod documents;
 mod history;
 mod inbox;
+pub(crate) mod orders;
 pub(crate) mod output;
 mod recovery;
 mod schedule;

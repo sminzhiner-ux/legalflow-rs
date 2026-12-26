@@ -50,7 +50,7 @@ impl Order {
                 && related.next().is_none()
             {
                 label.push_str(&format!(
-                    "\nЖдём документ · {role} · {}. Эта дата не начинает отсчёт.",
+                    "\nЖдём документ · {}. Эта дата не начинает отсчёт.",
                     other.label()
                 ));
             }
@@ -69,7 +69,10 @@ impl Order {
         } else {
             "сверьте дату".to_owned()
         };
-        format!("{} · {due} · {} · стр. {}", s.action, self.basis, s.page)
+        format!(
+            "{} · {} · {due} · {} · стр. {}",
+            s.role, s.action, self.basis, s.page
+        )
     }
 }
 
@@ -163,7 +166,9 @@ impl Case {
                     proceeding: problem.is_none().then(|| key.clone()),
                     party: party.filter(|_| problem.is_none()),
                     ours: problem.is_none() && parties.iter().any(|p| p.id == self.client),
-                    active: problem.is_none() && source.day.is_none_or(|day| day >= today),
+                    active: problem.is_none()
+                        && received_at <= now
+                        && source.day.is_none_or(|day| day >= today),
                     source,
                 };
                 // Если одна из двух копий пропала, используем проверенную.

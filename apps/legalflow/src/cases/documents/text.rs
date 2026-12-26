@@ -185,6 +185,7 @@ impl Case {
     ) -> Result<()> {
         let notify = queue_updates(tx, &request.chat)?;
         let at = request.as_of;
+        self.queue_orders(tx, self.as_of(at), notify)?;
         let pending = |doc: &super::Document| {
             doc.error.is_none()
                 && doc.pdf.as_ref().is_some_and(|r| {

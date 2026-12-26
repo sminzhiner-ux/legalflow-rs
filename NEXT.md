@@ -1,15 +1,15 @@
 # LegalFlow - состояние и следующий шаг
 
-В main [приём IMAP № 47](https://github.com/sminzhiner-ux/legalflow-rs/pull/47) на `7147ff2`. Устав 0.70. Рабочие источники и бот остаются у Go.
+Подготовлены [чтение распоряжений суда № 49](https://github.com/sminzhiner-ux/legalflow-rs/pull/49) и приём IMAP. Устав 0.70. Рабочие источники и бот остаются у Go.
 
 ## Текущая задача
 
-[№ 46](https://github.com/sminzhiner-ux/legalflow-rs/issues/46). [Распоряжения суда](docs/architecture/ADR-025-instructions.md) в PDF с привязкой к делу, странице и адресату. База версии 17. Проверка в GitHub Actions на вымышленном определении с двумя сроками.
+[№ 48](https://github.com/sminzhiner-ux/legalflow-rs/issues/48). [Подтверждённый срок на весь день](docs/architecture/ADR-026-order-files.md). База 18. Проверка на вымышленном определении с переносом заседания, двумя поручениями и отказом Telegram.
 
 Открытых вопросов по поведению нет. Решение о слиянии после независимого ревью и проверок итогового коммита. Состав и результат после слияния сверить на main.
 
 ## Дальше
 
-Дальше - скрытие, общий перечень и [выдача .ics на целый день](https://github.com/sminzhiner-ux/legalflow-rs/issues/48) через Telegram. Затем ИИ для календаря и совместная проверка подключений. [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
+[Все сроки, ручная выдача, скрытие и возврат № 50](https://github.com/sminzhiner-ux/legalflow-rs/issues/50). Затем ИИ для календаря и совместная проверка подключений. [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
 
 Подключение внешних сервисов, [передача бота](docs/telegram.md), установка на NAS, остановка Go и перенос данных требуют отдельных поручений.

@@ -270,6 +270,7 @@ version = "0.1.0-dev"
 dependencies = [
  "chrono",
  "legalflow-archive",
+ "legalflow-calendar",
  "legalflow-hearings",
  "legalflow-kad",
  "legalflow-mail",
@@ -293,11 +294,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "legalflow-calendar"
+version = "0.1.0-dev"
+dependencies = [
+ "chrono",
+]
+
+[[package]]
 name = "legalflow-hearings"
 version = "0.1.0-dev"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "legalflow-calendar",
  "serde",
 ]
 

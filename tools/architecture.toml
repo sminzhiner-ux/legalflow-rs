@@ -2,7 +2,7 @@
 [legalflow]
 path = "apps/legalflow"
 layer = "app"
-local = ["legalflow-archive", "legalflow-hearings", "legalflow-kad", "legalflow-mail", "legalflow-matching", "legalflow-pdf", "legalflow-storage"]
+local = ["legalflow-archive", "legalflow-calendar", "legalflow-hearings", "legalflow-kad", "legalflow-mail", "legalflow-matching", "legalflow-pdf", "legalflow-storage"]
 external = ["chrono", "serde", "serde_json", "tempfile", "ureq"]
 
 [legalflow-pdf]
@@ -44,5 +44,11 @@ external = ["chrono", "serde"]
 [legalflow-hearings]
 path = "crates/hearings"
 layer = "domain"
-local = []
+local = ["legalflow-calendar"]
 external = ["chrono", "chrono-tz", "serde"]
+
+[legalflow-calendar]
+path = "crates/calendar"
+layer = "domain"
+local = []
+external = ["chrono"]

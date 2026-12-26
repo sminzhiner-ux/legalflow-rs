@@ -1,6 +1,6 @@
 //! В транзакции приёма остаются только задания. Сводку и отдельные
 //! уведомления собираем по свежей карточке, в том числе после перезапуска.
-use super::{Action, Case, Receipt, Request, Result};
+use super::{Action, Case, Receipt, Request, Result, orders};
 use crate::notifications::{Chat, Context, Part, Sender, attempt_view, authorized, owner, result};
 use crate::telegram::Telegram;
 use chrono::{DateTime, Utc};
@@ -67,6 +67,16 @@ impl Case {
         view["confirmed"] = confirmed;
         view["delivery"] = json!(history);
         view["attempts"] = json!(attempts);
+        let mut calls = Vec::new();
+        for call in tx.order_calls(&self.profile.link())? {
+            calls.push(json!({
+                "ticket":call.ticket, "dispatch":call.dispatch, "at":call.at,
+                "result":result(call.outcome),
+                "check":(call.outcome == Outcome::Unknown)
+                    .then_some("Сверьте файл срока с чатом и записью в календаре."),
+            }));
+        }
+        view["order_files"] = json!(calls);
         Ok(())
     }
 }
@@ -180,6 +190,7 @@ impl Request {
             return Ok(());
         }
         let notices = tx.notices(&link)?;
+        tx.retry_orders(&link)?;
         let mut ids = Vec::new();
         for id in case.hearings(&tx)? {
             // Обновление другого источника не сдвигает время чтения PDF
@@ -194,6 +205,8 @@ impl Request {
         }
         tx.finish()?;
 
+        // При восстановлении отдаём только недостающие файлы принятого сообщения.
+        self.order_delivery(store, &link, now, received, true)?;
         let mut summary = false;
         for notice in notices {
             let mut telegram = Telegram::default();
@@ -225,10 +238,37 @@ impl Request {
                 }
             }
         }
+        self.order_delivery(store, &link, now, received, false)?;
         let tx = store.case_session()?;
         if let Some(current) = Case::read(&tx, &link)? {
             current.delivery_log(&tx, view)?;
             current.add_plan(&tx, self.as_of, view)?;
+        }
+        Ok(())
+    }
+
+    fn order_delivery(
+        &self,
+        store: &mut Store,
+        link: &str,
+        now: DateTime<Utc>,
+        received: &mut Vec<Receipt>,
+        restore: bool,
+    ) -> Result<()> {
+        let mut telegram = Telegram::default();
+        let mut sender = Sender {
+            chat: &self.chat,
+            now,
+            delayed: self.delayed.as_ref(),
+            send: &mut |part| self.transmit(&mut telegram, link, part),
+        };
+        if restore {
+            orders::files(store, &mut sender, link, None)?;
+        } else {
+            orders::remaining(store, &mut sender, link)?;
+        }
+        if telegram.received() {
+            received.push(self.receipt(telegram.text, telegram.files));
         }
         Ok(())
     }
@@ -252,13 +292,15 @@ impl Request {
         {
             return Ok(());
         }
-        let (body, members) = match notice.body {
+        let summary = notice.body.is_none();
+        let (mut body, members) = match notice.body {
             Some(text) => (text, Vec::new()),
             None => {
                 let summary = case.summary(&tx, sender.now)?;
                 (summary.body, summary.members)
             }
         };
+        let pending = orders::Pending::append(&tx, link, sender.now, &mut body, summary)?;
         let dispatch = tx.begin_text(
             link,
             Some(job),
@@ -269,14 +311,15 @@ impl Request {
         for (id, label) in &members {
             tx.include(dispatch, id, "Первая сводка", label.as_deref())?;
         }
+        pending.include(&tx, link, dispatch)?;
         tx.finish()?;
-        let files = members.iter().any(|(_, label)| label.is_some());
+        let files = pending.files || members.iter().any(|(_, label)| label.is_some());
         sender.text(store, dispatch, &body, files)?;
         for (id, label) in members {
             if label.is_some() && !sender.file(store, &id, Some(dispatch))? {
-                break;
+                return Ok(());
             }
         }
-        Ok(())
+        orders::files(store, sender, link, Some(dispatch))
     }
 }
