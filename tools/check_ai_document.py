@@ -25,12 +25,14 @@ def original(root, data):
         (root / "mail" / name).write_bytes(data)
 
 
-def again_from_card(root):
+def again_from_card(root, title=None):
     source = root / "source"
     data = json.loads(source.read_text())
     events = data["cards"][0]["kad"]["events"]
     duplicate = deepcopy(events[-1])
     duplicate.update(id="a41", date="2030-01-14")
+    if title:
+        duplicate["title"] = title
     duplicate["hearing"]["order"] = 3
     duplicate["hearing"]["decision"]["local"] = "2030-01-30T11:00:00"
     events.append(duplicate)
