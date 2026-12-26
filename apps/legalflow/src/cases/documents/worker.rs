@@ -72,9 +72,11 @@ impl Request {
                 continue;
             };
             if case.mode.is_none()
-                || !case.archive.entries.iter().any(|doc| {
-                    doc.file.is_some() && doc.error.is_none() && doc.pdf.is_none()
-                })
+                || !case
+                    .archive
+                    .entries
+                    .iter()
+                    .any(|doc| doc.file.is_some() && doc.error.is_none() && doc.pdf.is_none())
             {
                 continue;
             }

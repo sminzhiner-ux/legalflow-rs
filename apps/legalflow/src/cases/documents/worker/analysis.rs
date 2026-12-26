@@ -81,9 +81,10 @@ pub(super) fn schedule(
         }
     }
     let access = runtime.access(&tx);
-    let permit = access
-        .as_ref()
-        .and_then(|a| a.permit(Task::Document, &proceeding, &[sha.to_owned()]).ok());
+    let permit = access.as_ref().and_then(|a| {
+        a.permit(Task::Document, &proceeding, &[sha.to_owned()])
+            .ok()
+    });
     let Some(permit) = permit else {
         if let Some(mut job) = old {
             job.result = Output::Program;
