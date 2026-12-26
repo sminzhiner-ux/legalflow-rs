@@ -5,7 +5,9 @@ set -euo pipefail
 kit="$RUNNER_TEMP/kit"
 mkdir -p "$kit"/{input,examples,control}
 cp dsm/kit/{backup,inspect_trial,run,daily}.py "$kit/control/"
-cp dsm/kit/{manage.sh,README.md} "$kit/"
+cp dsm/kit/measure.py "$kit/control/"
+/usr/bin/python3 -I -B dsm/kit/measure.py page > "$kit/WEEK.html"
+cp dsm/kit/{manage.sh,README.md,WEEK.md} "$kit/"
 cp dsm/kit/probe.yml "$kit/"
 cp dsm/kit/page.py examples/mail/2.headers "$kit/examples/"
 # В комплекте a40 — первое назначение, a41 — следующий акт.

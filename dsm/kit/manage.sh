@@ -174,6 +174,7 @@ exercise() {
 
 case "$action" in
     copies) compose run --rm -T --no-deps copies ;;
+    form|report) compose run --rm -T --no-deps report "$action" ;;
     snapshot)
         test "$#" = 2 && test -f ../data/completed && test ! -e ../data/rehearsal || fail "Сначала завершите учебное испытание."
         compose run --rm -T --no-deps snapshot
