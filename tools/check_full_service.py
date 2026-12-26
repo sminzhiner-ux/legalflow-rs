@@ -47,8 +47,10 @@ def inbox(root):
 
 
 def event(part, expected_ai):
+    model_file = by_ai(part)
     if expected_ai is not None:
-        assert by_ai(part) == expected_ai
+        assert model_file == expected_ai
+    assert part.count("BEGIN:VEVENT") == part.count("END:VEVENT") == 1
     assert part.count("BEGIN:VCALENDAR") == part.count("END:VCALENDAR") == 1
     raw = part.split("BEGIN:VEVENT\r\n")[1].split("END:VEVENT\r\n")[0]
     rows = [line.split(":", 1) for line in raw.splitlines()]
