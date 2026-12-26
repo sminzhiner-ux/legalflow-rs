@@ -1,15 +1,15 @@
 # LegalFlow - состояние и следующий шаг
 
-[Сверка времени в Telegram](docs/telegram.md#исправление-времени-заседания). Устав 0.70. Рабочие источники и бот остаются у Go.
+[Сведения о пропусках с телефона](docs/telegram.md#состояние-источников). База 23. Устав 0.70. Рабочие источники и бот остаются у Go.
 
 ## Текущая задача
 
-[№ 64](https://github.com/sminzhiner-ux/legalflow-rs/issues/64). [Отчёт о пропусках](docs/telegram.md#состояние-источников) в привязанном личном чате. Сверка паузы КАД, приёма почты и прав после перезапуска на 13 вымышленных делах. База 23.
+[№ 66](https://github.com/sminzhiner-ux/legalflow-rs/issues/66). [Проверка в отдельном ящике с TLS](docs/architecture/ADR-035-study-imap.md). Два испытания на вымышленных поступлениях, ограничения прав и сверка флагов при перезапуске.
 
 Открытых вопросов по поведению нет. Решение о слиянии после независимого ревью и проверок итогового коммита. Состав и результат после слияния сверить на main.
 
 ## Дальше
 
-[Учебный ящик IMAP](https://github.com/sminzhiner-ux/legalflow-rs/issues/66), [комплект для проверки подключений](https://github.com/sminzhiner-ux/legalflow-rs/issues/68) и восстановление. [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
+[Комплект установки](https://github.com/sminzhiner-ux/legalflow-rs/issues/68) и [восстановление в отдельной папке](https://github.com/sminzhiner-ux/legalflow-rs/issues/69). [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
 
 Подключение внешних сервисов, [передача бота](docs/telegram.md), установка на NAS, остановка Go и перенос данных требуют отдельных поручений.

@@ -153,7 +153,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
       - name: Install C compiler for bundled SQLite
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools python3-reportlab fonts-dejavu-core
       - run: cargo +stable build --release --locked --target x86_64-unknown-linux-musl -p legalflow
       - name: Build and run container
         run: |
@@ -177,6 +177,8 @@ jobs:
               .cases[0].documents[1].pdf.hearing=="session"'
       - name: Проверить изоляцию Chromium, паузу и почту после перезапуска
         run: bash dsm/check-browser.sh
+      - name: Проверить права и флаги на отдельном IMAP с TLS, перенос и срок после перезапуска
+        run: bash dsm/check-mail.sh
       - if: github.event_name == 'workflow_dispatch'
         run: docker save -o legalflow-dsm-amd64.tar legalflow:test legalflow:browser
       - if: github.event_name == 'workflow_dispatch'

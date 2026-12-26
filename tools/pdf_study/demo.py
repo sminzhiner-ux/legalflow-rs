@@ -8,7 +8,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 
-def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=None, hearing=True):
+def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=None, hearing=True, initial_eleven=False):
     data = BytesIO()
     for name, font in (("Body", "DejaVuSerif"), ("Label", "DejaVuSans"),
                        ("Heading", "DejaVuSans-Bold")):
@@ -39,7 +39,7 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=
         if number == 1:
             line(293, "УСТАНОВИЛ:", "Heading", 12, "#15685e")
             line(255, "Заседание назначено на 28 января 2030 года")
-            line(235, "в 10:00.")
+            line(235, "в 11:00." if initial_eleven else "в 10:00.")
             line(195, "Ответчик просит отложить заседание на 5 февраля")
             line(175, "2030 года в 15:00.")
             if tail == "quoted":
@@ -87,4 +87,5 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=
 
 
 if __name__ == "__main__":
-    sys.stdout.buffer.write(demo(recess="--break" in sys.argv, deadlines="--deadlines" in sys.argv))
+    sys.stdout.buffer.write(demo(recess="--break" in sys.argv, deadlines="--deadlines" in sys.argv,
+                                 initial_eleven="--initial-eleven" in sys.argv))
