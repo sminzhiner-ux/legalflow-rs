@@ -134,6 +134,11 @@ jobs:
           if [ ! -x /usr/bin/pdftotext ]; then
             sudo apt-get update && sudo apt-get install -y poppler-utils
           fi
+      - name: Открыть бланк без сети, заполнить, сохранить, прочитать и подготовить к печати
+        run: |
+          export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
+          python3 -I -B dsm/kit/measure.py page > "$RUNNER_TEMP/WEEK.html"
+          node tools/check_week_form.cjs "$RUNNER_TEMP/WEEK.html"
       - name: Read changing court pages in isolated Chromium
         run: |
           export LEGALFLOW_NODE="$(command -v node)"
@@ -189,10 +194,23 @@ jobs:
         run: bash dsm/check-connection.sh
       - name: Принять отмену до ответа чата и модели, проверить возврат источников
         run: bash dsm/check-week.sh
+      - name: Проверить подсчёт контрольной недели и пропущенных событий
+        run: /usr/bin/python3 -B tools/check_week_report.py
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: legalflow-dsm-amd64
           path: ${{ runner.temp }}/kit/
+          if-no-files-found: error
+          retention-days: 14
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: legalflow-week
+          path: |
+            ${{ runner.temp }}/kit/WEEK.html
+            ${{ runner.temp }}/kit/WEEK.md
+            ${{ runner.temp }}/kit/README.md
+            ${{ runner.temp }}/kit/REVISION
           if-no-files-found: error
           retention-days: 14

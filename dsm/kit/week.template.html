@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Контрольная неделя · LegalFlow</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#112f38;background:#f4f6f4;font:16px/1.5 system-ui,sans-serif}
+header,main,nav{max-width:1050px;margin:auto;padding:20px 24px}
+header{padding-top:36px}
+small{font-weight:650;color:#11645d;letter-spacing:.05em}
+h1,h2,p{margin:0 0 10px}
+h1{font:500 clamp(2em,5vw,3.2em)/1.15 Georgia,serif;margin-top:10px}
+p{max-width:82ch}
+.tools{position:sticky;top:0;background:#f4f6f4;border-block:1px solid #c7d4d1;z-index:1}
+nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding-block:10px}
+button,select,input{border:1px solid #9bafad;border-radius:6px;background:white;color:inherit;padding:9px;font:inherit;min-width:0}
+button{font-weight:600;cursor:pointer;padding-inline:14px}
+#jump{max-width:100%;width:240px;text-overflow:ellipsis}
+#save{background:#135b55;color:white;border-color:#135b55}
+:focus-visible{outline:3px solid #bc620b;outline-offset:2px}
+output{font-size:14px;color:#365552}
+section{margin-bottom:24px;background:white;padding:22px;border:1px solid #d7e1df;border-radius:10px;break-inside:avoid}
+h2{font-size:20px}
+section p{font-size:14px;color:#4c6269}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:16px}
+label{display:flex;flex-direction:column;justify-content:space-between;gap:6px;font-size:15px}
+@media(max-width:580px){header,main,nav{padding-inline:14px}section{padding:16px}button{padding:9px;font-size:14px}output{width:100%}}
+@media print{
+  .tools{display:none}body{background:white}header,main{padding:0}
+  body,small,label,input,select,section p{font-size:9pt}h1{font-size:20pt}h2{font-size:12pt}
+  section{margin:10px 0;padding:10px}input,select{padding:3px;appearance:none}
+  .grid{grid-template-columns:repeat(3,1fr);gap:8px}
+}
+</style>
+<body>
+<header>
+<small>LEGALFLOW　/　Д-011/2030</small>
+<h1>Контрольная неделя</h1>
+<p>Семь суток на Synology. Все отметки по Москве. Ведите отдельный журнал для каждого опыта. Пустое поле означает, что результат неизвестен.</p>
+<p>Без связи с сервером. Перед закрытием сохраните файл в защищённой папке. Чтобы продолжить, откройте его в новом пустом бланке. Не вводите данные реальных дел.</p>
+</header>
+<div class="tools"><nav aria-label="Действия с журналом">
+<button id="save">Сохранить файл</button>
+<button id="load">Открыть файл</button><input id="upload" type="file" hidden accept=".json">
+<button id="print">Печать</button>
+<select id="jump" aria-label="Перейти к разделу"><option value="">Перейти к разделу</option></select>
+<output id="status" aria-live="polite"></output>
+</nav></div>
+<main><noscript>Для заполнения без JavaScript используйте команду form из WEEK.md.</noscript></main>
+<script>
+"use strict";
+const sample = __BLANK__;
+const main = document.querySelector("main");
+const byId = id => document.getElementById(id);
+const fields = [];
+const show = message => { byId("status").textContent = message; };
+const part = (parent, tag, text) => {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  parent.append(node);
+  return node;
+};
+const flag = ["Часовой пояс верен", "ИИ был доступен и разрешён", "Содержание и версия верны",
+              "Задержка реального Telegram подтверждена", "Проверка внешнего восстановления"];
+const time = ["Окончание наблюдения", "Первый текст", "Первый файл", "Открыто на телефоне",
+              "Дата на телефоне", "Время местной копии", "Последнее подтверждение вне NAS"];
+function section(title, path, keys, hint) {
+  const box = part(main, "section");
+  part(box, "h2", title);
+  byId("jump").add(new Option(title, String(main.querySelectorAll("section").length - 1)));
+  if (hint) part(box, "p", hint);
+  const grid = part(box, "div");
+  grid.className = "grid";
+  for (const key of keys) {
+    const label = part(grid, "label", key);
+    const yesNo = ["До недели","Сверка"].includes(title) || flag.includes(key);
+    const options = key === "Вид" ? ["без результата","имитация","с устройства"] :
+      key === "Источник файла" ? [null,"ИИ","Программа"] : yesNo ? [null,true,false] : null;
+    const control = part(label, options ? "select" : "input");
+    control.autocomplete = "off";
+    control.setAttribute("aria-label",key);
+    if (options) {
+      for (const value of options) {
+        const name = value === true ? "Да" : value === false ? "Нет" : value ?? "Нет отметки";
+        control.add(new Option(name));
+      }
+    } else if (key === "Дата начала МСК") control.type = "date";
+    else if (title === "Возврат источников" || time.includes(key)) control.type = "datetime-local";
+    else {control.type = "number"; control.min = 0; control.max = 999999999999; control.step = 1;}
+    fields.push({path, key, control, options});
+  }
+}
+section("Наблюдение", [], Object.keys(sample).filter(k => !sample[k] || typeof sample[k] !== "object"),
+  "Дату начала укажите до первого события. Окончание запишите в конце опыта. Все счётчики заполняйте целыми числами.");
+for (const [name, data] of Object.entries(sample)) {
+  if (!data || typeof data !== "object") continue;
+  if (Object.values(data)[0] === null) section(name, [name], Object.keys(data));
+  else for (const [key, row] of Object.entries(data)) {
+    const title = name === "Дни" ? "День " + key : name + " · " + key;
+    const hint = name !== "События" ? "" : key === "Отмена" ?
+      "Ожидается одно сообщение без вложения. Укажите число файлов. Поля о самом файле оставьте пустыми." :
+      "Запишите первое получение текста и файла. Время открытия и дату самого заседания укажите раздельно.";
+    section(title, [name,key], Object.keys(row), hint);
+  }
+}
+byId("jump").onchange = function () {
+  if (this.value === "") return;
+  const target = main.querySelectorAll("section")[Number(this.value)];
+  target.style.scrollMarginTop = (document.querySelector(".tools").offsetHeight + 12) + "px";
+  target.scrollIntoView();
+  target.querySelector("select,input").focus({preventScroll:true});
+  this.selectedIndex = 0;
+};
+const valueAt = (data, path) => path.reduce((row, key) => row[key], data);
+function collect() {
+  const result = structuredClone(sample);
+  for (const {path, key, control:c, options} of fields) {
+    if (!c.reportValidity()) throw Error();
+    valueAt(result, path)[key] = options ? options[c.selectedIndex] :
+      !c.value ? null : c.type === "number" ? c.valueAsNumber : c.value.replace("T"," ");
+  }
+  return result;
+}
+let edited = false;
+main.oninput = () => {edited = true; show("Сохраните изменения");};
+byId("print").onclick = () => window.print();
+byId("save").onclick = () => {
+  try {
+    const data = JSON.stringify(collect(), null, 2);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([data],{type:"application/json"}));
+    link.download = "week.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    show("Проверьте сохранение файла");
+  } catch {show("Проверьте отмеченное поле");}
+};
+byId("load").onclick = () => {
+  if (edited) return show("Сначала сохраните записи и откройте новый бланк");
+  byId("upload").click();
+};
+byId("upload").onchange = async function () {
+  try {
+    const [file] = this.files;
+    if (!file || file.size > 65536 || edited) throw Error();
+    const source = (await file.text()).trim();
+    const data = JSON.parse(source);
+    const values = fields.map(({path, key, control, options}) => {
+      const v = valueAt(data,path)[key];
+      const c = control.cloneNode(true);
+      if (options) {
+        if (!options.includes(v)) throw Error();
+        return options.indexOf(v);
+      }
+      c.value = v === null ? "" : String(v).replace(" ","T");
+      const read = !c.value ? null : c.type === "number" ? c.valueAsNumber : c.value.replace("T"," ");
+      if (!c.checkValidity() || read !== v) throw Error();
+      return c.value;
+    });
+    const known = structuredClone(sample);
+    fields.forEach(({path,key}) => {valueAt(known,path)[key] = valueAt(data,path)[key];});
+    if (edited || JSON.stringify(known,null,2) !== source) throw Error();
+    fields.forEach(({control,options},i) => {control[options ? "selectedIndex" : "value"] = values[i];});
+    edited = true;
+    show("Записи загружены");
+  } catch {show("Нужен файл, сохранённый этим бланком");}
+  finally {this.value = "";}
+};
+</script>
+</body>
+</html>
