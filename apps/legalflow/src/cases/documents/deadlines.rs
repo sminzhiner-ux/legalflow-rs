@@ -16,6 +16,7 @@ pub(in crate::cases) struct Order {
     pub party: Option<String>,
     pub ours: bool,
     pub active: bool,
+    pub hidden: bool,
     #[serde(flatten)]
     pub source: Instruction,
 }
@@ -33,6 +34,10 @@ fn brief(text: &str) -> String {
 }
 
 impl Order {
+    pub fn visible(&self) -> bool {
+        self.ours && self.active && !self.hidden
+    }
+
     pub fn repeats(&self, action: &str, due: &str) -> bool {
         self.ours
             && normalized(&self.source.action) == normalized(action)
@@ -172,6 +177,7 @@ impl Case {
                     source.day = None;
                 }
                 let order = Order {
+                    hidden: self.hidden(&item),
                     key: item.clone(),
                     event: doc.event.clone(),
                     basis: doc.title.clone(),

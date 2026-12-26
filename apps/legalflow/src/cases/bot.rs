@@ -1,5 +1,6 @@
 //! Один исполнитель команд на установку. До подтверждения позиции храним
 //! действие, до обращения в сеть - неопределённый исход. Тексты чата не нужны.
+mod deadlines;
 use super::{Action, Card, Case, Mode, Request, Result};
 use crate::notifications::{Part, Sender, authorized, result};
 use crate::telegram::api::Api;
@@ -60,6 +61,7 @@ enum Command {
     Party(super::card::Party),
     Set(Mode),
     Calendar(Identity, String),
+    Deadlines(deadlines::Choice),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -223,30 +225,41 @@ impl State {
                     command: Command::Calendar(id.clone(), key.into()),
                 });
             }
+            if let Command::Deadlines(choice) = &task.command
+                && let Some(command) = choice.file_request(key)
+            {
+                return Some(Task {
+                    link: task.link.clone(),
+                    command,
+                });
+            }
             let selected = self.buttons.remove(key)?;
             self.clear_menu(&selected.link);
             return Some(selected);
         }
-        let query = msg["text"].as_str()?.strip_prefix("/lf40 ")?.trim();
+        let (query, command) = deadlines::query(msg["text"].as_str()?)?;
         let mut matches = req.cards.as_ref()?.iter().filter_map(|raw| {
             let card = Card::deserialize(raw).ok()?;
             let p = card.profile;
             p.validate().ok()?;
             let link = p.link();
             let grant = policy.cases.get(&link)?;
-            (date >= grant.since && (p.number == query || p.court_link() == query || link == query))
-                .then_some(link)
+            let selected =
+                query.is_empty() || p.number == query || p.court_link() == query || link == query;
+            (date >= grant.since && selected).then_some(link)
         });
         let link = matches.next()?;
-        matches.next().is_none().then_some(Task {
-            link,
-            command: Command::Open,
-        })
+        matches.next().is_none().then_some(Task { link, command })
     }
 
     fn clear_menu(&mut self, link: &str) {
-        self.buttons
-            .retain(|_, t| t.link != link || matches!(t.command, Command::Calendar(..)));
+        self.buttons.retain(|_, t| {
+            t.link != link
+                || matches!(
+                    t.command,
+                    Command::Calendar(..) | Command::Deadlines(deadlines::Choice::File(..))
+                )
+        });
     }
 }
 
@@ -276,7 +289,9 @@ impl Channel {
 
     pub(super) fn send(&self, req: &Request, link: &str, part: Part<'_>) -> Result<Outcome> {
         let mut rows = Vec::new();
-        if matches!(part, Part::Text(_, true)) && !link.is_empty() {
+        if let Part::Text(body, files) = &part
+            && !link.is_empty()
+        {
             let mut db = Store::open(&self.db)?;
             let tx = db.case_session()?;
             if !authorized(&tx, &req.chat)? {
@@ -284,7 +299,10 @@ impl Channel {
             }
             let mut state = State::load(&tx)?;
             if let Some(case) = Case::read(&tx, link)? {
-                rows = state.calendar(&tx, &case, req.as_of)?;
+                if *files {
+                    rows = state.calendar(&tx, &case, req.as_of)?;
+                }
+                state.order_buttons(&mut rows, &case, req.as_of, body);
             }
             state.save(tx)?;
         }
@@ -398,6 +416,9 @@ impl State {
         if let Command::Calendar(id, key) = &task.command {
             return self.requested(db, req, channel, &task, id, key);
         }
+        if let Command::Deadlines(choice) = &task.command {
+            return self.deadlines(db, req, channel, &task, choice);
+        }
         let mut open = req.clone();
         open.query = link.clone();
         open.mode = None;
@@ -455,6 +476,7 @@ impl State {
             }
             rows.extend(self.calendar(&tx, &case, req.as_of)?);
             let summary = case.summary(&tx, req.as_of)?.body;
+            self.order_buttons(&mut rows, &case, req.as_of, &summary);
             let details = summary.split_once('\n').map_or("", |(_, text)| text);
             let warning = view["warning"].as_str().unwrap_or_default();
             format!("{mode}\n{details}{warning}")
