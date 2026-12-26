@@ -36,7 +36,14 @@ pub(super) fn challenge(data: &[u8]) -> Result<bool, Failure> {
 }
 
 fn inspect(html: &str, challenge_only: bool) -> Result<Value, Failure> {
-    let dump = render(html, challenge_only).map_err(|error| match error.kind() {
+    let result = match std::env::var_os("LEGALFLOW_KAD_SOCKET") {
+        #[cfg(unix)]
+        Some(path) => super::isolated::render(Path::new(&path), html, challenge_only),
+        #[cfg(not(unix))]
+        Some(_) => Err(std::io::ErrorKind::Unsupported.into()),
+        None => render(html, challenge_only),
+    };
+    let dump = result.map_err(|error| match error.kind() {
         std::io::ErrorKind::TimedOut => Unavailable("Chromium не ответил вовремя"),
         _ => Unavailable("не удалось прочитать страницу в Chromium"),
     })?;
@@ -45,7 +52,7 @@ fn inspect(html: &str, challenge_only: bool) -> Result<Value, Failure> {
     serde_json::from_str(json).map_err(|_| super::UNKNOWN)
 }
 
-fn render(html: &str, challenge_only: bool) -> std::io::Result<String> {
+pub(super) fn render(html: &str, challenge_only: bool) -> std::io::Result<String> {
     let executable = std::env::var_os("LEGALFLOW_CHROMIUM")
         .filter(|path| Path::new(path).is_absolute())
         .ok_or(std::io::ErrorKind::NotFound)?;

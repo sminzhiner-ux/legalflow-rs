@@ -1,5 +1,7 @@
 //! Два источника КАД. Только явно выбранный режим live может обратиться к сайту.
 mod browser;
+#[cfg(unix)]
+pub mod isolated;
 pub mod live;
 pub mod pdf;
 

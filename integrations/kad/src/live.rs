@@ -45,6 +45,9 @@ fn program(name: &str) -> std::io::Result<PathBuf> {
 }
 
 fn browse(request: &Value, path: &Path, home: &Path) -> std::io::Result<String> {
+    if std::env::var_os("LEGALFLOW_KAD_SOCKET").is_some() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
     std::fs::write(path.join("session.cjs"), include_str!("session.cjs"))?;
     std::fs::write(path.join("network.cjs"), include_str!("network.cjs"))?;
     std::fs::write(path.join("read.cjs"), include_str!("read.cjs"))?;
