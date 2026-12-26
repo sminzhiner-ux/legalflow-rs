@@ -45,10 +45,18 @@ def phase(chat, name):
         with sqlite3.connect("file:/state/db?mode=ro", uri=True) as db:
             expected = 5 if name == "repeat" else 2
             assert db.execute("SELECT count(*) FROM mail_receipts").fetchone() == (expected,)
-        card, = chat.tick("/lf40 Д-011/2030", at=AFTER)
-        assert "В календарь · 31.01" not in str(card) and not chat.files
-        chat.tick((ROOT / "old-button").read_text(), at=AFTER)
+        cancellation_saved()
+        # Первое нажатие именно после перезапуска. Потеря кнопки не должна
+        # выглядеть как отказ от устаревшей выдачи.
+        old = (ROOT / "old-button").read_text()
+        reminder, = chat.tick(old, at=AFTER)
+        assert "Заседание отменено" in reminder["text"] and "прежнюю запись в календаре" in reminder["text"]
         assert not chat.files and not chat.uncertain
+        assert not chat.tick(old, at=AFTER) and not chat.files
+        card, = chat.tick("/lf40 Д-011/2030", at=AFTER)
+        assert "Дело на контроле" in card["text"] and "В календарь · 31.01" not in str(card) and not chat.files
+        if name == "repeat-ai":
+            assert "22.01.2030" in card["text"] and "25.01.2030" not in card["text"]
         cancellation_saved()
         kind = "move" if name == "repeat" else "orders"
         original, = Path("/archive").rglob("*.pdf")
@@ -59,6 +67,8 @@ def phase(chat, name):
 def cancellation_saved():
     with sqlite3.connect("file:/state/db?mode=ro", uri=True) as db:
         case = json.loads(db.execute("SELECT payload FROM cases").fetchone()[0])
+        (state,), = db.execute("SELECT state FROM hearings").fetchall()
+        assert json.loads(state) == "Cancelled"
         assert len(case["kad"]["entries"]) == 43
         assert {"a41", "a42", "a43"} <= {row["event"]["id"] for row in case["kad"]["entries"]}
 
@@ -95,7 +105,8 @@ def delayed_model(chat):
                 until(lambda: (ROOT / "sending").exists())
                 wait_for_page()
                 cancel, = chat.tick(at=CANCEL)
-                assert "отменено" in cancel["text"].lower() and not chat.files
+                assert "отменено" in cancel["text"].lower() and "31.01.2030 14:30" in cancel["text"]
+                assert not chat.files
                 cancellation_saved()
             finally:
                 release.set()
@@ -110,8 +121,6 @@ def delayed_model(chat):
             assert not chat.tick(at=AFTER) and not chat.files
             old = key(move, "В календарь · 31.01")
             (ROOT / "old-button").write_text(old)
-            chat.tick(old, at=AFTER)
-            assert not chat.files
             card, = chat.tick("/lf40 Д-011/2030", at=AFTER)
             assert "22.01.2030" in card["text"] and not chat.files
             assert "В календарь · 31.01" not in str(card)
@@ -151,11 +160,9 @@ def delayed(chat):
     assert not premature.is_set()
     move, cancellation = chat.messages
     assert "30.01.2030 11:00" in move["text"] and "31.01.2030 14:30" in move["text"]
-    assert "отменено" in cancellation["text"].lower()
+    assert "отменено" in cancellation["text"].lower() and "31.01.2030 14:30" in cancellation["text"]
     old = key(move, "В календарь · 31.01")
     (ROOT / "old-button").write_text(old)
-    chat.tick(old, at=AFTER)
-    assert not chat.files
 
 
 if __name__ == "__main__":
