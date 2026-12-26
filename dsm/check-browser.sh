@@ -61,6 +61,36 @@ tick "2030-01-15T09:05:00Z restore $start" | jq -e '.recovery.remaining == 1 and
 cp "examples/kad/$page" "$tmp/input/$page"
 tick "2030-01-15T09:06:00Z restore $start" | jq -e '.paused_since == null and
     (.calls | length) == 1 and .cases[0].gap == null and (.alerts | length) == 1'
+# Перезапуск после паузы. В журнале есть перенос из письма. В карточке
+# появился тот же акт. Оба способа получения должны указать один файл.
+printf '%s\n' '[{"link":"https://kad.arbitr.ru/Card/romashka11.first.demo","directory":"/private/archive"}]' \
+    > "$tmp/input/folders.json"
+mkdir -p "$tmp/input/romashka11/a41"
+cp examples/pdf-study/romashka.pdf "$tmp/input/romashka11/a41/move.pdf"
+sudo cp examples/pdf-study/romashka.pdf "$tmp/private/mail/2.pdf"
+sudo cp -R "$tmp/input/romashka11" "$tmp/private/mail/"
+cat > "$tmp/change" <<'END'
+    <li id="a41" class="hearing">
+      <time>2030-01-14</time> <b>Определение об отложении</b> <em>2030-01-15</em>
+      <section data-session="session" data-order="3">
+        <strong>Перенесено</strong> <time>2030-01-30 11:00</time> <span>Europe/Moscow</span> <i>зал 7</i>
+      </section>
+      <a href="/PdfDocument/romashka11/a41/move.pdf">PDF</a>
+    </li>
+END
+sed 's/data-total="40"/data-total="41"/' "examples/kad/$page" | awk -v extra="$tmp/change" '
+    /<\/ol>/ { while ((getline row < extra) > 0) print row; close(extra) }
+    { print }
+' > "$tmp/input/$page"
+settings+=(-e LEGALFLOW_CASE_DIRS=/input/folders.json)
+tick 2030-01-15T15:00:00Z | jq -e '.cases[0] as $c |
+    if $c.archive_bound and $c.kad_count == 41 and .received == [] and
+    ($c.documents | length) == 3 and ([$c.documents[].path] | unique | length) == 1 and
+    ([$c.documents[].sha256] | unique | length) == 1 and
+    ($c.documents | all(.path and .sha256 and .pdf and .error == null))
+    then true else {warnings, calls, received, docs: $c.documents} | error(tostring) end'
+test "$(sudo find "$tmp/private/archive" -type f -iname '*.pdf' | wc -l)" = 1
+tick 2030-01-15T15:01:00Z | jq -e '.received == [] and .calls == []'
 docker stop browser
-tick 2030-01-15T15:00:00Z | jq -e '.cases[0].gap != null and
-    .cases[0].mail_success == "2030-01-15T15:00:00Z"'
+tick 2030-01-16T03:30:00Z | jq -e '.cases[0].gap != null and
+    .cases[0].mail_success == "2030-01-16T03:30:00Z"'

@@ -89,6 +89,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y python3-reportlab fonts-dejavu-core
           /usr/bin/python3 -B tools/check_deadlines.py ./target/release/legalflow
+          /usr/bin/python3 -B tools/check_service_archive.py ./target/release/legalflow
       - name: Проверить скрытие, возврат и ручную выдачу срока в личном чате
         if: runner.os == 'Linux'
         run: /usr/bin/python3 -B tools/check_telegram_orders.py ./target/release/legalflow

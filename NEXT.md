@@ -1,15 +1,15 @@
 # LegalFlow - состояние и следующий шаг
 
-[Готовим календарь через ИИ](docs/architecture/ADR-030-ai-delivery.md). Устав 0.70. Рабочие источники и бот остаются у Go.
+[Разбор ИИ по странице и цитате](docs/architecture/ADR-031-ai-document.md). База 21. Устав 0.70. Рабочие источники и бот остаются у Go.
 
 ## Текущая задача
 
-[№ 58](https://github.com/sminzhiner-ux/legalflow-rs/issues/58). [Сверяем разбор разрешённого акта](docs/architecture/ADR-031-ai-document.md) по странице и цитате. При отказе разбираем программно. База 21.
+[№ 60](https://github.com/sminzhiner-ux/legalflow-rs/issues/60). [Связываем дело с папкой](docs/architecture/ADR-032-service-originals.md) при выборе режима в чате. Проверяем перезапуск и один оригинал из письма и учебного КАД.
 
 Открытых вопросов по поведению нет. Решение о слиянии после независимого ревью и проверок итогового коммита. Состав и результат после слияния сверить на main.
 
 ## Дальше
 
-Связать папку с делом из [команды Telegram](https://github.com/sminzhiner-ux/legalflow-rs/issues/60), пройти общий вымышленный сценарий и собрать комплект для проверки подключений. [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
+[Общая проверка от ящика до календаря](https://github.com/sminzhiner-ux/legalflow-rs/issues/62), [правка на телефоне](https://github.com/sminzhiner-ux/legalflow-rs/issues/63) и комплект до подключения. [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
 
 Подключение внешних сервисов, [передача бота](docs/telegram.md), установка на NAS, остановка Go и перенос данных требуют отдельных поручений.

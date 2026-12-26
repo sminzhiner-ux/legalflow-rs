@@ -128,7 +128,8 @@ impl Request {
         received: &mut Vec<Receipt>,
         mut mailbox: Option<&mut Mailbox>,
     ) -> Result<Value> {
-        let lock = exclusive(db, self.action != super::Action::Inbox);
+        let service_pdf = self.intake_only && self.action == super::Action::Documents;
+        let lock = exclusive(db, !service_pdf && self.action != super::Action::Inbox);
         let tx = store.case_session()?;
         let Some(mut case) = Case::read(&tx, &self.query)? else {
             return Ok(json!({"warning": "Сначала выберите дело."}));
@@ -165,6 +166,9 @@ impl Request {
             return Ok(view);
         }
         let lock = lock?;
+        if service_pdf && lock.is_none() {
+            return Ok(json!({"archive_busy":true}));
+        }
         let Some(root) = case.archive.directory.clone() else {
             return case.view(&tx, self.as_of, false);
         };
@@ -186,7 +190,12 @@ impl Request {
         };
         tx.finish()?;
         let offline = self.pages.is_none() && mailbox.is_none();
-        for index in (0..batch.count).rev() {
+        let first = if service_pdf {
+            batch.count.saturating_sub(1)
+        } else {
+            0
+        };
+        for index in (first..batch.count).rev() {
             let tx = store.case_session()?;
             let Some(current) = batch.current(&tx, &self.query)? else {
                 break;
@@ -209,7 +218,8 @@ impl Request {
                     break;
                 }
                 let tx = store.case_session()?;
-                if tx.paused_since()?.is_some()
+                if service_pdf && !self.chat.can_collect(&tx)?
+                    || tx.paused_since()?.is_some()
                     || batch.current(&tx, &self.query)?.is_none_or(|case| {
                         case.mode.is_none()
                             || (doc.mail.is_none() && case.mode != Some(Mode::Monitor))

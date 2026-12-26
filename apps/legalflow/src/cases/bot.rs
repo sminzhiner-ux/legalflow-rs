@@ -499,6 +499,11 @@ impl State {
         };
         let view =
             open.accept_source(db, &mut Vec::new(), |store| open.lookup(store, &open.query))?;
+        if matches!(task.command, Command::Set(_))
+            && open.bind_active(db, Some(&channel.path)).is_err()
+        {
+            eprintln!("Сверьте папки учебных дел.");
+        }
         let tx = db.case_session()?;
         self.clear_menu(link);
         let body = if let Some(prompt) = view["prompt"].as_str() {
