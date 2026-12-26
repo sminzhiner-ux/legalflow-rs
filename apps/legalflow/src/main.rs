@@ -1,3 +1,4 @@
+mod ai;
 mod cases;
 mod notifications;
 mod replay;
@@ -13,6 +14,14 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        (Some("ai-info"), [file]) | (Some("ai-test"), [file, _]) => {
+            let code = rest.get(1).map(|s| s.to_str().unwrap_or_default());
+            let Some(output) = ai::inspect(file.as_ref(), code) else {
+                eprintln!("Проверьте настройки ИИ и код выбранного подключения.");
+                return ExitCode::FAILURE;
+            };
+            println!("{output}");
+        }
         #[cfg(unix)]
         (Some("kad-render"), []) => {
             let socket = std::path::Path::new("/run/kad/render.sock");
@@ -97,6 +106,8 @@ fn main() -> ExitCode {
             );
         }
         (None | Some("--help" | "-h"), []) => {
+            println!("  ai-info ФАЙЛ      Показать маршрут и код проверки без обращения к модели");
+            println!("  ai-test ФАЙЛ КОД  Запросить .ics на встроенном учебном примере");
             println!("  service ФАЙЛ --db БАЗА --mail-dir ЯЩИК    Работать до команды stop");
             println!("    --telegram ПРАВА    Только после передачи бота владельцем");
             println!(
