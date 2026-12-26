@@ -418,9 +418,8 @@ impl State {
             Command::Set(Mode::MailOnly) => Action::Stop,
             _ => Action::Open,
         };
-        let view = open.accept_source(db, &mut Vec::new(), |store| {
-            open.lookup(store, &open.query)
-        })?;
+        let view =
+            open.accept_source(db, &mut Vec::new(), |store| open.lookup(store, &open.query))?;
         let tx = db.case_session()?;
         self.clear_menu(link);
         let body = if let Some(prompt) = view["prompt"].as_str() {

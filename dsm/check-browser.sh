@@ -6,6 +6,7 @@ mkdir -p "$tmp"/{exchange,input,private/mail,private/archive}
 bash dsm/browser-profile.sh > "$tmp/browser.json"
 docker build -t legalflow:browser -f dsm/browser.Dockerfile target/x86_64-unknown-linux-musl/release
 cp examples/mail/* "$tmp/private/mail/"
+cp examples/case.json "$tmp/input/source.json"
 cp examples/kad/*.html "$tmp/input/"
 jq '.client="seller" | .mode="monitor" | .query="https://kad.arbitr.ru/Card/romashka11.first.demo"' \
     examples/kad/open.json > "$tmp/input/open.json"
@@ -27,21 +28,28 @@ docker exec browser sh -ec 'test ! -e /private && test ! -e /input && test ! -e 
 run_app() {
     docker run -i --rm "${common[@]}" -v "$tmp/exchange:/run/kad:ro" \
         -v "$tmp/input:/input:ro" -v "$tmp/private:/private" \
-        -e LEGALFLOW_KAD_SOCKET=/run/kad/render.sock -e LEGALFLOW_KAD_PAGES=/input \
+        "${settings[@]}" \
         legalflow:test "$@"
 }
+socket=(-e LEGALFLOW_KAD_SOCKET=/run/kad/render.sock)
+pages=(-e LEGALFLOW_KAD_PAGES=/input)
+settings=("${socket[@]}" "${pages[@]}")
 run_app case /input/open.json --db /private/db --kad-pages /input |
     jq -e '.kad_count == 40 and .plan[0].start == "2030-01-28T08:00:00Z"'
 page=romashka11.first.demo.html
 echo '<form id="confirm"></form>' > "$tmp/input/$page"
 tick() {
-    printf '%s\nstop\n' "$1" | run_app service /input/open.json --db /private/db \
+    printf '%s\nstop\n' "$1" | run_app service /input/source.json --db /private/db \
         --mail-dir /private/mail --clock-stdin
 }
 start=2030-01-15T09:00:00Z
 tick "$start" | jq -e '.recovery.remaining == 1 and (.received | length) == 1'
+settings=("${pages[@]}")
 tick 2030-01-15T09:04:00Z | jq -e '.recovery.remaining == 1 and .calls == [] and
     .cases[0].mail_count == 1 and (.service_delivery | length) == 1'
+settings=("${socket[@]}")
+tick "2030-01-15T09:04:30Z restore $start" | jq -e '.recovery.remaining == 1 and .calls == []'
+settings=("${socket[@]}" "${pages[@]}")
 tick "2030-01-15T09:05:00Z restore $start" | jq -e '.recovery.remaining == 1 and .received == []'
 cp "examples/kad/$page" "$tmp/input/$page"
 tick "2030-01-15T09:06:00Z restore $start" | jq -e '.paused_since == null and

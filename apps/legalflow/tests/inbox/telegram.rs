@@ -72,7 +72,13 @@ impl Service {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         server.set_nonblocking(true).unwrap();
         let port = server.local_addr().unwrap().port().to_string();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
+        if root.join("render.sock").exists() {
+            command
+                .env("LEGALFLOW_KAD_PAGES", &root)
+                .env("LEGALFLOW_KAD_SOCKET", root.join("render.sock"));
+        }
+        let mut child = command
             .current_dir(&root)
             .args([
                 "service",
@@ -221,6 +227,55 @@ impl Service {
 fn first(data: &mut Value) {
     let events = &mut data["cards"][0]["kad"]["events"];
     events[39]["hearing"]["decision"]["local"] = json!("2030-01-28T10:00:00");
+}
+
+#[cfg(unix)]
+#[test]
+fn browser_must_match_the_grant_before_menu_and_after_click() {
+    use std::os::unix::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let data = example();
+    fs::write(root.join("source"), data.to_string()).unwrap();
+    fs::write(root.join("rights"), policy().to_string()).unwrap();
+    fs::write(root.join("romashka11.first.demo.html"), "page").unwrap();
+    let server = UnixListener::bind(root.join("render.sock")).unwrap();
+    let mut card = data["cards"][0].clone();
+    card["link"] = json!(LINK);
+    let mut wrong = card.clone();
+    wrong["number"] = json!("Д-999/2030");
+    let mut changed = card.clone();
+    changed["parties"][0]["name"] = json!("Лилия");
+    let renderer = std::thread::spawn(move || {
+        for row in [wrong, card, changed] {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut input = Vec::new();
+            socket.read_to_end(&mut input).unwrap();
+            assert_eq!(input, b"\0page");
+            let reply = json!({"card":row});
+            write!(socket, "<pre>{reply}</pre>").unwrap();
+        }
+    });
+    let mut bot = Service::start(root.into());
+    bot.tick(EARLY);
+    bot.updates(json!([command(1, LINK)]));
+    let first = bot.text();
+    assert!(!first.to_string().contains("999"));
+    assert!(!first.to_string().contains("Ромашка"));
+    bot.done();
+    bot.tick(EARLY);
+    bot.updates(json!([command(2, LINK)]));
+    let party = key(&bot.text(), "Ромашка");
+    bot.done();
+    bot.click(3, &party);
+    let last = bot.text();
+    assert!(!last.to_string().contains("Лилия"));
+    bot.done();
+    bot.stop();
+    renderer.join().unwrap();
+    let mut db = Store::open(&root.join("db")).unwrap();
+    assert!(db.case_session().unwrap().keys().unwrap().is_empty());
 }
 
 fn prepare(tmp: &tempfile::TempDir) -> (Service, String) {

@@ -41,6 +41,9 @@ fn inspect(html: &str, challenge_only: bool) -> Result<Value, Failure> {
         Some(path) => super::isolated::render(Path::new(&path), html, challenge_only),
         #[cfg(not(unix))]
         Some(_) => Err(std::io::ErrorKind::Unsupported.into()),
+        None if std::env::var_os("LEGALFLOW_KAD_PAGES").is_some() => {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
         None => render(html, challenge_only),
     };
     let dump = result.map_err(|error| match error.kind() {

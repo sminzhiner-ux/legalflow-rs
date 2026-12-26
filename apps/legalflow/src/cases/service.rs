@@ -39,11 +39,7 @@ impl Request {
         data["as_of"] = json!(now);
         let mut req: Request = serde_json::from_value(data)?;
         if let Some(dir) = std::env::var_os("LEGALFLOW_KAD_PAGES") {
-            let path = std::path::PathBuf::from(dir);
-            if !path.is_absolute() || std::env::var_os("LEGALFLOW_KAD_SOCKET").is_none() {
-                return Err("Для службы нужны учебные страницы и отдельный браузер.".into());
-            }
-            req.pages = Some(super::Pages::Local(path));
+            req.pages = Some(super::Pages::Local(dir.into()));
         }
         req.query.clear();
         req.batch = None;
