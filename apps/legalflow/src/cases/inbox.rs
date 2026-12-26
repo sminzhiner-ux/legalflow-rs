@@ -115,6 +115,14 @@ impl Request {
         if overlaps_archive(&tx, &root)? {
             return Ok(unsafe_path);
         }
+        // Другой процесс может впервые принять почту, пока повтор ждёт
+        // освобождения архива. До привязки не начинаем ни поиск, ни загрузку.
+        if self.action == Action::MailFiles && tx.mailbox_stamp()?.is_none() {
+            return Ok(json!({
+                "warning":"Сначала выполните первый приём почты.",
+                "calls":[], "received":[]
+            }));
+        }
         let settings = std::env::var_os("LEGALFLOW_IMAP_CONFIG");
         let imap = settings.as_deref().map(Path::new);
         if let Some(path) = imap {
@@ -274,6 +282,7 @@ impl Request {
         results: &mut Vec<Value>,
     ) -> Result<()> {
         let tx = store.case_session()?;
+        tx.bind_mailbox(mailbox.stamp())?;
         let known: BTreeSet<_> = tx.mail_receipts()?.into_iter().map(|r| r.0).collect();
         tx.finish()?;
         let letters: Vec<_> = mailbox

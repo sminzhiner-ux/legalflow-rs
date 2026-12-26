@@ -18,9 +18,12 @@ fn mailbox_binding_reverts_with_the_transaction_and_survives_restart() {
     let path = tmp.path().join("binding.db");
     let mut db = Store::open(&path).unwrap();
     db.case_session().unwrap().bind_mailbox("one").unwrap();
+    let mut retry = Store::open(&path).unwrap();
+    assert!(retry.case_session().unwrap().check_mailbox("one").is_err());
     let tx = db.case_session().unwrap();
     tx.bind_mailbox("two").unwrap();
     tx.finish().unwrap();
+    assert!(retry.case_session().unwrap().check_mailbox("one").is_err());
     drop(db);
     let mut db = Store::open(&path).unwrap();
     let tx = db.case_session().unwrap();

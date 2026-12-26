@@ -103,8 +103,13 @@ def test(exe, root):
     retry = root / "retry.json"
     retry.write_text(json.dumps({**json.loads(Path("examples/inbox.json").read_text()),
                                  "as_of": "2030-01-15T07:00:00Z", "action": "mail_files"}))
-    subprocess.run([exe, "case", retry, "--db", db, "--mail-dir", mail],
-                   stdout=subprocess.DEVNULL, check=True)
+    config.write_text(json.dumps(settings))
+    for env in (os.environ, {**os.environ, "LEGALFLOW_IMAP_CONFIG": str(config)}):
+        result = subprocess.run([exe, "case", retry, "--db", db, "--mail-dir", mail],
+                                env=env, capture_output=True, check=True)
+        skipped = json.loads(result.stdout)
+        assert skipped["warning"] == "Сначала выполните первый приём почты."
+        assert not skipped["calls"] and not server.calls
 
     def tick(minute, connection):
         server.calls.clear()

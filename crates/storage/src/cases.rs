@@ -180,13 +180,16 @@ impl CaseSession<'_> {
         self.check_mailbox(stamp)
     }
 
-    /// Повтор загрузки без поиска писем не выбирает ящик за владельца.
-    pub fn check_mailbox(&self, stamp: &str) -> Result<()> {
-        let saved: Option<String> = self
+    pub fn mailbox_stamp(&self) -> Result<Option<String>> {
+        Ok(self
             .0
             .query_row("SELECT stamp FROM mailbox WHERE id=1", [], |r| r.get(0))
-            .optional()?;
-        if saved.is_some_and(|s| s != stamp) {
+            .optional()?)
+    }
+
+    /// Повтор загрузки без поиска писем не выбирает ящик за владельца.
+    pub fn check_mailbox(&self, stamp: &str) -> Result<()> {
+        if self.mailbox_stamp()?.as_deref() != Some(stamp) {
             return Err("Изменились ящик или нумерация писем. Нужна сверка.".into());
         }
         Ok(())
