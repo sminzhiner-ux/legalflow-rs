@@ -175,7 +175,7 @@ exercise() {
 case "$action" in
     copies) compose run --rm -T --no-deps copies ;;
     snapshot)
-        test "$#" = 2 && test -f ../data/completed || fail "Сначала завершите учебное испытание."
+        test "$#" = 2 && test -f ../data/completed && test ! -e ../data/rehearsal || fail "Сначала завершите учебное испытание."
         compose run --rm -T --no-deps snapshot
         ;;
     restore)
@@ -218,6 +218,15 @@ case "$action" in
     service-info) compose run --rm -T --no-deps journal service-info --db /state/db ;;
     start-chat) exercise chat ;;
     start-together) exercise together ;;
+    challenge-on|challenge-off|later|cancel|inbox-down|inbox-up)
+        connection
+        test "$mode" = together || fail "Подготовьте отдельное совместное испытание."
+        case "$action" in
+            inbox-down) linked stop inbox ;;
+            inbox-up) up ;;
+            *) compose run --rm -T --no-deps pages week "$action" ;;
+        esac
+        ;;
     send-move|send-orders)
         connection
         if test "$mode" = chat; then
@@ -270,9 +279,65 @@ case "$action" in
             compose down
         fi
         ;;
+    rehearsal)
+        kind=$(cat ../data/started/mode)
+        case "$kind" in move|orders) ;; *) fail "Сверьте вид опыта." ;; esac
+        test -f ../data/completed &&
+            test ! -e ../data/connection && mkdir ../data/rehearsal ||
+            fail "Нужен завершённый опыт move или orders без подключения с телефона."
+        trap stop_after_error EXIT
+        weekly_page() {
+            compose run --rm -T --no-deps pages week "$1"
+        }
+        weekly_chat() {
+            compose run --rm -T --no-deps --entrypoint /usr/local/bin/python3 \
+                service -B /input/check-week.py "$1"
+        }
+        if test "$kind" = move; then
+            up
+            compose stop inbox
+            if weekly_page cancel; then fail "Принята отмена до переноса."; fi
+            weekly_page challenge-on
+            weekly_chat lost
+            up
+            inject copy
+            weekly_chat mail
+            weekly_page challenge-off
+            weekly_chat resume
+            delay=late
+        else
+            up
+            delay=ai
+        fi
+        weekly_page later
+        if weekly_page later; then fail "Принят второй перенос."; fi
+        weekly_chat "$delay" &
+        job=$!
+        count=0
+        while test ! -f ../data/state/sending && test "$count" -lt 24; do
+            count=$((count + 1))
+            sleep 1
+        done
+        if test ! -f ../data/state/sending || ! weekly_page cancel; then
+            wait "$job" || true
+            fail "Сверьте получение и отмену переноса."
+        fi
+        wait "$job"
+        if test "$kind" = move; then
+            inject copy
+            weekly_chat repeat
+            echo "Получение отмены до ответа учебного чата подтверждено."
+        else
+            weekly_chat repeat-ai
+            echo "Отмена до ответа имитатора ИИ подтверждена. Поручение истцу сохранено."
+        fi
+        compose down
+        trap - EXIT
+        ;;
     move|orders)
         test -f ../data/ready && mkdir ../data/reserved && mkdir ../data/started || fail "Для повторного прогона нужна новая установка."
         trap stop_after_error EXIT
+        printf '%s\n' "$action" > ../data/started/mode
         up
         phase open
         inject ordinary

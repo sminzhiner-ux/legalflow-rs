@@ -1,4 +1,4 @@
-"""Только известные ответы учебных источников. Одна карточка и один перенос."""
+"""Только заданные ответы на вымышленной карточке одной учебной установки."""
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -30,7 +30,50 @@ def letter():
     install(json.dumps([item]).encode(), MAIL / "inbox.json")
 
 
+LATER = """    <li id="a42" class="hearing">
+      <time>2030-01-16</time> <b>Определение об отложении</b> <em>2030-01-16</em>
+      <section data-session="session" data-order="3">
+        <strong>Перенесено</strong> <time>2030-01-31 14:30</time> <span>Europe/Moscow</span> <i>зал 7</i>
+      </section>
+    </li>
+"""
+CANCEL = """    <li id="a43" class="hearing">
+      <time>2030-01-17</time> <b>Судебное заседание отменено</b> <em>2030-01-17</em>
+      <section data-session="session" data-order="4">
+        <strong>Отменено</strong>
+      </section>
+    </li>
+"""
+
+
+def add(page, size, item):
+    old = f'data-total="{size}"'
+    if page.count(old) != 1 or page.count("</ol>") != 1:
+        raise ValueError
+    return page.replace(old, f'data-total="{size + 1}"').replace("</ol>", item + "</ol>")
+
+
+def week(phase):
+    # Изменять можно только заранее согласованную последовательность карточек.
+    path = PAGES / "romashka11.first.demo.html"
+    before = path.read_text()
+    published = (CONTROL / "published.html").read_text()
+    later = add(published, 41, LATER)
+    challenge = (CONTROL / "challenge.html").read_text()
+    source, result = {
+        "challenge-on": (published, challenge),
+        "challenge-off": (challenge, published),
+        "later": (published, later),
+        "cancel": (later, add(later, 42, CANCEL)),
+    }[phase]
+    if before != source:
+        raise ValueError("Сначала сверьте предыдущее состояние учебной карточки.")
+    install(result.encode(), path)
+
 def main(phase, variant):
+    if phase == "week":
+        week(variant)
+        return
     if phase == "letter" and variant == "chat":
         letter()
         return

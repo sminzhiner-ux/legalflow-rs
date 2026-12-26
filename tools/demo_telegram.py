@@ -40,6 +40,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.last_id += 1
                 msg["test_id"] = self.server.last_id
                 self.server.messages.append(msg)
+                if self.server.on_text:
+                    self.server.on_text(msg["text"])
                 if self.server.unknown and self.server.unknown in msg["text"]:
                     self.server.unknown = None
                     self.server.uncertain = True
@@ -126,7 +128,7 @@ def telegram():
         chat.reject = None
         chat.unknown = None
         chat.uncertain = False
-        chat.on_poll = None
+        chat.on_poll = chat.on_text = None
         worker = threading.Thread(target=chat.serve_forever, daemon=True)
         worker.start()
         try:
