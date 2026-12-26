@@ -16,6 +16,23 @@ struct Settings {
     document: Option<Route>,
 }
 
+impl Settings {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() > 65536 {
+            return None;
+        }
+        let data = std::fs::read(path).ok()?;
+        let value = serde_json::from_slice::<Value>(&data).ok()?;
+        let routes = value.as_object()?;
+        if !routes.values().all(|v| v.is_object() || v.is_null()) {
+            return None;
+        }
+        // Повторные имена свойств выявляет чтение исходных байтов.
+        serde_json::from_slice(&data).ok()
+    }
+}
+
 fn stamp(route: &Route, task: &str) -> Option<String> {
     route.endpoint()?;
     let data = serde_json::to_vec(&("legalflow-1", task, route)).ok()?;
@@ -45,11 +62,7 @@ fn prompt(expected: &Expected) -> String {
 }
 
 pub(crate) fn inspect(path: &Path, code: Option<&str>) -> Option<String> {
-    let meta = path.symlink_metadata().ok()?;
-    if !meta.is_file() || meta.len() > 65536 {
-        return None;
-    }
-    let config: Settings = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let config = Settings::read(path)?;
     let calendar = Task::Calendar.describe(config.calendar.as_ref())?;
     let document = Task::Document.describe(config.document.as_ref())?;
     let Some(code) = code else {

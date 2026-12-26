@@ -61,6 +61,15 @@ def check(exe, path, server):
     preview(FIRST, b.upper(), ok=False)
     authorize(first, dict(first, no_cloud=True))
     preview(FIRST, a, ok=False)
+    authorize([SECOND, False, True, first["calendar"], None, {"except": []}])
+    preview(SECOND, a, ok=False)
+    policy.write_text(json.dumps([first]).replace('"no_cloud":', '"no_cloud": true, "no_cloud":'))
+    preview(FIRST, a, ok=False)
+    authorize(first)
+    for invalid in [[cloud, offline], dict(saved, calendar=list(cloud.values()))]:
+        config.write_text(json.dumps(invalid))
+        preview(FIRST, a, ok=False)
+    config.write_text(json.dumps(saved))
     authorize(dict(first, originals={"only": [a]}, notices=False))
     assert preview(FIRST) == deny
     assert preview(FIRST, a) == both

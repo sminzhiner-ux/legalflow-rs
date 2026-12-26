@@ -118,8 +118,13 @@ impl Files {
     }
 
     pub(crate) fn read(self) -> Option<Access> {
-        let settings: Settings = serde_json::from_slice(&std::fs::read(&self.config).ok()?).ok()?;
-        let grants: Vec<Grant> = serde_json::from_slice(&std::fs::read(&self.grants).ok()?).ok()?;
+        let settings = Settings::read(&self.config)?;
+        let data = std::fs::read(&self.grants).ok()?;
+        let rows = serde_json::from_slice::<Vec<Value>>(&data).ok()?;
+        if !rows.iter().all(Value::is_object) {
+            return None;
+        }
+        let grants: Vec<Grant> = serde_json::from_slice(&data).ok()?;
         let mut keys = BTreeSet::new();
         if grants.iter().any(|g| {
             !proceeding(&g.proceeding)

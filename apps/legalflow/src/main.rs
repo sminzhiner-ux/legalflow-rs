@@ -19,7 +19,10 @@ fn main() -> ExitCode {
                 .iter()
                 .map(|value| value.to_string_lossy().into_owned())
                 .collect();
-            let Some(output) = key.to_str().and_then(|s| ai::access::preview(s, &documents)) else {
+            let Some(output) = key
+                .to_str()
+                .and_then(|s| ai::access::preview(s, &documents))
+            else {
                 eprintln!("Проверьте настройки, разрешения ИИ и обозначение производства.");
                 return ExitCode::FAILURE;
             };
@@ -118,7 +121,8 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!("  ai-info ФАЙЛ      Показать маршрут и код проверки без обращения к модели");
-            println!("  ai-access ДЕЛО [SHA256 ...]  Проверить разрешения без запроса к ИИ");
+            println!("  ai-access ПРОИЗВОДСТВО [SHA256 ...]  Проверить разрешения на ИИ");
+            println!("    Обозначение производства возьмите из поля link после Card/");
             println!("  ai-test ФАЙЛ КОД  Запросить .ics на встроенном учебном примере");
             println!("  service ФАЙЛ --db БАЗА --mail-dir ЯЩИК    Работать до команды stop");
             println!("    --telegram ПРАВА    Только после передачи бота владельцем");
