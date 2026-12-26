@@ -249,11 +249,16 @@ def embedded(exe, root, ai, chat):
 
 def lost_basis(exe, root, ai, chat):
     env = settings(exe, root, ai)
-    mail = root / "mail" / "2.txt"
-    mail.write_text(mail.read_text().replace("30.01.2030 11:00", "30.01.2030 10:00"))
+    # Оба извещения дают 10:00. Только сам акт даёт 11:00.
+    for uid in (1, 2):
+        mail = root / "mail" / f"{uid}.txt"
+        mail.write_text(mail.read_text().replace("30.01.2030 11:00", "30.01.2030 10:00"))
     copies = {}
 
     def lose():
+        # На время потери копий нельзя автоматически получить PDF заново.
+        for path in (root / "mail").rglob("*.pdf"):
+            path.rename(path.with_suffix(".offline"))
         for path in (root / "case").rglob("*.pdf"):
             copies[path] = path.read_bytes()
             path.write_bytes(b"changed")
@@ -265,6 +270,7 @@ def lost_basis(exe, root, ai, chat):
 
     with chat.run(exe, root, env):
         move, = chat.tick()
+        assert "10:00" in move["text"] and "11:00" in move["text"]
         until(lambda: len(ai.calls) == 2 and done(exe, root))
         chat.on_poll = lose
         messages = list(chat.tick())
@@ -367,8 +373,15 @@ if __name__ == "__main__":
     cases += [(refusal, mode) for mode in ("error", "delay", "extra")]
     cases += [(denied, mode) for mode in ("cloud", "document", "off", "route")]
     cases += [(change, mode) for mode in ("cancel", "access", "revoke", "restart", "manual")]
+    failures = []
     for scenario, *args in cases:
-        with tempfile.TemporaryDirectory() as tmp, model() as ai, telegram() as chat:
-            directory = Path(tmp)
-            prepare(sys.argv[1], directory)
-            scenario(sys.argv[1], directory, ai, chat, *args)
+        try:
+            with tempfile.TemporaryDirectory() as tmp, model() as ai, telegram() as chat:
+                directory = Path(tmp)
+                prepare(sys.argv[1], directory)
+                scenario(sys.argv[1], directory, ai, chat, *args)
+        except Exception as error:
+            error.add_note(f"Сценарий {scenario.__name__} {args}")
+            failures.append(error)
+    if failures:
+        raise ExceptionGroup("Не прошла проверка выдачи календаря", failures)
