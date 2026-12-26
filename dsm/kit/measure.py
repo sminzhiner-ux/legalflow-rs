@@ -20,18 +20,24 @@ PREPARE = (
     "Изоляция ИИ и разрешённые получатели проверены",
     "Передача бота и возврат согласованы, второго получателя нет",
     "Подтверждены привязка, отзыв и отказ старой кнопки",
-    "Телефон получил один перенос и открыл 30 января в 11:00 МСК",
-    "ИИ создал файл, программная замена проверена отдельно",
+    "Пришло одно сообщение с обеими датами переноса",
+    "Получен один обновлённый файл на телефоне",
+    "На телефоне открыт перенос на 30 января в 11:00 МСК",
+    "Файл создан подключённым ИИ",
+    "При отказе ИИ получен файл, созданный программой",
     "Подтверждены сроки 22 и 25 января, исправление и отмена",
     "Имитация задержки при отмене пройдена отдельно на устройстве",
 )
+FOLLOW_UP = {
+    "Перенос из письма и КАД": "К 12:10 в первый день подтверждены оба источника и один оригинал",
+    "Отмена": "Прежняя кнопка напомнила об отмене без устаревшего файла",
+}
 CONTROL = (
     "После возврата IMAP проверены пропуски",
     "Во время паузы КАД почта продолжала работать",
     "Пауза снята после решения владельца и успешного повтора",
     "После перезапуска проверены пропуски",
-    "Перенос из двух источников дал один оригинал",
-    "Старая кнопка после отмены не выдала файл",
+    *FOLLOW_UP.values(),
     "Состав последней копии проверен в отдельном каталоге без отправки",
     "Позиции чата, неизвестные передачи и план возврата сверены",
 )
@@ -113,10 +119,8 @@ def stamp(value):
     return value.strftime("%Y-%m-%d %H:%M")
 
 
-def event_result(row, start, end, plan):
+def event_result(row, start, end, plan, confirmed):
     day, when, due, expected = plan
-    begin = window(start, day, when)
-    limit = window(start, day, due)
     messages = number(row["Сообщений"])
     files = number(row["Файлов"])
     unknown = number(row["Без подтверждения"])
@@ -131,7 +135,11 @@ def event_result(row, start, end, plan):
     zone = flag(row["Часовой пояс верен"])
     source = row["Источник файла"]
     require(source in (None, "ИИ", "Программа"))
-    good = messages == 1 and files == int(expected is not None) and unknown == 0 and correct
+    if start is None:
+        return None
+    begin = window(start, day, when)
+    limit = window(start, day, due)
+    good = confirmed is True and messages == 1 and files == int(expected is not None) and unknown == 0 and correct
     got = text is not None and begin <= text <= end
     if expected:
         got = got and file is not None and begin <= file <= end
@@ -150,7 +158,8 @@ def event_result(row, start, end, plan):
         "Предел МСК": stamp(limit),
         "Потеря сообщения": messages == 0,
         "Потеря файла": expected is not None and files == 0,
-        "Нет полной отметки": incomplete,
+        "Нет полной отметки": incomplete or confirmed is None,
+        "Дополнительная проверка не подтверждена": confirmed is not True,
         "Содержание или версия требуют сверки": not correct,
         "Опоздание": late,
         "Файл на телефоне не проверен": bool(expected and (not opened or not file or not file <= opened <= end)),
@@ -177,48 +186,40 @@ def evaluate(data, now):
     shape(data, form())
     kind = data["Вид"]
     require(kind in ("с устройства", "имитация", "без результата"))
-    before = checks(data["До недели"])
-    base = {"Вид": kind, "До недели требуют подтверждения": before,
-            "Наблюдение завершено": False, "Ожидалось событий": len(EVENTS)}
-    if data["Дата начала МСК"] is None:
-        return base
-    start = moment(data["Дата начала МСК"] + " 09:00")
-    end = start + timedelta(days=7)
+    before = data["До недели"]
+    for value in before.values():
+        flag(value)
+    base = {"Вид": kind, "Наблюдение завершено": False, "Ожидалось событий": len(EVENTS),
+            "До недели": {title: [key for key, value in before.items() if value is result]
+                          for title, result in (("Да", True), ("Нет", False), ("Нет отметки", None))}}
+
+    # Даже до выбора дня начала проверяем каждое заполненное поле.
+    day_zero = data["Дата начала МСК"]
+    start = moment(day_zero + " 09:00") if day_zero is not None else None
     finished = moment(data["Окончание наблюдения"])
-    duration = finished is not None and end <= finished <= now
-    cutoff = min(end, now, finished or end)
-    base["Наблюдение завершено"] = kind == "с устройства" and duration
-    base["Конец 168 часов МСК"] = stamp(end)
+    require(finished is None or (start is not None and start <= finished))
+    end = start + timedelta(days=7) if start else None
+    cutoff = min(end, now, finished or end) if end else None
     events = data["События"]
-    results = {name: event_result(events[name], start, cutoff, plan) for name, plan in EVENTS.items()}
-    counts = {key: sum(row[key] for row in results.values()) for key in next(iter(results.values()))
-              if key != "Предел МСК"}
-    for key in ("Уточнений", "Исправлений", "Без подтверждения"):
-        counts[key] = total(events, key)
-    counts["Без помощи, %"] = round(100 * counts["Без помощи"] / len(EVENTS), 1)
+    results = {}
+    for name, plan in EVENTS.items():
+        confirmed = data["Сверка"][FOLLOW_UP[name]] if name in FOLLOW_UP else True
+        results[name] = event_result(events[name], start, cutoff, plan, confirmed)
     unresolved = checks(data["Сверка"])
-    for name, (day, low, high) in ACTIONS.items():
-        actual = moment(data["Возврат источников"][name])
-        if not actual or not window(start, day, low) <= actual <= min(window(start, day, high), cutoff):
-            unresolved.append(name)
+    resumed = {name: moment(value) for name, value in data["Возврат источников"].items()}
     if number(data["Предупреждений КАД"]) != 1:
         unresolved.append("Одно предупреждение КАД")
     developers = number(data["Вмешательств разработчика"])
     days = data["Дни"]
-    local, external, resources, gaps = [], [], [], []
-    last = None
-    for day, info in days.items():
-        opened = window(start, int(day), "00:00")
-        copied = moment(info["Время местной копии"])
-        other = moment(info["Последнее подтверждение вне NAS"])
-        if not copied or copied.date() != opened.date() or not start <= copied <= cutoff:
-            local.append(day)
-        if not other or other.date() != opened.date() or not start <= other <= cutoff:
-            external.append(day)
-        if other and other.date() <= opened.date() and other <= cutoff:
-            last = max(other, last) if last else other
-        if None in (number(info["Пик памяти МиБ"]), number(info["Процессорное время в секундах"])):
-            resources.append(day)
+    copies = {}
+    memory, cpu, gaps = [], [], []
+    for day in sorted(days, key=int):
+        info = days[day]
+        copies[day] = (moment(info["Время местной копии"]), moment(info["Последнее подтверждение вне NAS"]))
+        if number(info["Пик памяти МиБ"]) is None:
+            memory.append(day)
+        if number(info["Процессорное время в секундах"]) is None:
+            cpu.append(day)
         if number(info["Непроверенных дел к концу периода"]) != 0:
             gaps.append(day)
     models = data["ИИ"]
@@ -227,6 +228,35 @@ def evaluate(data, now):
         calls, cloud, repeats = (row[k] for k in AI[:3])
         if calls is not None:
             require((cloud or 0) <= calls and (repeats or 0) <= calls)
+    flag(data["Задержка реального Telegram подтверждена"])
+    if kind != "с устройства":
+        require(data["Задержка реального Telegram подтверждена"] is not True)
+    flag(data["Проверка внешнего восстановления"])
+    if start is None:
+        return base
+
+    duration = finished is not None and end <= finished <= now
+    base["Наблюдение завершено"] = kind == "с устройства" and duration
+    base["Конец 168 часов МСК"] = stamp(end)
+    counts = {key: sum(row[key] for row in results.values()) for key in next(iter(results.values()))
+              if key != "Предел МСК"}
+    for key in ("Уточнений", "Исправлений", "Без подтверждения"):
+        counts[key] = total(events, key)
+    counts["Без помощи, %"] = round(100 * counts["Без помощи"] / len(EVENTS), 1)
+    for name, (day, low, high) in ACTIONS.items():
+        actual = resumed[name]
+        if not actual or not window(start, day, low) <= actual <= min(window(start, day, high), cutoff):
+            unresolved.append(name)
+    local, external = [], []
+    last = None
+    for day, (copied, other) in copies.items():
+        opened = window(start, int(day), "00:00")
+        if not copied or copied.date() != opened.date() or not start <= copied <= cutoff:
+            local.append(day)
+        if not other or other.date() != opened.date() or not start <= other <= cutoff:
+            external.append(day)
+        if other and other.date() <= opened.date() and other <= cutoff:
+            last = max(other, last) if last else other
     if consumed["При неизменном повторе"] != 0:
         unresolved.append("Нет повторного обращения к ИИ")
     if None in (consumed["Обращений"], consumed["Из них в облако"], consumed["Время в мс"]):
@@ -234,19 +264,16 @@ def evaluate(data, now):
     created = sum(row["Источник файла"] == "ИИ" for row in events.values())
     if created > (models["Календарь"]["Обращений"] or 0):
         unresolved.append("Источник календаря и число обращений")
-    flag(data["Задержка реального Telegram подтверждена"])
-    if kind != "с устройства":
-        require(data["Задержка реального Telegram подтверждена"] is not True)
-    flag(data["Проверка внешнего восстановления"])
     base.update({
         "События": results, "Итоги по делу": counts, "Нужна сверка": unresolved,
-        "Вмешательств разработчика": developers, "Без вмешательства разработчика": kind == "с устройства" and duration and developers == 0,
+        "Вмешательств разработчика": developers,
+        "Без вмешательства разработчика": kind == "с устройства" and duration and developers == 0,
         "ИИ": consumed, "Дни без подтверждения местной копии": local,
         "Дни без нового подтверждения вне NAS": external,
         "Последнее подтверждение вне NAS": stamp(last) if last else None,
         "Проверка внешнего восстановления": data["Проверка внешнего восстановления"],
-        "Дни без замера нагрузки": resources,
-        "Пик памяти МиБ": None if resources else max(row["Пик памяти МиБ"] for row in days.values()),
+        "Дни без замера памяти": memory, "Дни без замера процессорного времени": cpu,
+        "Пик памяти МиБ": None if memory else max(row["Пик памяти МиБ"] for row in days.values()),
         "Процессорное время в секундах": total(days, "Процессорное время в секундах"),
         "Дни с пропусками или без сверки": gaps,
         "Задержка реального Telegram подтверждена": data["Задержка реального Telegram подтверждена"],

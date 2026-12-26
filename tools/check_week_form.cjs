@@ -28,6 +28,10 @@ async function main() {
     await page.getByLabel("Перейти к разделу").selectOption({label:"День 8"});
     assert.ok(await page.locator("section").filter({hasText:"День 8"}).evaluate(s => s.contains(document.activeElement)));
     await page.getByLabel("Вид",{exact:true}).selectOption({label:"имитация"});
+    await page.getByLabel("Получен один обновлённый файл на телефоне").selectOption({label:"Да"});
+    const partial = JSON.parse(execFileSync("python3",["-I","-B","dsm/kit/measure.py","report"],{input:await save()}));
+    assert.deepEqual(partial["До недели"]["Да"], ["Получен один обновлённый файл на телефоне"]);
+    assert.ok(partial["До недели"]["Нет отметки"].includes("На телефоне открыт перенос на 30 января в 11:00 МСК"));
     await page.getByLabel("Дата начала МСК").fill("2027-01-15");
     const event = page.locator("section").filter({hasText:"Перенос из письма и КАД"});
     await event.getByLabel("Первый текст").fill("2027-01-15T10:03");

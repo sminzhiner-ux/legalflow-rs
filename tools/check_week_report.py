@@ -50,7 +50,61 @@ def reject(call):
     raise AssertionError("Требовался отказ при некорректном заполнении")
 
 
+def checks_before_start():
+    form = m.form()
+    flags = form["До недели"]
+    flags["Пришло одно сообщение с обеими датами переноса"] = True
+    flags["Получен один обновлённый файл на телефоне"] = True
+    flags["Файл создан подключённым ИИ"] = False
+    result = m.evaluate(form, END)
+    assert result["До недели"]["Нет"] == ["Файл создан подключённым ИИ"]
+    assert "На телефоне открыт перенос на 30 января в 11:00 МСК" in result["До недели"]["Нет отметки"]
+    assert len(result["До недели"]["Да"]) == 2 and not result["Наблюдение завершено"]
+    assert "Итоги по делу" not in result
+    form["События"]["Отмена"]["Сообщений"] = -1
+    reject(lambda: m.evaluate(form, END))
+    form = m.form()
+    form["Вид"] = "имитация"
+    form["Задержка реального Telegram подтверждена"] = True
+    reject(lambda: m.evaluate(form, END))
+
+
+def one_problem():
+    def expect_three(data):
+        result = m.evaluate(data, END)
+        assert result["Ожидалось событий"] == 4 and result["Итоги по делу"]["Без помощи, %"] == 75
+
+    for key in m.FOLLOW_UP.values():
+        for value in (False, None):
+            data = example()
+            data["Сверка"][key] = value
+            expect_three(data)
+    data = example()
+    data["События"]["Отмена"].update({"Сообщений": 0, "Первый текст": None})
+    expect_three(data)
+    data = example()
+    data["События"]["Отмена"]["Исправлений"] = 1
+    expect_three(data)
+    data = example()
+    move = data["События"]["Перенос из письма и КАД"]
+    move.update({"Первый текст": "2027-01-15 10:05", "Первый файл": "2027-01-15 10:05"})
+    assert m.evaluate(data, END)["Итоги по делу"]["Без помощи, %"] == 100
+    move["Первый файл"] = "2027-01-15 10:06"
+    expect_three(data)
+    data = example()
+    data["Дни"]["4"]["Процессорное время в секундах"] = None
+    result = m.evaluate(data, END)
+    assert result["Пик памяти МиБ"] == 128 and result["Процессорное время в секундах"] is None
+    assert result["Дни без замера процессорного времени"] == ["4"]
+    data = example()
+    data["Дни"]["5"]["Пик памяти МиБ"] = None
+    result = m.evaluate(data, END)
+    assert result["Пик памяти МиБ"] is None and result["Процессорное время в секундах"] == 240
+
+
 def check():
+    checks_before_start()
+    one_problem()
     assert not m.evaluate(m.form(), END)["Наблюдение завершено"]
     data = example()
     result = m.evaluate(data, END)
