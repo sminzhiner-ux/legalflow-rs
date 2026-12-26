@@ -8,7 +8,7 @@ from demo_telegram import LINK
 
 
 def settings(exe, root, server, *, timeout=3500, no_cloud=False, originals=None, document=False,
-             document_timeout=None):
+             document_timeout=None, connection="hermes"):
     private = root / "private"
     private.mkdir(exist_ok=True)
     config = private / "ai.json"
@@ -17,6 +17,10 @@ def settings(exe, root, server, *, timeout=3500, no_cloud=False, originals=None,
     key.write_text("fictional-key")
     route = dict(provider="hermes", recipients=["Hermes", "OpenAI"], model="legalflow",
                  isolated=True, timeout_ms=timeout, key_file=str(key), base=server.base)
+    if connection == "ollama":
+        route.update(provider="ollama", recipients=["Ollama"], offline=True)
+    elif connection != "hermes":
+        route.update(provider="gateway", recipients=["Gateway", "Provider"], protocol=connection)
     routes = {"calendar": route}
     if document:
         routes["document"] = dict(route, timeout_ms=document_timeout or timeout)

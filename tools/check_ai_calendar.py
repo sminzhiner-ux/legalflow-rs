@@ -1,6 +1,5 @@
 """Служба и личный чат. Независимые воспроизведения одного вымышленного события."""
 from pathlib import Path
-import base64
 import hashlib
 import json
 import shutil
@@ -14,6 +13,7 @@ import time
 from check_telegram_orders import prepare
 from demo_ai import model, calendar
 from demo_ai_service import settings, report
+from demo_mail import message
 from demo_telegram import key, rights, telegram
 from pdf_study.demo import demo
 
@@ -221,15 +221,9 @@ def embedded(exe, root, ai, chat):
     (root / "db").rename(root / "bound")
     subprocess.check_output([exe, "case", root / "source", "--db", root / "db"])
     sample = Path("examples/eml")
-    raw = (sample / "11.eml").read_text()
-    start = raw.split("--sample-mixed\n", 1)[0]
-    body = raw.split("--sample-alt\n", 1)[1].split("Скачать:", 1)[0]
     decoded = demo()
-    header = raw.rsplit("--sample-mixed\n", 1)[1].split("\n\n", 1)[0]
-    pdf = header + "\n\n" + base64.encodebytes(decoded).decode() + "--sample-mixed--\n"
     mail = root / "mail"
-    letter = f"{start}--sample-mixed\n{body}Документ № a41\nВложение: Запрос.pdf\n--sample-mixed\n{pdf}"
-    (mail / "11.eml").write_text(letter)
+    (mail / "11.eml").write_text(message(decoded))
     (mail / "inbox.json").write_text(json.dumps(json.loads((sample / "inbox.json").read_text())[:1]))
     with chat.run(exe, root, env):
         move, = chat.tick()
