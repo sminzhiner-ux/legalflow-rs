@@ -11,7 +11,8 @@ fail() { printf '%s\n' "$1" >&2; exit 1; }
 private() {
     test ! -L "$1" && test -d "$1" && test "$(stat -c '%u:%a' "$1")" = "0:700"
 }
-test "$#" = 2 || fail "Нужны контрольная сумма описи из GitHub Actions и действие."
+if test "$#" = 3; then test "$2" = restore || fail "Укажите только сумму и действие."; fi
+test "$#" = 2 || test "$#" = 3 || fail "Нужны контрольная сумма описи из GitHub Actions и действие."
 test "$(id -u)" = 0 && private . && private .. && test "$(basename "$PWD")" = release ||
     fail "Нужны отдельный закрытый каталог и его подкаталог release."
 unsafe=$(find . \( ! -type d ! -type f -o ! -user root -o -perm -020 -o -perm -002 \) -print)
@@ -40,11 +41,12 @@ images() {
         fi
     done < IMAGES
 }
-paths="archive config inbox mail pages socket state"
+tests="test-state test-archive test-settings"
+paths="archive config inbox mail pages socket state copies $tests"
 layout() {
     printf '%s\n' "$PWD"
     stat -c '%d:%i:%u:%g:%a' ../data
-    for part in $paths; do
+    for part in $1; do
         dir="../data/$part"
         test -d "$dir" && test ! -L "$dir" && test "$(stat -c '%u:%g:%a' "$dir")" = "65532:65532:700" ||
             fail "Проверьте права и размещение $part."
@@ -62,12 +64,20 @@ if test "$action" = init; then
         mkdir "../data/$part"
         chown 65532:65532 "../data/$part"
     done
-    layout > ../data/layout
+    layout "$paths" > ../data/layout
+    layout "copies $tests" > ../data/layout-restore
+    layout "$tests" > ../data/layout-inspect
     printf '%s\n' "$1" > ../data/version
 fi
 private ../data && test "$(cat ../data/version)" = "$1" || fail "Нужна соответствующая установка."
-layout > ../data/current
-cmp ../data/current ../data/layout || fail "Папки изменились."
+# Утрата исходных папок не должна препятствовать проверке уцелевшей копии.
+case "$action" in
+    restore) required="copies $tests"; baseline=layout-restore ;;
+    inspect) required="$tests"; baseline=layout-inspect ;;
+    *) required="$paths"; baseline=layout ;;
+esac
+layout "$required" > ../data/current
+cmp ../data/current "../data/$baseline" || fail "Папки изменились."
 images after
 identity=$(sha256sum ../data/layout | cut -c 1-16)
 compose() {
@@ -100,6 +110,18 @@ stop_after_error() {
     exit 1
 }
 case "$action" in
+    snapshot)
+        test "$#" = 2 && test -f ../data/completed || fail "Сначала завершите учебное испытание."
+        compose run --rm -T --no-deps snapshot
+        ;;
+    restore)
+        test "$#" = 3 || fail "Нужен идентификатор проверенной копии."
+        compose run --rm -T --no-deps restore restore "$3"
+        ;;
+    inspect)
+        test "$#" = 2 || fail "Проверка восстановленного дела не требует параметров."
+        compose run --rm -T --no-deps inspect
+        ;;
     init)
         compose run --rm -T --no-deps mailbox init
         page initial
@@ -125,7 +147,8 @@ case "$action" in
         phase restore
         compose down
         trap - EXIT
+        touch ../data/completed
         echo "Учебная проверка пройдена. Служба, ящик и браузер остановлены."
         ;;
-    *) fail "Допустимы init, check, start, move, orders, stop." ;;
+    *) fail "Допустимы init, check, start, move, orders, stop, snapshot, restore, inspect." ;;
 esac

@@ -64,6 +64,45 @@ services:
       - {<<: *bind, source: ./examples, target: /control, read_only: true}
       - {<<: *bind, source: ../data/pages, target: /pages}
 
+  snapshot:
+    <<: *locked
+    image: legalflow-study-service:RELEASE
+    profiles: [backup]
+    network_mode: none
+    entrypoint: ["/usr/local/bin/python3", "-I", "-B", "/control/backup.py"]
+    command: [snapshot]
+    volumes:
+      - {<<: *bind, source: ./control, target: /control, read_only: true}
+      - {<<: *bind, source: ../data/state, target: /state, read_only: true}
+      - {<<: *bind, source: ../data/archive, target: /archive, read_only: true}
+      - {<<: *bind, source: ./input, target: /settings, read_only: true}
+      - {<<: *bind, source: ../data/copies, target: /copies}
+
+  restore:
+    <<: *locked
+    image: legalflow-study-service:RELEASE
+    profiles: [backup]
+    network_mode: none
+    entrypoint: ["/usr/local/bin/python3", "-I", "-B", "/control/backup.py"]
+    volumes:
+      - {<<: *bind, source: ./control, target: /control, read_only: true}
+      - {<<: *bind, source: ../data/copies, target: /copies, read_only: true}
+      - {<<: *bind, source: ../data/test-state, target: /state}
+      - {<<: *bind, source: ../data/test-archive, target: /archive}
+      - {<<: *bind, source: ../data/test-settings, target: /settings}
+
+  inspect:
+    <<: *locked
+    image: legalflow-study-service:RELEASE
+    profiles: [backup]
+    network_mode: none
+    entrypoint: ["/usr/local/bin/python3", "-I", "-B", "/control/inspect_trial.py"]
+    volumes:
+      - {<<: *bind, source: ./control, target: /control, read_only: true}
+      - {<<: *bind, source: ../data/test-state, target: /state, read_only: true}
+      - {<<: *bind, source: ../data/test-archive, target: /archive, read_only: true}
+      - {<<: *bind, source: ../data/test-settings, target: /settings, read_only: true}
+
   service:
     profiles: [manual]
     <<: *locked
