@@ -12,6 +12,7 @@ from check_ai_calendar import by_ai, cancel, done, edit, until
 from check_telegram_orders import prepare
 from demo_ai import calendar, model
 from demo_ai_service import report, settings
+from demo_scenario import answer
 from demo_telegram import key, telegram
 from pdf_study.demo import demo
 
@@ -37,32 +38,6 @@ def again_from_card(root, title=None):
     duplicate["hearing"]["decision"]["local"] = "2030-01-30T11:00:00"
     events.append(duplicate)
     source.write_text(json.dumps(data))
-
-
-def answer(task, mode):
-    (page, text), = task["pages"]
-    assert page == 2 and "ОПРЕДЕЛИЛ" in text and "Перенести" in text
-    assert all(word not in text for word in ("просит", "Ромашка", "УСТАНОВИЛ", "5 февраля"))
-    hearing = dict(kind="move", page=2, day="2030-01-30", at="11:00:00",
-                   quote="Перенести судебное заседание с 28 января 2030 года на 30 января 2030 года, 11:00 по Москве, зал 7.")
-    ours = dict(role="истец", action="представить расчёт", page=2, day="2030-01-22",
-                quote="Предложить истцу представить расчёт не позднее 22 января 2030 года.")
-    other = dict(role="ответчик", action="представить отзыв", page=2, day="2030-01-25",
-                 quote="Обязать ответчика представить отзыв не позднее 25.01.2030.")
-    value = dict(hearings=[hearing], orders=[ours, other])
-    if mode == "time":
-        hearing["at"] = "15:00:00"
-    if mode == "quote":
-        ours["quote"] = "private-reply"
-    if mode == "page":
-        other["page"] = 1
-    if mode == "party":
-        other["role"] = "истец"
-    if mode == "array":
-        value = [value["hearings"], value["orders"]]
-    if mode == "empty":
-        value["orders"] = []
-    return json.dumps(value, ensure_ascii=False)
 
 
 def read_status(exe, root):
