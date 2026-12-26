@@ -104,6 +104,11 @@ impl Expected {
     /// Пропускаем только перестановку известных полей внутри одного события.
     /// Приводим переносы к CRLF и переносу длинных строк по RFC 5545.
     pub fn verify(&self, file: &str) -> Option<String> {
+        self.reuse(&self.order(file)?)
+    }
+
+    /// Оставляем от проверенного результата только порядок полей.
+    pub fn order(&self, file: &str) -> Option<Vec<usize>> {
         if file.len() > 65536 {
             return None;
         }
@@ -125,18 +130,29 @@ impl Expected {
         if rows[1] != "VERSION:2.0" || rows[2].strip_prefix("PRODID:")? != self.product {
             return None;
         }
-        let mut remaining = self.fields.clone();
+        let mut order = Vec::new();
         for value in &rows[4..rows.len() - 2] {
             let (name, text) = value.split_once(':')?;
-            let pos = remaining
+            let index = self
+                .fields
                 .iter()
                 .position(|(k, v)| *k == name && v == text)?;
-            remaining.swap_remove(pos);
+            if order.contains(&index) {
+                return None;
+            }
+            order.push(index);
         }
-        let mut output = String::new();
-        for row in rows {
-            line(&mut output, row);
+        Some(order)
+    }
+
+    pub fn reuse(&self, order: &[usize]) -> Option<String> {
+        if order.len() != self.fields.len() || !(0..order.len()).all(|i| order.contains(&i)) {
+            return None;
         }
-        Some(output)
+        let checked = Self {
+            fields: order.iter().map(|&i| self.fields[i].clone()).collect(),
+            product: self.product,
+        };
+        Some(checked.program())
     }
 }

@@ -19,6 +19,9 @@ class Handler(BaseHTTPRequestHandler):
         method = self.path.rsplit("/", 1)[1]
         data = self.rfile.read(int(self.headers["Content-Length"])).decode()
         if method == "getUpdates":
+            if self.server.on_poll:
+                change, self.server.on_poll = self.server.on_poll, None
+                change()
             pos = json.loads(data)["offset"]
             result = [item for item in self.server.updates if item["update_id"] >= pos]
         elif method == "answerCallbackQuery":
@@ -94,6 +97,7 @@ def telegram():
     with Chat(("127.0.0.1", 0), Handler) as chat:
         chat.updates = []
         chat.reject = None
+        chat.on_poll = None
         worker = threading.Thread(target=chat.serve_forever, daemon=True)
         worker.start()
         try:

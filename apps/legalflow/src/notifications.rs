@@ -36,6 +36,8 @@ pub struct Chat {
     pub network: bool,
     #[serde(skip)]
     pub deferred_order: Option<String>,
+    #[serde(skip)]
+    pub runtime: Option<std::sync::Arc<crate::cases::calendar::Session>>,
     pub recipient: String,
     confirmed_private_chat: bool,
     access: bool,

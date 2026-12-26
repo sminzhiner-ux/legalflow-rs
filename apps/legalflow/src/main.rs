@@ -14,6 +14,13 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        (Some("ai-report"), [flag, db]) if flag == "--db" => {
+            let Some(output) = ai::registry::report(db.as_ref()) else {
+                eprintln!("Проверьте базу и журнал заданий ИИ.");
+                return ExitCode::FAILURE;
+            };
+            println!("{output}");
+        }
         (Some("ai-access"), [key, items @ ..]) => {
             let documents: Vec<_> = items
                 .iter()
@@ -121,6 +128,7 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!("  ai-info ФАЙЛ      Показать маршрут и код проверки без обращения к модели");
+            println!("  ai-report --db БАЗА  Сведения о заданиях и расходе без текстов");
             println!("  ai-access ПРОИЗВОДСТВО [SHA256 ...]  Проверить разрешения на ИИ");
             println!("    Обозначение производства возьмите из поля link после Card/");
             println!("  ai-test ФАЙЛ КОД  Запросить .ics на встроенном учебном примере");

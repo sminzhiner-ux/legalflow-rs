@@ -184,7 +184,7 @@ def upgrade(exe, root, refused):
                 old["instructions"] = [dict(page=2, quote=clauses[1][3:], role="истец",
                                             action="представить расчёт", day="2030-01-22")]
         db.execute("UPDATE cases SET payload=?", (json.dumps(case),))
-        db.executescript("DROP TABLE order_calls; DROP TABLE order_notices;"
+        db.executescript("DROP TABLE ai_jobs; DROP TABLE order_calls; DROP TABLE order_notices;"
                          "ALTER TABLE notices DROP COLUMN event; PRAGMA user_version=17;")
     db.close()
     args = [exe, "case", "examples/inbox.json", "--db", root / "db", "--mail-dir", root / "mail"]

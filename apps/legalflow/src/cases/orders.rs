@@ -23,7 +23,7 @@ impl Order {
         format!("{}.{}", self.key, version)
     }
 
-    pub(super) fn calendar(&self, case: &Case, now: DateTime<Utc>) -> Option<String> {
+    pub(super) fn event(&self, case: &Case) -> Option<Event> {
         let profile = &case.profile;
         let s = &self.source;
         let key = self.proceeding.as_ref()?;
@@ -36,7 +36,7 @@ impl Order {
         {
             return None;
         }
-        Event {
+        Some(Event {
             key: format!("{key}.order.{}", self.key),
             sequence: 0,
             start: Start::Day(s.day?),
@@ -46,8 +46,7 @@ impl Order {
                 "{} · {}\n{} · стр. {}\n{}",
                 profile.court, s.role, self.basis, s.page, s.quote
             ),
-        }
-        .encode(now)
+        })
     }
 }
 
@@ -172,7 +171,7 @@ impl Pending {
                 if !shown && !append_line(body, &order.in_plan(&orders)) {
                     continue;
                 }
-                current.files |= order.calendar(&case, now).is_some();
+                current.files |= order.event(&case).is_some();
                 current.tickets.push(ticket);
             }
         }
@@ -250,15 +249,31 @@ pub(crate) fn files(
         if case.mode.is_none() || case.as_of(sender.now) != sender.now {
             break;
         }
-        let Some(file) = case
+        let Some(event) = case
             .orders(sender.now)
             .into_iter()
             .find(|o| o.visible() && o.ticket() == ticket)
-            .and_then(|o| o.calendar(&case, sender.now))
+            .and_then(|o| o.event(&case))
         else {
             continue;
         };
-        let Some(call) = tx.begin_order_file(
+        let target = super::calendar::Target::order(link, &ticket, true);
+        let Some(file) = target.file(&tx, sender.chat, event, sender.now)? else {
+            tx.finish()?;
+            continue;
+        };
+        let mut selected = tx;
+        if sender.chat.runtime.is_some() {
+            selected.finish()?;
+            if file.blocked(store, sender.chat)? {
+                continue;
+            }
+            selected = store.case_session()?;
+            if !file.current(&selected, sender.chat)? {
+                continue;
+            }
+        }
+        let Some(call) = selected.begin_order_file(
             link,
             &ticket,
             &sender.chat.recipient,
@@ -267,7 +282,13 @@ pub(crate) fn files(
         else {
             continue;
         };
-        tx.finish()?;
+        selected.finish()?;
+        let Some(file) = file.checked(store, sender.chat)? else {
+            store
+                .case_session()?
+                .order_file_reply(call, Outcome::Rejected)?;
+            continue;
+        };
         let Some(reply) = (sender.send)(Part::File(&file)) else {
             break;
         };

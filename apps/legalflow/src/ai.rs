@@ -1,5 +1,6 @@
 //! Проверка маршрута без передачи материалов. Опыт использует только встроенный пример.
 pub(crate) mod access;
+pub(crate) mod registry;
 use access::Task;
 use legalflow_ai::Route;
 use legalflow_calendar::{Event, Expected, Start};
@@ -51,7 +52,7 @@ fn show(route: Option<&Route>, task: &str, fields: &str) -> Option<Value> {
     }))
 }
 
-fn prompt(expected: &Expected) -> String {
+pub(crate) fn prompt(expected: &Expected) -> String {
     let object = json!({"PRODID":expected.product, "VEVENT":expected.fields});
     format!(
         "Подготовь сам файл iCalendar 2.0. Верни только текст от BEGIN:VCALENDAR до END:VCALENDAR. \

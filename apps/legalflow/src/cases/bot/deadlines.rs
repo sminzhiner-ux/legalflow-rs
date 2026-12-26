@@ -194,9 +194,15 @@ impl State {
         task: &Task,
         choice: &Choice,
     ) -> Result<()> {
-        let tx = db.case_session()?;
         let link = &task.link;
         let now = channel.at();
+        let blocked = if let Choice::File(ticket, _) = choice {
+            super::super::calendar::Target::order(link, ticket, false)
+                .blocked(db, &req.chat, now)?
+        } else {
+            false
+        };
+        let tx = db.case_session()?;
         let Some(mut case) = Case::read(&tx, link)? else {
             self.pending = None;
             return self.save(tx);
@@ -213,7 +219,11 @@ impl State {
         let mut rows = Vec::new();
         let mut file = None;
         let mut call = None;
-        let unavailable = "Сверьте срок по акту. Подтверждённой даты для выдачи сейчас нет.";
+        let unavailable = if blocked {
+            "Сверьте срок по акту. Не удалось подтвердить оригинал."
+        } else {
+            "Сверьте срок по акту. Подтверждённой даты для выдачи сейчас нет."
+        };
         self.pending = None;
         let body = match choice {
             Choice::Page(index, role) => self.page(&case, &orders, *index, role, &mut rows),
@@ -232,7 +242,9 @@ impl State {
                 }
             }
             Choice::File(ticket, key) => {
-                file = find(ticket).and_then(|o| o.calendar(&case, now));
+                let event = find(ticket)
+                    .filter(|_| !blocked)
+                    .and_then(|o| o.event(&case));
                 let delivery = tx.order_delivery(link, ticket)?;
                 let waiting = delivery.as_ref().is_some_and(|d| {
                     !d.skipped
@@ -240,21 +252,29 @@ impl State {
                             || d.text == Some(Outcome::Accepted)
                                 && matches!(d.file, None | Some(Outcome::Rejected)))
                 });
-                let auto = file.is_some()
+                let auto = event.is_some()
                     && waiting
                     && channel.policy.allows(link, true)
                     && authorized(&tx, &req.chat)?;
-                if self.used.contains_key(key) {
+                let request = if event.is_none() { unavailable } else { ticket };
+                if self.used.get(key).is_some_and(|used| used == request) {
                     let lost = delivery.is_some_and(|d| d.text == Some(Outcome::Unknown))
                         && self.awaiting_text.remove(key).is_some();
                     if !lost {
                         return self.save(tx);
                     }
                 }
-                self.used.insert(key.clone(), ticket.clone());
+                self.used.insert(key.clone(), request.into());
                 if auto {
                     self.awaiting_text.insert(key.clone(), 0);
                     return self.save(tx);
+                }
+                if let Some(event) = event {
+                    let target = super::super::calendar::Target::order(link, ticket, false);
+                    file = target.file(&tx, &req.chat, event, now)?;
+                    if file.is_none() {
+                        return self.park(tx, task, key);
+                    }
                 }
                 call = Some((self.requests.len(), key));
                 self.requests.push(json!({
@@ -271,22 +291,18 @@ impl State {
         let outcome = if !channel.current(link, false) || !req.can_view(db) {
             Outcome::Rejected
         } else if let Some(file) = file {
-            let at = channel.at();
-            let current = Case::read(&db.case_session()?, link)?;
-            let valid = current.is_some_and(|case| {
-                case.as_of(at) == at
-                    && case.orders(at).iter().any(|o| {
-                        matches!(choice, Choice::File(ticket, _) if o.ticket() == *ticket)
-                            && o.calendar(&case, now).as_ref() == Some(&file)
-                    })
-            });
-            if valid && channel.current(link, false) {
+            if let Some(file) = file.checked(db, &req.chat)?
+                && req.can_view(db)
+                && channel.current(link, false)
+            {
                 channel.api.file(chat, &file)
-            } else if let Some((index, _)) = call {
+            } else if let Some((index, key)) = call {
                 self.requests[index]["file"] = json!(false);
+                let verify = "Сверьте срок по акту. Оригинал или дата не подтверждены.";
+                self.used.insert(key.clone(), verify.into());
                 self.save(db.case_session()?)?;
-                if channel.current(link, false) && req.can_view(db) {
-                    channel.api.text(chat, unavailable, Vec::new())
+                if req.can_view(db) && channel.current(link, false) {
+                    channel.api.text(chat, verify, Vec::new())
                 } else {
                     Outcome::Rejected
                 }
@@ -300,7 +316,7 @@ impl State {
         if let Some((index, key)) = call {
             self.requests[index]["result"] = json!(result(outcome));
             if outcome == Outcome::Rejected {
-                self.used.remove(key);
+                return self.park(db.case_session()?, task, key);
             }
         }
         if outcome == Outcome::Rejected {

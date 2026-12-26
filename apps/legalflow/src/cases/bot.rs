@@ -80,6 +80,8 @@ struct State {
     serial: u64,
     policy: Option<Policy>,
     buttons: BTreeMap<String, Task>,
+    #[serde(default)]
+    waiting: BTreeMap<String, Task>,
     pending: Option<Task>,
     uncertain: bool,
 }
@@ -163,6 +165,7 @@ impl State {
                         != policy.cases.get(link).map(|g| g.since)
             };
             self.buttons.retain(|_, task| !changed(&task.link));
+            self.waiting.retain(|_, task| !changed(&task.link));
             if self.pending.as_ref().is_some_and(|t| changed(&t.link)) {
                 self.pending = None;
             }
@@ -217,6 +220,17 @@ impl State {
             let key = callback["data"].as_str()?;
             let task = self.buttons.get(key)?;
             if date < policy.cases.get(&task.link)?.since {
+                return None;
+            }
+            if self.waiting.values().any(|other| {
+                use deadlines::Choice::File;
+                task.link == other.link
+                    && match (&task.command, &other.command) {
+                        (Command::Calendar(a, _), Command::Calendar(b, _)) => a.key() == b.key(),
+                        (Command::Deadlines(File(a, _)), Command::Deadlines(File(b, _))) => a == b,
+                        _ => false,
+                    }
+            }) {
                 return None;
             }
             if let Command::Calendar(id, _) = &task.command {
@@ -278,7 +292,7 @@ impl Channel {
         self.clock.unwrap_or_else(|| SystemTime::now().into())
     }
 
-    fn current(&self, link: &str, automatic: bool) -> bool {
+    pub(super) fn current(&self, link: &str, automatic: bool) -> bool {
         let now = self.at();
         let at = now.timestamp();
         let Ok(req) = Request::settings(&self.source, now, None) else {
@@ -324,6 +338,15 @@ impl Channel {
 }
 
 impl State {
+    // Позиция команды и ожидание файла сохраняются вместе. Остальные
+    // нажатия, включая скрытие срока, не ждут ответа модели или повтора.
+    fn park(&mut self, tx: CaseSession<'_>, task: &Task, key: &str) -> Result<()> {
+        self.used.remove(key);
+        self.pending = None;
+        self.waiting.insert(key.into(), task.clone());
+        self.save(tx)
+    }
+
     fn requested(
         &mut self,
         db: &mut Store,
@@ -333,21 +356,26 @@ impl State {
         id: &Identity,
         key: &str,
     ) -> Result<()> {
+        let target = super::calendar::Target::hearing(id, false);
+        let blocked = target.blocked(db, &req.chat, channel.at())?;
         let tx = db.case_session()?;
         let link = &task.link;
         let case = Case::read(&tx, link)?.ok_or("Дело недоступно")?;
         let (history, attempts) = tx.hearing(id)?;
         let hearing = history.hearing();
         let now = req.as_of;
-        let delayed = case.as_of(now) > now || case.delay(&history, now).is_some();
-        let file = if delayed { None } else { hearing.calendar(now) };
-        let label = if file.is_some() {
+        let delayed = blocked || case.as_of(now) > now || case.delay(&history, now).is_some();
+        let missing = "Сверьте заседание по акту. Не удалось подтвердить оригинал.";
+        let event = if delayed { None } else { hearing.event(now) };
+        let label = if event.is_some() {
             hearing
                 .calendar_slot(now)
                 .map(|s| s.label())
                 .unwrap_or_default()
         } else if !delayed && hearing.status() == Status::Cancelled {
             "Заседание отменено. Проверьте прежнюю запись в календаре.".into()
+        } else if blocked {
+            missing.into()
         } else {
             "Сейчас нет подтверждённой даты для календаря.".into()
         };
@@ -375,7 +403,7 @@ impl State {
             send: &mut |_| None,
         };
         let subscribed = channel.policy.allows(link, true);
-        if file.is_some() && subscribed && authorized(&tx, &req.chat)? {
+        if event.is_some() && subscribed && authorized(&tx, &req.chat)? {
             if !tx.pending(id)?.is_empty() {
                 let before = attempts.last().map_or(0, |a| a.id);
                 self.awaiting_text.insert(key.into(), before);
@@ -385,6 +413,14 @@ impl State {
                 return self.save(tx);
             }
         }
+        let file = if let Some(event) = event {
+            let Some(file) = target.file(&tx, &req.chat, event, now)? else {
+                return self.park(tx, task, key);
+            };
+            Some(file)
+        } else {
+            None
+        };
         let prior = self.uncertain;
         self.uncertain = true;
         let index = self.requests.len();
@@ -396,16 +432,32 @@ impl State {
         let chat = channel.policy.owner;
         let outcome = if !channel.current(link, false) || !req.can_view(db) {
             Outcome::Rejected
-        } else if let Some(data) = file {
-            channel.api.file(chat, &data)
+        } else if let Some(file) = file {
+            if let Some(data) = file.checked(db, &req.chat)?
+                && req.can_view(db)
+                && channel.current(link, false)
+            {
+                channel.api.file(chat, &data)
+            } else if req.can_view(db) && channel.current(link, false) {
+                self.requests[index]["file"] = json!(false);
+                let verify = "Сверьте заседание по карточке. Файл сейчас недоступен.";
+                self.used.insert(key.into(), verify.into());
+                self.save(db.case_session()?)?;
+                if req.can_view(db) && channel.current(link, false) {
+                    channel.api.text(chat, verify, Vec::new())
+                } else {
+                    Outcome::Rejected
+                }
+            } else {
+                Outcome::Rejected
+            }
         } else {
             channel.api.text(chat, &label, Vec::new())
         };
         self.requests[index]["result"] = json!(result(outcome));
         self.uncertain = prior || outcome == Outcome::Unknown;
         if outcome == Outcome::Rejected {
-            self.used.remove(key);
-            self.pending = Some(task.clone());
+            return self.park(db.case_session()?, task, key);
         }
         self.save(db.case_session()?)
     }
@@ -510,8 +562,15 @@ impl State {
 }
 
 impl Channel {
-    fn cycle(&self, source: &Path, now: DateTime<Utc>, stop: &AtomicBool) -> Result<bool> {
-        let mut req = Request::settings(source, now, None)?;
+    fn cycle(
+        &self,
+        mut runtime: super::calendar::Session,
+        now: DateTime<Utc>,
+        stop: &AtomicBool,
+    ) -> Result<bool> {
+        let mut req = Request::settings(&self.source, now, None)?;
+        runtime.channel = Some(self.clone());
+        req.chat.runtime = Some(Arc::new(runtime));
         req.chat.network = true;
         req.delayed = None;
         let mut db = Store::open(&self.db)?;
@@ -561,6 +620,7 @@ impl Channel {
         state: &mut State,
         stop: &AtomicBool,
     ) -> Result<()> {
+        let waiting: Vec<_> = state.waiting.keys().cloned().collect();
         state.perform(db, req, self)?;
         let mut poll_failed = false;
         if state.pending.is_none() && !stop.load(Ordering::Relaxed) {
@@ -588,6 +648,13 @@ impl Channel {
                 }
             }
         }
+        for key in waiting {
+            if state.pending.is_some() || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            state.pending = state.waiting.remove(&key);
+            state.perform(db, req, self)?;
+        }
         if poll_failed {
             eprintln!("Проверьте связь с Telegram и получение команд.");
         }
@@ -597,7 +664,7 @@ impl Channel {
 
 pub(super) fn listen(
     source: &Path,
-    db: &Path,
+    runtime: super::calendar::Session,
     path: &Path,
     api: Api,
     ticks: Receiver<DateTime<Utc>>,
@@ -610,14 +677,14 @@ pub(super) fn listen(
     while !stop.load(Ordering::Relaxed) {
         let result = Policy::read(path).and_then(|policy| {
             let channel = Channel {
-                db: db.into(),
+                db: runtime.db.clone(),
                 source: source.into(),
                 clock: controlled.then_some(now),
                 path: path.into(),
                 policy,
                 api: api.clone(),
             };
-            channel.cycle(source, now, &stop)
+            channel.cycle(runtime.clone(), now, &stop)
         });
         match result {
             Ok(true) => eprintln!("Результат неизвестен. Сверьте сообщение или файл с чатом."),

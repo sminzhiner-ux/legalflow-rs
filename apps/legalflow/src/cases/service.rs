@@ -23,6 +23,7 @@ struct Service<'a> {
     replies: Vec<i64>,
     stopping: Arc<AtomicBool>,
     bot: Option<mpsc::Sender<Time>>,
+    runtime: super::calendar::Session,
 }
 
 impl Request {
@@ -61,6 +62,7 @@ impl Service<'_> {
     fn tick(&mut self, now: Time, restore: Option<Time>) -> Result<(Value, Time)> {
         let mut req = Request::settings(self.source, now, restore)?;
         req.chat.network = self.bot.is_some();
+        req.chat.runtime = Some(Arc::new(self.runtime.clone()));
         req.intake_only = true;
         let tx = self.store.case_session()?;
         if !req.chat.can_collect(&tx)? {
@@ -221,12 +223,15 @@ pub(crate) fn run(
     }
     std::thread::scope(|scope| {
         let (send, receive) = mpsc::channel();
+        let runtime =
+            super::calendar::Session::start(db, source, mail, stopping.clone(), controlled)?;
         let worker = if let Some((path, port)) = bot {
             let api =
                 crate::telegram::api::Api::new(port).ok_or("Проверьте настройки Telegram.")?;
             let stop = stopping.clone();
+            let shared = runtime.clone();
             Some(scope.spawn(move || {
-                super::bot::listen(source, db, path, api, receive, stop, controlled);
+                super::bot::listen(source, shared, path, api, receive, stop, controlled);
             }))
         } else {
             None
@@ -240,6 +245,7 @@ pub(crate) fn run(
             replies: Vec::new(),
             stopping: stopping.clone(),
             bot: worker.map(|_| send),
+            runtime,
         };
         let result = drive(&mut service, controlled);
         stopping.store(true, Ordering::Relaxed);

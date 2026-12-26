@@ -274,10 +274,26 @@ impl Archive {
     }
 
     pub(super) fn overlaps(&self, path: &Path) -> bool {
-        self.directory
-            .as_ref()
-            .is_some_and(|root| root.starts_with(path) || path.starts_with(root))
+        overlaps(self.directory.as_deref(), path)
     }
+}
+
+fn overlaps(directory: Option<&Path>, path: &Path) -> bool {
+    directory.is_some_and(|root| root.starts_with(path) || path.starts_with(root))
+}
+
+pub(super) fn stored_overlap(data: &str, path: &Path) -> Result<bool> {
+    #[derive(Default, Deserialize)]
+    struct Directory {
+        directory: Option<PathBuf>,
+    }
+    #[derive(Deserialize)]
+    struct Card {
+        #[serde(default)]
+        archive: Directory,
+    }
+    let card: Card = serde_json::from_str(data)?;
+    Ok(overlaps(card.archive.directory.as_deref(), path))
 }
 
 impl Request {
