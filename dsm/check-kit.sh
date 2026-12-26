@@ -15,8 +15,8 @@ for mode in move orders; do
     sudo cp -R "$kit/." "$root/release/"
     sudo chmod 700 "$root/release"
     sudo chmod -R go-w "$root/release"
-    sudo chmod 755 "$root/release"/{examples,input}
-    sudo find "$root/release/examples" "$root/release/input" -type f -exec chmod 644 {} +
+    sudo chmod 755 "$root/release"/{examples,input,control}
+    sudo find "$root/release/examples" "$root/release/input" "$root/release/control" -type f -exec chmod 644 {} +
     if [[ $mode == move ]]; then
         sudo touch "$root/release/.env"
         reject init

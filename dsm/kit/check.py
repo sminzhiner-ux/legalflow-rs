@@ -162,6 +162,20 @@ def restore(chat, orders, ai):
         assert "22.01.2030" in card["text"] and "25.01.2030" not in card["text"]
         requested_deadline(chat, card, {fields["UID"], ours})
     print("После остановки проверен пропуск. Два источника, один PDF, выдача по запросу.")
+    if orders:
+        prompt, = chat.tick(key(card, "Исправить"), at=LATER)
+        when = "2030-01-15T15:10:00Z"
+        notice, = chat.tick("30.01.2030 12:30", at=when, reply=prompt)
+        assert "Правка времени юристом" in notice["text"] and "12:30" in notice["text"]
+        files = list(chat.files)
+        until(lambda: done(EXE, STATE))
+        more, extra = collect(chat, when)
+        assert not more
+        updated, = files + extra
+        newer = event(updated, True)
+        assert newer["DTSTART"] == "20300130T093000Z"
+        assert newer["UID"] == fields["UID"] and int(newer["SEQUENCE"]) > int(fields["SEQUENCE"])
+        print("Время исправлено на 12:30 МСК перед копированием.")
 
 
 def run(phase, mode):
@@ -189,10 +203,13 @@ def run(phase, mode):
             else:
                 restore(chat, orders, ai)
         assert all(call[0] == "/p/legalflow/v1/chat/completions" for call in ai.calls)
-        expected = (1, 2 + orders, 0, int(orders))
+        expected = (1, 2 + orders, 0, 2 * orders)
         assert len(ai.calls) == expected[index]
         assert sum("pages" in str(payload) for _, _, payload in ai.calls) == int(phase == "receipt")
         summary = report(EXE, STATE)
+        if phase == "restore":
+            assert sum(row["задача"] == "Заседание" and row["время"] == "2030-01-15T10:02:00Z"
+                       for row in summary["задания"]) == 1
         for row in summary["задания"]:
             repeated = (phase == "restore" and row["задача"] == "Заседание"
                         and row["время"] == "2030-01-15T10:02:00Z")
