@@ -1,0 +1,89 @@
+# Шаблон для сборки. RELEASE заменяется проверенным коммитом в GitHub Actions.
+x-locked: &locked
+  platform: linux/amd64
+  user: "65532:65532"
+  read_only: true
+  pull_policy: never
+  init: true
+  pids_limit: 256
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=256m"]
+  logging:
+    driver: json-file
+    options: {max-size: 5m, max-file: "2"}
+
+# Только заранее созданные каталоги внутри одной учебной установки.
+x-bind: &bind
+  type: bind
+  bind: {create_host_path: false}
+
+services:
+  browser:
+    <<: *locked
+    image: legalflow-study-browser:RELEASE
+    network_mode: none
+    shm_size: 256m
+    security_opt: [no-new-privileges:true, "seccomp=./browser.json"]
+    volumes:
+      - {<<: *bind, source: ../data/socket, target: /run/kad}
+
+  mailbox:
+    <<: *locked
+    image: legalflow-study-inbox:RELEASE
+    network_mode: none
+    profiles: [setup]
+    command: [init]
+    volumes:
+      - {<<: *bind, source: ../data/inbox, target: /data}
+      - {<<: *bind, source: ../data/config, target: /config}
+
+  inbox:
+    <<: *locked
+    image: legalflow-study-inbox:RELEASE
+    networks: [study]
+    volumes:
+      - {<<: *bind, source: ../data/inbox, target: /data}
+
+  status:
+    <<: *locked
+    image: legalflow-study-inbox:RELEASE
+    profiles: [setup]
+    networks: [study]
+    command: [status]
+    volumes:
+      - {<<: *bind, source: ../data/config, target: /config, read_only: true}
+
+  pages:
+    <<: *locked
+    image: legalflow-study-service:RELEASE
+    profiles: [setup]
+    network_mode: none
+    entrypoint: ["/usr/local/bin/python3", "-I", "-B", "/control/page.py"]
+    volumes:
+      - {<<: *bind, source: ./examples, target: /control, read_only: true}
+      - {<<: *bind, source: ../data/pages, target: /pages}
+
+  service:
+    profiles: [manual]
+    <<: *locked
+    image: legalflow-study-service:RELEASE
+    networks: [study]
+    environment:
+      LEGALFLOW_IMAP_CONFIG: /config/imap.json
+      LEGALFLOW_KAD_SOCKET: /run/kad/render.sock
+      LEGALFLOW_KAD_PAGES: /pages
+      LEGALFLOW_CASE_DIRS: /input/folders.json
+    volumes:
+      - {<<: *bind, source: ../data/socket, target: /run/kad, read_only: true}
+      - {<<: *bind, source: ../data/config, target: /config, read_only: true}
+      - {<<: *bind, source: ../data/pages, target: /pages, read_only: true}
+      - {<<: *bind, source: ./input, target: /input, read_only: true}
+      - {<<: *bind, source: ../data/mail, target: /mail}
+      - {<<: *bind, source: ../data/state, target: /state}
+      - {<<: *bind, source: ../data/archive, target: /archive}
+    command: [service, /input/source.json, --db, /state/db, --mail-dir, /mail]
+
+networks:
+  study:
+    internal: true

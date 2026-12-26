@@ -10,6 +10,7 @@ import sys
 import time
 import tempfile
 
+from demo_scenario import start
 from demo_telegram import LINK, key, rights, telegram
 from pdf_study.demo import demo
 
@@ -28,14 +29,6 @@ def fresh(root):
     bindings = private / "folders.json"
     bindings.write_text(json.dumps([dict(link=LINK, directory=str(archive))]))
     return dict(os.environ, LEGALFLOW_CASE_DIRS=str(bindings))
-
-
-def start(chat):
-    party, = chat.tick("/lf40 Д-011/2030")
-    choice, = chat.tick(key(party, "Ромашка"))
-    summary, = chat.tick(key(choice, "Взять на контроль"))
-    assert "Первая сводка" in summary["text"] and "28.01.2030" in summary["text"]
-    return summary
 
 
 def bound(root):

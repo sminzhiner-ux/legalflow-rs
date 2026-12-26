@@ -8,13 +8,13 @@ import sys
 import tempfile
 from zoneinfo import ZoneInfo
 
-from check_ai_calendar import by_ai, done, until
-from check_ai_document import again_from_card, answer
+from check_ai_document import again_from_card
 from check_imap import fixture
-from check_service_archive import fresh, start
+from check_service_archive import fresh
 from demo_ai import calendar, model
 from demo_ai_service import report, settings
 from demo_mail import message
+from demo_scenario import answer, done, event, start, until
 from demo_telegram import key, telegram
 from pdf_study.demo import demo
 
@@ -44,21 +44,6 @@ def inbox(root):
     finally:
         server.shutdown()
         server.server_close()
-
-
-def event(part, expected_ai):
-    model_file = by_ai(part)
-    if expected_ai is not None:
-        assert model_file == expected_ai
-    assert part.count("BEGIN:VEVENT") == part.count("END:VEVENT") == 1
-    assert part.count("BEGIN:VCALENDAR") == part.count("END:VCALENDAR") == 1
-    raw = part.split("BEGIN:VEVENT\r\n")[1].split("END:VEVENT\r\n")[0]
-    rows = [line.split(":", 1) for line in raw.splitlines()]
-    fields = dict(rows)
-    assert len(rows) == len(fields)
-    assert fields["CLASS"] == "PRIVATE" and fields["UID"].endswith("@legalflow.invalid")
-    assert "Д-011/2030" in part
-    return fields
 
 
 def time_in_moscow(fields):

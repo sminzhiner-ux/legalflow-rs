@@ -77,6 +77,8 @@ def key(message, label):
 
 
 class Chat(HTTPServer):
+    base = 0
+
     def tick(self, action=None, *, at=NOW, user=17, reply=None, restore=None):
         self.messages, self.files = [], []
         if action:
@@ -89,7 +91,7 @@ class Chat(HTTPServer):
                 change = {"callback_query": {"message": message, "from": who, "id": "callback", "data": action}}
             else:
                 change = {"message": {**message, "from": who, "text": action}}
-            self.updates.append(dict(change, update_id=len(self.updates)+1))
+            self.updates.append(dict(change, update_id=self.base + len(self.updates) + 1))
         self.service.stdin.write(at + (" restore " + restore if restore else "") + "\n")
         self.service.stdin.flush()
         report = self.service.stdout.readline()
@@ -98,9 +100,9 @@ class Chat(HTTPServer):
         return self.messages
 
     @contextmanager
-    def run(self, exe, root, env=None):
-        cmd = [str(Path(exe).resolve()), "service", "source", "--db", "db", "--mail-dir", "mail",
-               "--clock-stdin", "--telegram-mock", "rights", str(self.server_port)]
+    def run(self, exe, root, env=None, *, source="source", mail="mail", policy="rights"):
+        cmd = [str(Path(exe).resolve()), "service", source, "--db", "db", "--mail-dir", mail,
+               "--clock-stdin", "--telegram-mock", policy, str(self.server_port)]
         with subprocess.Popen(cmd, cwd=root, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env=env) as self.service:
             try:
