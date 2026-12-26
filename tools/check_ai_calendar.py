@@ -266,28 +266,34 @@ def lost_basis(exe, root, ai, chat):
 
     def attempts():
         with sqlite3.connect(root / "db") as db:
-            return db.execute("SELECT (SELECT count(*) FROM file_calls) + (SELECT count(*) FROM order_calls)").fetchone()[0]
+            return db.execute("SELECT (SELECT count(*) FROM file_calls), (SELECT count(*) FROM order_calls)").fetchone()
 
+    # Подготовка базы уже выдала файл на 28 января с первой сводкой.
+    before = attempts()
+    assert before == (1, 0), before
     with chat.run(exe, root, env):
         move, = chat.tick()
         assert "10:00" in move["text"] and "11:00" in move["text"]
         until(lambda: len(ai.calls) == 2 and done(exe, root))
+        assert not chat.files and attempts() == before
         chat.on_poll = lose
         messages = list(chat.tick())
-        assert not chat.files and attempts() == 0
+        assert not chat.files, len(chat.files)
+        assert attempts() == before, attempts()
         for day in ("22", "30"):
             messages.extend(chat.tick(key(move, "В календарь · " + day + ".01")))
-            assert not chat.files and attempts() == 0
+            assert not chat.files and attempts() == before, (day, len(chat.files), attempts())
         assert any("Сверьте заседание" in m["text"] for m in messages)
         assert any("Сверьте срок" in m["text"] for m in messages)
-        assert not chat.tick() and not chat.files and attempts() == 0
+        assert not chat.tick() and not chat.files and attempts() == before
     with chat.run(exe, root, env):
-        assert not chat.tick() and not chat.files and attempts() == 0
+        assert not chat.tick() and not chat.files and attempts() == before
         for path, original in copies.items():
             path.write_bytes(original)
         assert not chat.tick() and len(chat.files) == 2
         assert any("20300130T080000Z" in f for f in chat.files)
-        assert not chat.tick() and not chat.files and attempts() == 2
+        assert any("DTSTART;VALUE=DATE:20300122" in f for f in chat.files)
+        assert not chat.tick() and not chat.files and attempts() == (2, 1)
         assert len(ai.calls) == 2
 
 
