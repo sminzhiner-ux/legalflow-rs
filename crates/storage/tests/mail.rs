@@ -43,6 +43,7 @@ fn telegram_upgrade_preserves_positions_and_rolls_back_on_conflict() {
     let sql = Connection::open(&path).unwrap();
     sql.execute_batch(
         "DROP TABLE order_calls; DROP TABLE order_notices;
+         ALTER TABLE notices DROP COLUMN event;
          DROP TABLE mailbox; DROP TABLE telegram; PRAGMA user_version=14",
     )
     .unwrap();

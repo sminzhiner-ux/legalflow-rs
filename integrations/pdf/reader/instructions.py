@@ -106,12 +106,14 @@ def instructions(pages):
             original = " ".join(quote.rstrip(".;!?").split())
             text = re.sub(r"^\d+\)\s*", "", normalize(original))
             intro = LIST.search(normalize(quote))
-            if intro and NEGATIVE.search(text):
+            # В обороте «В удовлетворении ...: 1. ...; 2. ... - отказать»
+            # отказ нередко стоит в самом конце, в том числе на другой странице.
+            if intro and (NEGATIVE.search(text) or re.search(r"\bв удовлетворении\b", text)):
                 refusal = (marker, intro[2])
                 if intro[2] == ".":
                     pending = "."
                 continue
-            if intro and re.search(r"\b(?:если|в случае|при условии)\b", text):
+            if intro and re.search(r"\b(?:если|в случае|при условии|требован\w*|просьб\w*)\b", text):
                 conditional_list = True
             uncertain = conditional_list
             if refusal:

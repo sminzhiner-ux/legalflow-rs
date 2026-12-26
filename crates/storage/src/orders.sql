@@ -1,5 +1,6 @@
 -- Сведения о самом поручении остаются в проверенном PDF внутри карточки.
 -- Здесь живут только назначение уведомления и результат передачи каждого файла.
+ALTER TABLE notices ADD COLUMN event TEXT;
 CREATE TABLE order_notices (
     card TEXT NOT NULL,
     ticket TEXT NOT NULL,

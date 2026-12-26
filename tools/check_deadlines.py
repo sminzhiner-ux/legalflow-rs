@@ -43,6 +43,10 @@ def controls():
                "1. Обязать истца представить расчёт не позднее 22.01.2030.\n"
                "2. Истребовать у истца документы не позднее 25.01.2030.")
     assert not recognize(refused)
+    tail = refused.replace("Отказать в удовлетворении", "В удовлетворении").replace(
+        "22.01.2030.", "22.01.2030;")[:-1] + " - отказать."
+    assert not recognize(tail)
+    assert not recognize(tail.replace("1.", "1)", 1).replace("\n2.", "\n2)"))
     extra, = recognize(refused + "\nОбязать ответчика представить отзыв не позднее 28.01.2030.")
     assert extra["role"] == "ответчик" and extra["reason"] and not extra.get("day")
     for outer, inner in [(".", ")"), (")", ".")]:
@@ -60,7 +64,7 @@ def controls():
                                         "Истец просит"))
 
 
-def check(exe, root, pdf, *, legacy=None, reply="accepted"):
+def check(exe, root, pdf, *, legacy=None, reply="accepted", extra=False):
     source = json.loads(Path("examples/case.json").read_text())
     source["cards"][0]["deadlines"] = legacy or []
     invitation = root / "open.json"
@@ -72,6 +76,15 @@ def check(exe, root, pdf, *, legacy=None, reply="accepted"):
     linked = mail / "romashka11/a41/move.pdf"
     linked.parent.mkdir(parents=True)
     linked.write_bytes(pdf)
+    if extra:
+        items = json.loads((mail / "inbox.json").read_text())
+        items.append(dict(items[1], uid=4, received_at="2030-01-15T09:04:00Z"))
+        (mail / "inbox.json").write_text(json.dumps(items))
+        shutil.copyfile(mail / "2.headers", mail / "4.headers")
+        letter = (mail / "2.txt").read_text().replace("a41", "a42")
+        letter = letter.replace("Определение об отложении", "Заявление об ознакомлении")
+        lines = [line for line in letter.splitlines() if not line.startswith("Заседание:")]
+        (mail / "4.txt").write_text("\n".join(lines) + "\n")
 
     def run(path, arg, folder):
         return json.loads(subprocess.check_output([exe, "case", path, "--db", root / "db", arg, folder]))
@@ -137,13 +150,33 @@ def main(exe, root):
     shutil.copyfile(mail / "2.headers", mail / "4.headers")
     cancel = (mail / "2.txt").read_text().replace("a41", "a42").replace("об отложении", "об отмене")
     (mail / "4.txt").write_text(cancel.replace("3 | 30.01.2030 11:00 | Europe/Moscow | зал 7", "4 | отменено"))
-    report = json.loads(subprocess.check_output([exe, "case", "examples/inbox.json", "--db", root / "db",
+    later = json.loads(Path("examples/inbox.json").read_text())
+    later["as_of"] = "2030-01-15T10:05:00Z"
+    (root / "later").write_text(json.dumps(later))
+    report = json.loads(subprocess.check_output([exe, "case", root / "later", "--db", root / "db",
                                                   "--mail-dir", mail]))
+    assert any("отменено" in message["text"] for message in report["received"])
     assert not report["cases"][0]["plan"] and report["cases"][0]["deadlines"] == case["deadlines"]
     assert not files(report)
 
 
 def exceptions(exe):
+    for reply in ("accepted", "lost"):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, result, _ = check(exe, Path(tmp), demo(deadlines=True), reply=reply, extra=True)
+            extra, moved = result["received"]
+            assert "Заявление об ознакомлении" in extra["text"] and not extra["files"]
+            assert "22.01.2030" not in extra["text"] and "22.01.2030" in moved["text"]
+            assert "30.01.2030" in moved["text"] and len(moved["files"]) == 2
+    with tempfile.TemporaryDirectory() as tmp:
+        clauses = ["Предложить истцу представить расчёт не позднее 22.01.2030.",
+                   "Обязать истца представить уточнённые пояснения", *(["о фактах по делу " * 3] * 85),
+                   "после получения документов."]
+        case, result, _ = check(exe, Path(tmp), demo(clauses=clauses))
+        assert any(len(o["quote"]) > 4096 and o["reason"] for o in case["orders"])
+        message, = result["received"]
+        assert "сверку" in message["text"] and len(message["text"].encode("utf-16-le")) <= 8192
+        assert len(message["files"]) == 2
     conflict = ["Предложить истцу представить расчёт не позднее 22.01.2030.",
                 "Истребовать у истца расчет не позднее 25.01.2030."]
     with tempfile.TemporaryDirectory() as tmp:

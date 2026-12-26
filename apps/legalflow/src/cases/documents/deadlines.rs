@@ -24,6 +24,14 @@ fn normalized(action: &str) -> String {
     action.to_lowercase().replace('ё', "е")
 }
 
+fn brief(text: &str) -> String {
+    let mut label: String = text.chars().take(160).collect();
+    if label.len() < text.len() {
+        label.push('…');
+    }
+    label
+}
+
 impl Order {
     pub fn repeats(&self, action: &str, due: &str) -> bool {
         self.ours
@@ -65,13 +73,16 @@ impl Order {
         } else if let Some(day) = s.day {
             day.format("%d.%m.%Y").to_string()
         } else if let Some(condition) = &s.condition {
-            format!("{condition} · ждём подтверждения получения")
+            format!("{} · ждём подтверждения получения", brief(condition))
         } else {
             "сверьте дату".to_owned()
         };
         format!(
             "{} · {} · {due} · {} · стр. {}",
-            s.role, s.action, self.basis, s.page
+            s.role,
+            brief(&s.action),
+            brief(&self.basis),
+            s.page
         )
     }
 }

@@ -3,6 +3,7 @@ use super::{Case, Result, documents::deadlines::Order};
 use crate::notifications::{Part, Sender, authorized};
 use chrono::{DateTime, Utc};
 use legalflow_calendar::{Event, Start};
+use legalflow_matching::{History, Link};
 use legalflow_storage::{CaseSession, Outcome, Store};
 
 impl Order {
@@ -60,6 +61,41 @@ impl Case {
     }
 }
 
+// Оставляем место для пояснения о непоказанных пунктах. В полном перечне
+// сохраняются все цитаты, в очереди остаются не вошедшие в сообщение сроки.
+pub(super) fn append_line(body: &mut String, label: &str) -> bool {
+    if body.encode_utf16().count() + label.encode_utf16().count() > 4000 {
+        return false;
+    }
+    if !body.ends_with('\n') {
+        body.push('\n');
+    }
+    body.push_str(&format!("Срок · {label}\n"));
+    true
+}
+
+pub(crate) enum Scope<'a> {
+    Summary(usize),
+    Event(Option<&'a str>),
+    Hearing(&'a History),
+    Remaining,
+}
+
+impl Scope<'_> {
+    fn includes(&self, index: usize, event: &str) -> bool {
+        match self {
+            Self::Summary(shown) => index < *shown,
+            Self::Event(act) => *act == Some(event),
+            Self::Hearing(history) => history.records().any(|(record, link)| {
+                matches!(link, Link::Confirmed { .. })
+                    && record.act_id.as_deref() == Some(event)
+                    && record.order == history.hearing().current_order()
+            }),
+            Self::Remaining => true,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Pending {
     tickets: Vec<String>,
@@ -72,7 +108,7 @@ impl Pending {
         link: &str,
         now: DateTime<Utc>,
         body: &mut String,
-        summary: bool,
+        scope: Scope<'_>,
     ) -> Result<Self> {
         let mut current = Self::default();
         let Some(case) = Case::read(tx, link)? else {
@@ -82,8 +118,8 @@ impl Pending {
             return Ok(current);
         }
         let orders = case.orders(now);
-        for order in &orders {
-            if !order.ours || !order.active {
+        for (index, order) in orders.iter().filter(|o| o.ours && o.active).enumerate() {
+            if !scope.includes(index, &order.event) {
                 continue;
             }
             let ticket = order.ticket();
@@ -91,8 +127,9 @@ impl Pending {
                 .order_delivery(link, &ticket)?
                 .is_some_and(|d| d.dispatch.is_none() && !d.skipped)
             {
-                if !summary {
-                    body.push_str(&format!("\nСрок · {}", order.in_plan(&orders)));
+                let shown = matches!(scope, Scope::Summary(_));
+                if !shown && !append_line(body, &order.in_plan(&orders)) {
+                    continue;
                 }
                 current.files |= order.calendar(&case, now).is_some();
                 current.tickets.push(ticket);
@@ -118,7 +155,7 @@ pub(super) fn remaining(store: &mut Store, sender: &mut Sender<'_>, link: &str) 
         return Ok(());
     };
     let mut body = format!("Поручения суда\n{}", case.heading());
-    let pending = Pending::append(&tx, link, sender.now, &mut body, false)?;
+    let pending = Pending::append(&tx, link, sender.now, &mut body, Scope::Remaining)?;
     if pending.tickets.is_empty() {
         return Ok(());
     }

@@ -49,6 +49,7 @@ fn cancellation_reported(
 pub(super) struct Summary {
     pub body: String,
     pub members: Vec<(Identity, Option<String>)>,
+    pub shown: usize,
 }
 
 impl Case {
@@ -220,12 +221,18 @@ impl Case {
         if active == 0 {
             text.push_str("Будущие заседания не указаны.\n");
         }
+        let mut shown = 0;
         for deadline in self.deadlines(&self.orders(now)) {
-            writeln!(text, "Срок · {deadline}")?;
+            if !super::orders::append_line(&mut text, &deadline) {
+                text.push_str("Остальные сроки смотрите в карточке дела.\n");
+                break;
+            }
+            shown += 1;
         }
         Ok(Summary {
             body: text,
             members,
+            shown,
         })
     }
 }

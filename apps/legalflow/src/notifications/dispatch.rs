@@ -140,7 +140,13 @@ impl Sender<'_> {
         let date = invitations::label(hearing, &attempts, self.now, |job| tx.history_at(id, job))?;
         let current = output::context(&tx, context)?;
         let mut body = message(current.as_ref().unwrap_or(context), hearing, &title);
-        let pending = orders::Pending::append(&tx, &link, self.now, &mut body, false)?;
+        let pending = orders::Pending::append(
+            &tx,
+            &link,
+            self.now,
+            &mut body,
+            orders::Scope::Hearing(&history),
+        )?;
         let dispatch = tx.begin_text(
             &link,
             None,

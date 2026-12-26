@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, params};
 pub struct Notice {
     pub id: i64,
     pub body: Option<String>,
+    pub event: Option<String>,
 }
 
 pub struct Dispatch {
@@ -34,10 +35,8 @@ impl CaseSession<'_> {
     }
 
     pub fn skip_files(&self, link: &str) -> Result<()> {
-        self.0.execute(
-            "UPDATE order_notices SET skipped=1 WHERE card=?1",
-            [link],
-        )?;
+        self.0
+            .execute("UPDATE order_notices SET skipped=1 WHERE card=?1", [link])?;
         self.0.execute(
             "INSERT OR IGNORE INTO skipped_files
              SELECT attempt FROM members m JOIN dispatches d ON d.id=m.dispatch
@@ -94,14 +93,24 @@ impl CaseSession<'_> {
         Ok(())
     }
 
+    pub fn queue_event(&self, card: &str, event: &str, body: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO notices(card,event,body) VALUES (?1,?2,?3)",
+            params![card, event, body],
+        )?;
+        Ok(())
+    }
+
     pub fn notices(&self, card: &str) -> Result<Vec<Notice>> {
-        let mut stmt = self
-            .0
-            .prepare("SELECT id,body FROM notices WHERE card=?1 AND pending=1 ORDER BY id")?;
+        let mut stmt = self.0.prepare(
+            "SELECT id,body,event FROM notices
+             WHERE card=?1 AND pending=1 ORDER BY id",
+        )?;
         let rows = stmt.query_map([card], |row| {
             Ok(Notice {
                 id: row.get(0)?,
                 body: row.get(1)?,
+                event: row.get(2)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

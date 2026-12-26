@@ -67,7 +67,10 @@ impl Event {
             }
             Start::Day(day) => {
                 add(&format!("DTSTART;VALUE=DATE:{}", day.format("%Y%m%d")));
-                add(&format!("DTEND;VALUE=DATE:{}", day.succ_opt()?.format("%Y%m%d")));
+                add(&format!(
+                    "DTEND;VALUE=DATE:{}",
+                    day.succ_opt()?.format("%Y%m%d")
+                ));
             }
         }
         add("CLASS:PRIVATE");

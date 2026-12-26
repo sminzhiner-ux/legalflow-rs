@@ -333,7 +333,7 @@ impl Case {
                         })
                 });
                 if !included {
-                    tx.queue_notice(&self.profile.link(), Some(text))?;
+                    tx.queue_event(&self.profile.link(), event, text)?;
                 }
             }
         }

@@ -292,15 +292,22 @@ impl Request {
         {
             return Ok(());
         }
-        let summary = notice.body.is_none();
-        let (mut body, members) = match notice.body {
-            Some(text) => (text, Vec::new()),
+        let (mut body, members, scope) = match notice.body {
+            Some(text) => (
+                text,
+                Vec::new(),
+                orders::Scope::Event(notice.event.as_deref()),
+            ),
             None => {
                 let summary = case.summary(&tx, sender.now)?;
-                (summary.body, summary.members)
+                (
+                    summary.body,
+                    summary.members,
+                    orders::Scope::Summary(summary.shown),
+                )
             }
         };
-        let pending = orders::Pending::append(&tx, link, sender.now, &mut body, summary)?;
+        let pending = orders::Pending::append(&tx, link, sender.now, &mut body, scope)?;
         let dispatch = tx.begin_text(
             link,
             Some(job),
