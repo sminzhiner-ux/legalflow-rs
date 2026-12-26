@@ -23,7 +23,7 @@ pub(super) struct Recovery {
     temporary: bool,
 }
 
-fn moscow(at: DateTime<Utc>) -> String {
+pub(super) fn moscow(at: DateTime<Utc>) -> String {
     at.with_timezone(&FixedOffset::east_opt(10800).unwrap())
         .format("%d.%m.%Y %H:%M:%S МСК")
         .to_string()
@@ -56,7 +56,7 @@ impl Recovery {
 
     fn message(&self, start: DateTime<Utc>, count: usize) -> String {
         let mut text = format!(
-            "{}. Этап - {}. {}. КАД на паузе. Осталось проверить дел - {count}. Почта работает.",
+            "{}. Этап - {}. {}. КАД на паузе. Осталось проверить дел - {count}. Почта проверяется отдельно.",
             moscow(start),
             self.stage,
             self.reason
@@ -79,6 +79,14 @@ impl Recovery {
             .transpose()?)
     }
 
+    pub(super) fn expired(tx: &CaseSession<'_>, started: &str) -> Result<bool> {
+        let Some(data) = tx.closed_recovery(started)? else {
+            return Ok(false);
+        };
+        let saved: Self = serde_json::from_str(&data)?;
+        Ok(saved.automatic_retry().is_some())
+    }
+
     pub(super) fn status(&self, count: usize) -> Value {
         json!({"stage": self.stage, "reason": self.reason, "retry_at": self.retry_at,
             "remaining": count, "temporary": self.temporary})
@@ -90,6 +98,14 @@ impl Recovery {
 }
 
 pub(super) fn warning(tx: &CaseSession<'_>, now: DateTime<Utc>) -> Result<String> {
+    scoped_warning(tx, now, |_| true)
+}
+
+fn scoped_warning(
+    tx: &CaseSession<'_>,
+    now: DateTime<Utc>,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<String> {
     let Some(start) = tx.paused_since()? else {
         return Ok(String::new());
     };
@@ -97,14 +113,18 @@ pub(super) fn warning(tx: &CaseSession<'_>, now: DateTime<Utc>) -> Result<String
         return Ok("Пауза прежней версии. Укажите исходное дело для проверки доступа.".into());
     };
     let start = start.parse::<DateTime<Utc>>()?;
-    Ok(info.message(start, remaining(tx, now)?))
+    Ok(info.message(start, remaining(tx, now, allowed)?))
 }
 
-fn remaining(tx: &CaseSession<'_>, at: DateTime<Utc>) -> Result<usize> {
+fn remaining(
+    tx: &CaseSession<'_>,
+    at: DateTime<Utc>,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<usize> {
     let round = latest_round(at)?;
     let mut count = 0;
     for key in tx.keys()? {
-        if Case::read(tx, &key)?.is_some_and(|c| c.behind(round)) {
+        if allowed(&key) && Case::read(tx, &key)?.is_some_and(|c| c.kad_gap(round)) {
             count += 1;
         }
     }
@@ -112,6 +132,17 @@ fn remaining(tx: &CaseSession<'_>, at: DateTime<Utc>) -> Result<usize> {
 }
 
 impl Request {
+    pub(super) fn pause_notice(&self, tx: &CaseSession<'_>) -> Result<String> {
+        let channel = self
+            .chat
+            .runtime
+            .as_ref()
+            .and_then(|rt| rt.channel.as_ref());
+        scoped_warning(tx, self.as_of, |key| {
+            channel.is_none_or(|ch| ch.report_allowed(key, self.as_of.timestamp()))
+        })
+    }
+
     pub(super) fn pause(
         &self,
         tx: &CaseSession<'_>,
@@ -136,7 +167,7 @@ impl Request {
             temporary: true,
         };
         recovery.update(self.as_of, block);
-        let mut count = remaining(tx, self.as_of)?;
+        let mut count = remaining(tx, self.as_of, |_| true)?;
         if self.new_monitor(tx, query, block)? {
             count += 1;
         }
@@ -290,6 +321,25 @@ impl Request {
 mod tests {
     use super::*;
     use crate::cases::Action;
+
+    #[test]
+    fn incomplete_after_success_counts_as_a_gap_without_repeating_the_round() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(&tmp.path().join("db"))?;
+        let sample = include_str!("../../../../examples/case.json");
+        let req: Request = serde_json::from_str(sample)?;
+        let view = req.process(&mut store, &mut vec![], &mut vec![], |_| unreachable!())?;
+        let tx = store.case_session()?;
+        let mut case = Case::read(&tx, view["link"].as_str().unwrap())?.unwrap();
+        let now = req.as_of + TimeDelta::minutes(5);
+        let failed = Page::failure("Неполный ответ");
+        case.kad.advance(&failed, Source::Kad, now)?;
+        case.put(&tx)?;
+        assert!(!case.behind(latest_round(now)?));
+        assert_eq!(remaining(&tx, now, |_| true)?, 1);
+        assert_eq!(remaining(&tx, now, |_| false)?, 0);
+        Ok(())
+    }
 
     #[test]
     fn legacy_pause_on_the_first_lookup_can_resume_without_a_saved_card() -> Result<()> {

@@ -145,7 +145,7 @@ impl Request {
                 let mut view = case.view(&tx, self.as_of, true)?;
                 view["paused_since"] = json!(tx.paused_since()?);
                 case.put(&tx)?;
-                view["warning"] = json!(super::recovery::warning(&tx, self.as_of)?);
+                view["warning"] = json!(self.pause_notice(&tx)?);
                 tx.finish()?;
                 return Ok(view);
             }

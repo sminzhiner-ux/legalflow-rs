@@ -119,15 +119,23 @@ impl Request {
                 continue;
             };
             let data = notice.body.ok_or("Нет текста предупреждения")?;
+            let elapsed = "Срок ожидания КАД истёк. Запросите «Проверки» для сверки пропусков.";
             let body = match serde_json::from_str(&data)? {
+                Alert::Pause(start) if tx.paused_since()?.as_ref() == Some(&start) => {
+                    self.pause_notice(&tx)?
+                }
+                // В том числе при отказе Telegram до обновления с версии 22.
+                // Сверяем завершённый перерыв по идентификатору самой попытки.
                 Alert::Pause(start) => {
-                    if tx.paused_since()?.as_ref() != Some(&start) {
+                    if !super::recovery::Recovery::expired(&tx, &start)? {
                         tx.dismiss(job.id)?;
                         tx.finish()?;
                         continue;
                     }
-                    super::recovery::warning(&tx, self.as_of)?
+                    elapsed.into()
                 }
+                // В старом тексте могут быть числа по уже отозванным делам.
+                Alert::Elapsed(_) if self.chat.network => elapsed.into(),
                 Alert::Elapsed(text) => text,
             };
             let dispatch = tx.begin_text(

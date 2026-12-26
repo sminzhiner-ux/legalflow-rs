@@ -35,14 +35,14 @@ pub(super) fn stamp(at: DateTime<Utc>) -> String {
 impl Request {
     pub(super) fn paused_view(&self, tx: CaseSession<'_>, saved: Option<Case>) -> Result<Value> {
         let since = tx.paused_since()?;
-        let warning = super::recovery::warning(&tx, self.as_of)?;
+        let warning = self.pause_notice(&tx)?;
         let mut view = json!({"warning": warning, "paused_since": since});
         if let Some(mut case) = self.selected(&tx, saved)? {
             case.mode = Some(Mode::Monitor);
             case.kad.start(self.as_of);
             case.add_plan(&tx, self.as_of, &mut view)?;
             case.put(&tx)?;
-            view["warning"] = json!(super::recovery::warning(&tx, self.as_of)?);
+            view["warning"] = json!(self.pause_notice(&tx)?);
             tx.finish()?;
             view["mode"] = json!(case.mode);
             view["link"] = json!(case.profile.link());
@@ -154,12 +154,12 @@ impl Request {
         let paused = tx.paused_since()?;
         let mut cases = Vec::new();
         let mut remaining = 0;
-        let warning = super::recovery::warning(&tx, self.as_of)?;
+        let warning = self.pause_notice(&tx)?;
         for link in tx.keys()? {
             if let Some(case) = Case::read(&tx, &link)?
                 && (case.mode == Some(Mode::Monitor) || include_mail && case.mode.is_some())
             {
-                remaining += usize::from(case.behind(round));
+                remaining += usize::from(case.kad_gap(round));
                 let mut view = case.view(&tx, self.as_of, case.behind(round))?;
                 if view["gap"].is_object() && paused.is_some() {
                     view["pause"] = json!(warning);
@@ -210,6 +210,10 @@ impl Request {
 }
 
 impl Case {
+    pub(super) fn kad_gap(&self, round: DateTime<Utc>) -> bool {
+        self.mode == Some(Mode::Monitor) && self.missing(self.behind(round))
+    }
+
     pub(super) fn behind(&self, round: DateTime<Utc>) -> bool {
         self.mode == Some(Mode::Monitor) && self.kad.success() < Some(round)
     }

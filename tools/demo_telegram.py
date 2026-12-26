@@ -77,7 +77,7 @@ def key(message, label):
 
 
 class Chat(HTTPServer):
-    def tick(self, action=None, *, at=NOW, user=17, reply=None):
+    def tick(self, action=None, *, at=NOW, user=17, reply=None, restore=None):
         self.messages, self.files = [], []
         if action:
             who = {"id": user, "is_bot": False}
@@ -90,7 +90,7 @@ class Chat(HTTPServer):
             else:
                 change = {"message": {**message, "from": who, "text": action}}
             self.updates.append(dict(change, update_id=len(self.updates)+1))
-        self.service.stdin.write(at + "\n")
+        self.service.stdin.write(at + (" restore " + restore if restore else "") + "\n")
         self.service.stdin.flush()
         report = self.service.stdout.readline()
         assert "Д-011" not in report and json.loads(report)["as_of"] == at

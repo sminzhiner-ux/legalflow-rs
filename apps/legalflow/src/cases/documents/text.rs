@@ -43,6 +43,10 @@ impl Reading {
         }
     }
 
+    pub(super) fn manual_review(&self) -> bool {
+        self.text.warning.is_some() || self.review.is_some()
+    }
+
     pub(super) fn old_orders(&self) -> bool {
         self.instruction_version != INSTRUCTIONS
             && (!self.text.instructions.is_empty()
