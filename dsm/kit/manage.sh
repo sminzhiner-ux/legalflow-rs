@@ -11,7 +11,9 @@ fail() { printf '%s\n' "$1" >&2; exit 1; }
 private() {
     test ! -L "$1" && test -d "$1" && test "$(stat -c '%u:%a' "$1")" = "0:700"
 }
-if test "$#" = 3; then test "$2" = restore || fail "Укажите только сумму и действие."; fi
+if test "$#" = 3; then
+    case "$2" in restore|retry-kad|ai-test) ;; *) fail "Укажите только сумму и действие." ;; esac
+fi
 test "$#" = 2 || test "$#" = 3 || fail "Нужны контрольная сумма описи из GitHub Actions и действие."
 test "$(id -u)" = 0 && private . && private .. && test "$(basename "$PWD")" = release ||
     fail "Нужны отдельный закрытый каталог и его подкаталог release."
@@ -42,7 +44,7 @@ images() {
     done < IMAGES
 }
 tests="test-state test-archive test-settings"
-paths="archive config inbox mail pages socket state copies $tests"
+paths="access ai archive config inbox mail pages socket state copies $tests"
 layout() {
     printf '%s\n' "$PWD"
     stat -c '%d:%i:%u:%g:%a' ../data
@@ -85,7 +87,11 @@ compose() {
 }
 compose config --quiet
 up() {
-    compose up -d --no-build browser inbox
+    if test -e ../data/connection; then
+        linked up -d --no-build browser inbox
+    else
+        compose up -d --no-build browser inbox
+    fi
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         if test -S ../data/socket/render.sock &&
             compose run --rm -T --no-deps status >/dev/null 2>&1
@@ -95,7 +101,11 @@ up() {
     fail "Сверьте запуск браузера и IMAP."
 }
 inject() {
-    compose exec -T -e STUDY_CLOCK=1 inbox /usr/local/bin/python3 -I -B /trial.py "$1"
+    if test -f ../data/connection; then
+        linked exec -T inbox /usr/local/bin/python3 -I -B /trial.py "$1"
+    else
+        compose exec -T -e STUDY_CLOCK=1 inbox /usr/local/bin/python3 -I -B /trial.py "$1"
+    fi
 }
 phase() {
     compose run --rm -T --no-deps --entrypoint /usr/local/bin/python3 \
@@ -109,6 +119,49 @@ stop_after_error() {
     compose down || echo "Проверьте остановку учебных контейнеров." >&2
     exit 1
 }
+linked() {
+    case "$mode" in chat|together) ;; *) fail "Сверьте режим подключения." ;; esac
+    engine compose --env-file /dev/null --profile '*' --project-name "lf-study-$identity" \
+        -f compose.yml -f "$mode.yml" "$@"
+}
+connection() {
+    mode=$(cat ../data/connection)
+    case "$mode" in chat|together) ;; *) fail "Проверьте привязку установки." ;; esac
+}
+exercise() {
+    test -f ../data/ready && test ! -e ../data/started || fail "Требуется новая учебная установка."
+    mode=$1
+    compose run --rm -T --no-deps "$mode" check "$mode"
+    if test -e ../data/connection; then
+        connection
+        test "$mode" = "$1" || fail "Для следующего режима нужна отдельная установка."
+    else
+        # Зафиксировать роль до каких-либо внешних обращений.
+        mkdir ../data/reserved
+        for folder in state archive mail; do
+            contents=$(ls -A "../data/$folder")
+            test -z "$contents" || fail "Для первого запуска нужны чистые каталоги службы."
+        done
+        if test "$mode" = chat; then
+            compose run --rm -T --no-deps pages phone chat
+        fi
+        printf '%s\n' "$mode" > ../data/connection
+    fi
+    if test "$mode" = together; then
+        up
+    else
+        linked up -d --no-build browser
+    fi
+    linked up -d --no-build "$mode"
+    id=$(linked ps -q "$mode")
+    test -n "$id" || fail "Проверьте состояние службы."
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        if linked exec -T "$mode" /bin/sh -ec 'test -p /tmp/command && test -s /state/db'; then return; fi
+        sleep 1
+    done
+    fail "Не подтверждён запуск. Остановите проверку и сверьте состояние."
+}
+
 case "$action" in
     snapshot)
         test "$#" = 2 && test -f ../data/completed || fail "Сначала завершите учебное испытание."
@@ -128,10 +181,77 @@ case "$action" in
         touch ../data/ready
         ;;
     check) test -f ../data/ready ;;
-    start) test -f ../data/ready; up ;;
-    stop) compose down ;;
+    start) test -f ../data/ready && test ! -e ../data/reserved || fail "Проверьте режим установки."; up ;;
+    mail-status)
+        compose run --rm -T --no-deps status
+        ;;
+    check-chat|check-together)
+        mode=${action#check-}
+        compose run --rm -T --no-deps "$mode" check "$mode"
+        ;;
+    ai-info) compose run --rm -T --no-deps probe ;;
+    ai-test)
+        test "$#" = 3 && test "${#3}" = 64 && test ! -e ../data/reserved ||
+            fail "Для отдельной пробы перед запуском нужен проверенный код календаря."
+        case "$3" in *[!0-9a-f]*) fail "Проверьте код календаря." ;; esac
+        engine compose --env-file /dev/null --profile '*' --project-name "lf-study-$identity" \
+            -f compose.yml -f probe.yml run --rm -T --no-deps probe probe "$3"
+        ;;
+    ai-report) compose run --rm -T --no-deps --entrypoint /legalflow together ai-report --db /state/db ;;
+    start-chat) exercise chat ;;
+    start-together) exercise together ;;
+    send-move|send-orders)
+        connection
+        if test "$mode" = chat; then
+            test "$action" = send-move || fail "В этом режиме предусмотрен только перенос."
+        fi
+        mkdir ../data/event || fail "Для второго испытания нужна отдельная установка."
+        name=${action#send-}
+        if test "$mode" = chat; then
+            compose run --rm -T --no-deps pages letter chat
+        else
+            inject "$name"
+        fi
+        printf '%s\n' "$name" > ../data/event/sent
+        ;;
+    repeat-mail)
+        connection
+        test "$mode" = together && test "$(cat ../data/event/sent)" = move ||
+            fail "Требуется совместная проверка переноса."
+        inject copy
+        ;;
+    publish-move|publish-orders)
+        connection
+        name=${action#publish-}
+        test "$(cat ../data/event/sent)" = "$name" || fail "Сначала проверьте соответствующее письмо."
+        if test "$mode" = chat; then name=chat; fi
+        compose run --rm -T --no-deps pages published "$name"
+        ;;
+    pause)
+        connection
+        linked exec -T "$mode" /usr/local/bin/python3 -I -B /control/run.py pause "$mode"
+        ;;
+    retry-kad)
+        test "$#" = 3 || fail "Укажите точное начало перерыва."
+        connection
+        linked exec -T "$mode" /usr/local/bin/python3 -I -B /control/run.py restore "$3"
+        ;;
+    stop)
+        if test -f ../data/connection; then
+            connection
+            id=$(linked ps -a -q "$mode")
+            linked stop "$mode"
+            if test -n "$id"; then
+                code=$(engine inspect --format '{{.State.ExitCode}}' "$id")
+                test "$code" = 0 || fail "Остановка службы не подтверждена. Сохраните состояние и сверьте очередь."
+            fi
+            linked down
+        else
+            compose down
+        fi
+        ;;
     move|orders)
-        test -f ../data/ready && mkdir ../data/started || fail "Для повторного прогона нужна новая установка."
+        test -f ../data/ready && mkdir ../data/reserved && mkdir ../data/started || fail "Для повторного прогона нужна новая установка."
         trap stop_after_error EXIT
         up
         phase open
@@ -150,5 +270,5 @@ case "$action" in
         touch ../data/completed
         echo "Учебная проверка пройдена. Служба, ящик и браузер остановлены."
         ;;
-    *) fail "Допустимы init, check, start, move, orders, stop, snapshot, restore, inspect." ;;
+    *) fail "Укажите одно из действий в инструкции этой версии." ;;
 esac

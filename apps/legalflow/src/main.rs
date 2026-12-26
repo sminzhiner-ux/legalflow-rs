@@ -54,17 +54,18 @@ fn main() -> ExitCode {
         (Some("service"), [path, db_flag, db, mail_flag, mail, options @ ..])
             if db_flag == "--db" && mail_flag == "--mail-dir" =>
         {
-            let (controlled, bot) = match options {
-                [] => (false, None),
-                [flag] if flag == "--clock-stdin" => (true, None),
-                [flag, policy] if flag == "--telegram" => (false, Some((policy.as_ref(), None))),
-                [clock, flag, policy, port]
-                    if clock == "--clock-stdin" && flag == "--telegram-mock" =>
-                {
+            let controlled = matches!(options, [clock, ..] if clock == "--clock-stdin");
+            let options = if controlled { &options[1..] } else { options };
+            let bot = match options {
+                [] => None,
+                [flag, policy] if !controlled && flag == "--telegram" => {
+                    Some((policy.as_ref(), None))
+                }
+                [flag, policy, port] if flag == "--telegram-mock" => {
                     let Some(port) = port.to_str().and_then(|s| s.parse::<u16>().ok()) else {
                         return usage_error();
                     };
-                    (true, Some((policy.as_ref(), Some(port))))
+                    Some((policy.as_ref(), Some(port)))
                 }
                 _ => return usage_error(),
             };

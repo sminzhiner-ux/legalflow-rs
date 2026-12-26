@@ -63,6 +63,7 @@ services:
     volumes:
       - {<<: *bind, source: ./examples, target: /control, read_only: true}
       - {<<: *bind, source: ../data/pages, target: /pages}
+      - {<<: *bind, source: ../data/mail, target: /mail}
 
   snapshot:
     <<: *locked
@@ -102,6 +103,62 @@ services:
       - {<<: *bind, source: ../data/test-state, target: /state, read_only: true}
       - {<<: *bind, source: ../data/test-archive, target: /archive, read_only: true}
       - {<<: *bind, source: ../data/test-settings, target: /settings, read_only: true}
+
+  # Проверка доступов и часов не открывает внешний маршрут.
+  # Для работы с телефоном отдельное описание добавляется при запуске.
+  chat: &linked
+    <<: *locked
+    image: legalflow-study-service:RELEASE
+    profiles: [linked]
+    networks: [study]
+    stop_grace_period: 2m
+    entrypoint: ["/usr/local/bin/python3", "-I", "-B", "/control/run.py"]
+    command: [check, chat]
+    environment: &chat-env
+      LEGALFLOW_KAD_SOCKET: /run/kad/render.sock
+      LEGALFLOW_KAD_PAGES: /pages
+      LEGALFLOW_CASE_DIRS: /input/folders.json
+      LEGALFLOW_BOT_TOKEN_FILE: /access/bot-token
+    volumes:
+      - &control {<<: *bind, source: ./control, target: /control, read_only: true}
+      - &access {<<: *bind, source: ../data/access, target: /access, read_only: true}
+      - &socket {<<: *bind, source: ../data/socket, target: /run/kad, read_only: true}
+      - &pages {<<: *bind, source: ../data/pages, target: /pages, read_only: true}
+      - &input {<<: *bind, source: ./input, target: /input, read_only: true}
+      - &mail {<<: *bind, source: ../data/mail, target: /mail}
+      - &state {<<: *bind, source: ../data/state, target: /state}
+      - &archive {<<: *bind, source: ../data/archive, target: /archive}
+
+  together:
+    <<: *linked
+    command: [check, together]
+    environment:
+      <<: *chat-env
+      LEGALFLOW_IMAP_CONFIG: /config/imap.json
+      LEGALFLOW_AI_CONFIG: /private/ai.json
+      LEGALFLOW_AI_POLICY: /private/permissions.json
+    volumes:
+      - *control
+      - *access
+      - *socket
+      - *pages
+      - *input
+      - *mail
+      - *state
+      - *archive
+      - {<<: *bind, source: ../data/config, target: /config, read_only: true}
+      - {<<: *bind, source: ../data/ai, target: /private, read_only: true}
+
+  probe:
+    <<: *locked
+    image: legalflow-study-service:RELEASE
+    profiles: [setup]
+    networks: [study]
+    entrypoint: ["/usr/local/bin/python3", "-I", "-B", "/control/run.py"]
+    command: [probe, info]
+    volumes:
+      - *control
+      - {<<: *bind, source: ../data/ai, target: /private, read_only: true}
 
   service:
     profiles: [manual]
