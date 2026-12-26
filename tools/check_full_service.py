@@ -47,7 +47,8 @@ def inbox(root):
 
 
 def event(part, expected_ai):
-    assert by_ai(part) == expected_ai
+    if expected_ai is not None:
+        assert by_ai(part) == expected_ai
     assert part.count("BEGIN:VCALENDAR") == part.count("END:VCALENDAR") == 1
     raw = part.split("BEGIN:VEVENT\r\n")[1].split("END:VEVENT\r\n")[0]
     rows = [line.split(":", 1) for line in raw.splitlines()]
@@ -73,11 +74,14 @@ def test(exe, root, chat, ai, mode):
     orders = mode == "orders"
     enabled = mode != "off"
     generated = enabled and mode != "down"
-    env = fresh(root)
+    env = {k: v for k, v in fresh(root).items()
+           if not k.startswith("LEGALFLOW_") or k == "LEGALFLOW_CASE_DIRS"}
     connection = mode if mode in ROUTES else "hermes"
     if enabled:
-        env.update(settings(exe, root, ai, timeout=8000, document=True,
-                            no_cloud=connection == "ollama", connection=connection))
+        local = settings(exe, root, ai, timeout=8000, document=True,
+                         no_cloud=connection == "ollama", connection=connection)
+        for name in ("LEGALFLOW_AI_CONFIG", "LEGALFLOW_AI_POLICY"):
+            env[name] = local[name]
 
     def produce(task):
         if "pages" not in task:
@@ -96,6 +100,9 @@ def test(exe, root, chat, ai, mode):
         env["LEGALFLOW_IMAP_CONFIG"] = str(path)
         with chat.run(exe, root, env):
             first = start(chat)
+            with sqlite3.connect(root / "db") as db:
+                case = json.loads(db.execute("SELECT payload FROM cases").fetchone()[0])
+                assert len(case["kad"]["entries"]) == 40
             files = list(chat.files)
             until(lambda: done(exe, root))
             assert not chat.tick()
@@ -129,7 +136,9 @@ def test(exe, root, chat, ai, mode):
             assert time_in_moscow(current) == "30.01.2030 11:00"
             assert previous["UID"] == current["UID"]
             assert int(current["SEQUENCE"]) > int(previous["SEQUENCE"])
-            assert server.calls.count((17, False)) == 1 and (14, False) not in server.calls
+            # Первое чтение принимает сведения. При сохранении вложения
+            # повторно сверяем заголовок, тело и связь с тем же уведомлением.
+            assert server.calls == [(17, True), (17, False)] * 2, server.calls
             saved, = (root / "case").rglob("*.pdf")
             assert saved.read_bytes() == data
             if orders:
@@ -142,12 +151,13 @@ def test(exe, root, chat, ai, mode):
             server.calls.clear()
             server.messages[18] = server.messages[17]
             assert not chat.tick(at="2030-01-15T10:03:00Z") and not chat.files
-            assert server.calls == [(18, True), (18, False)]
+            assert server.calls == [(18, True), (18, False)] * 2, server.calls
             server.calls.clear()
 
         later = "2030-01-15T15:00:00Z"
         with chat.run(exe, root, env):
-            assert not chat.tick(key(first, "В календарь"), at="2030-01-15T10:04:00Z")
+            assert not chat.tick(at="2030-01-15T10:04:00Z") and not chat.files
+            assert not chat.tick(key(first, "В календарь"), at="2030-01-15T10:05:00Z")
             repeated, = chat.files
             replayed = event(repeated, generated)
             for field in ("UID", "SEQUENCE", "DTSTART", "SUMMARY", "DURATION", "LOCATION"):
@@ -176,7 +186,21 @@ def test(exe, root, chat, ai, mode):
                        for row in summary["задания"])
             with sqlite3.connect(root / "db") as db:
                 case = json.loads(db.execute("SELECT payload FROM cases").fetchone()[0])
-                assert "a41" in str(case["kad"]) and "a41" in str(case["mail"])
+                for source in ("kad", "mail"):
+                    assert sum(row["event"]["id"] == "a41" for row in case[source]["entries"]) == 1
+            # После повтора меняется описание оснований. Дата, версия и число
+            # обращений к модели должны сохраниться даже при ручной выдаче.
+            card, = chat.tick("/lf40 Д-011/2030", at=later)
+            assert "Заседание · 30.01.2030 11:00" in card["text"] and not chat.files
+            assert "Заседание · 28.01.2030" not in card["text"]
+            assert "По данным КАД" in card["text"] and "Почта ·" in card["text"]
+            assert not chat.tick(key(card, "В календарь · 30.01"), at=later)
+            last, = chat.files
+            confirmed = event(last, None)
+            for field in ("UID", "SEQUENCE", "DTSTART", "SUMMARY", "DURATION", "LOCATION"):
+                assert confirmed.get(field) == current.get(field)
+            assert "По данным КАД" in last and "Судебная почта" in last
+            assert len(ai.calls) == summary["обращений"]
         print(mode, "Получены сводка и один перенос. Проверены UID, версия, время и отсутствие повторов.")
 
 
