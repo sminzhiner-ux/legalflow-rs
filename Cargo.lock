@@ -269,6 +269,7 @@ name = "legalflow"
 version = "0.1.0-dev"
 dependencies = [
  "chrono",
+ "legalflow-ai",
  "legalflow-archive",
  "legalflow-calendar",
  "legalflow-hearings",
@@ -279,7 +280,17 @@ dependencies = [
  "legalflow-storage",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "ureq",
+]
+
+[[package]]
+name = "legalflow-ai"
+version = "0.1.0-dev"
+dependencies = [
+ "serde",
+ "serde_json",
  "ureq",
 ]
 

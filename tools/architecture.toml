@@ -2,8 +2,14 @@
 [legalflow]
 path = "apps/legalflow"
 layer = "app"
-local = ["legalflow-archive", "legalflow-calendar", "legalflow-hearings", "legalflow-kad", "legalflow-mail", "legalflow-matching", "legalflow-pdf", "legalflow-storage"]
-external = ["chrono", "serde", "serde_json", "tempfile", "ureq"]
+local = ["legalflow-ai", "legalflow-archive", "legalflow-calendar", "legalflow-hearings", "legalflow-kad", "legalflow-mail", "legalflow-matching", "legalflow-pdf", "legalflow-storage"]
+external = ["chrono", "serde", "serde_json", "sha2", "tempfile", "ureq"]
+
+[legalflow-ai]
+path = "integrations/ai"
+layer = "adapter"
+local = []
+external = ["serde", "serde_json", "ureq"]
 
 [legalflow-pdf]
 path = "integrations/pdf"

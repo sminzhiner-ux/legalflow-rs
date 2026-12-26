@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/legalflow", "crates/archive", "crates/calendar", "crates/hearings", "crates/matching", "crates/storage", "integrations/kad", "integrations/mail", "integrations/pdf"]
+members = ["apps/legalflow", "crates/archive", "crates/calendar", "crates/hearings", "crates/matching", "crates/storage", "integrations/ai", "integrations/kad", "integrations/mail", "integrations/pdf"]
 resolver = "3"
 
 [workspace.package]
