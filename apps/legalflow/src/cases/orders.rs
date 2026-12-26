@@ -89,7 +89,11 @@ impl Case {
         if self.mode.is_some() {
             for order in self.orders(now) {
                 if order.ours && order.active {
-                    tx.queue_order(&self.profile.link(), &order.ticket(), !notify || order.hidden)?;
+                    tx.queue_order(
+                        &self.profile.link(),
+                        &order.ticket(),
+                        !notify || order.hidden,
+                    )?;
                 }
             }
         }
