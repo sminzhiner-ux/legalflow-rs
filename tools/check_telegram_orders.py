@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,28 @@ def uncertain(exe, root):
         assert "Скрыть" not in str(page) and "В календарь" not in str(page)
 
 
+def interrupted(exe, root):
+    prepare(exe, root)
+    with telegram() as chat, chat.run(exe, root):
+        chat.reject = "20300122"
+        move, = chat.tick()
+        save = key(move, "В календарь · 22.01")
+        sql = sqlite3.connect(root / "db")
+        with sql:
+            sql.executescript("""
+                CREATE TRIGGER interrupted BEFORE UPDATE ON telegram
+                WHEN json_type(OLD.state,'$.pending')='object' AND json_type(NEW.state,'$.pending')='null'
+                BEGIN SELECT RAISE(ABORT,'stop'); END;""")
+        assert not chat.tick(save) and not chat.files
+        with sql:
+            state, = sql.execute("SELECT state FROM telegram").fetchone()
+            assert json.loads(state)["pending"]
+            sql.execute("DROP TRIGGER interrupted")
+        sql.close()
+        assert not chat.tick() and len(chat.files) == 1 and "20300122" in chat.files[0]
+        assert not chat.tick() and not chat.files
+
+
 def separate(exe, root):
     prepare(exe, root)
     with telegram() as chat, chat.run(exe, root):
@@ -136,6 +159,6 @@ def separate(exe, root):
 
 
 if __name__ == "__main__":
-    for scenario in (check, delayed, uncertain, separate):
+    for scenario in (check, delayed, uncertain, separate, interrupted):
         with tempfile.TemporaryDirectory() as temp:
             scenario(sys.argv[1], Path(temp))

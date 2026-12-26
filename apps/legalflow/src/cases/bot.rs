@@ -523,6 +523,9 @@ impl Channel {
         if self.commands(&mut db, &req, &mut state, stop).is_err() {
             eprintln!("Команда отложена. Проверьте доступ и сведения дела.");
         }
+        // Сброс pending в памяти мог опередить ошибку записи в SQLite.
+        // Учитываем только зафиксированный результат обработки нажатия.
+        let pending = State::load(&db.case_session()?)?.pending;
         req.network = Some(self.clone());
         let links = db.case_session()?.keys()?;
         for link in links {
@@ -533,11 +536,10 @@ impl Channel {
                 req.as_of = self.at();
                 // До обработки отложенного нажатия не обгоняем его повтором
                 // файла по этой карточке. Независимые дела продолжают работу.
-                if let Some(task) = &state.pending
+                if let Some(task) = &pending
                     && task.link == link
-                    && matches!(task.command, Command::Deadlines(_))
-                    && let Some(case) = Case::read(&db.case_session()?, &link)?
-                    && case.as_of(req.as_of) > req.as_of
+                    && let Command::Deadlines(choice) = &task.command
+                    && choice.affects_delivery()
                 {
                     continue;
                 }

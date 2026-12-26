@@ -28,6 +28,10 @@ pub(super) enum Choice {
 }
 
 impl Choice {
+    pub(super) fn affects_delivery(&self) -> bool {
+        matches!(self, Self::File(..) | Self::Hidden(_, true))
+    }
+
     pub(super) fn file_request(&self, key: &str) -> Option<Command> {
         if let Self::File(ticket, _) = self {
             Some(Command::Deadlines(Self::File(ticket.clone(), key.into())))
@@ -275,8 +279,14 @@ impl State {
             });
             if valid && channel.current(link, false) {
                 channel.api.file(chat, &file)
-            } else if channel.current(link, false) {
-                channel.api.text(chat, unavailable, Vec::new())
+            } else if let Some((index, _)) = call {
+                self.requests[index]["file"] = json!(false);
+                self.save(db.case_session()?)?;
+                if channel.current(link, false) && req.can_view(db) {
+                    channel.api.text(chat, unavailable, Vec::new())
+                } else {
+                    Outcome::Rejected
+                }
             } else {
                 Outcome::Rejected
             }
