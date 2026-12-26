@@ -9,14 +9,54 @@ use serde_json::{Value, json};
 pub(super) type Reply = std::result::Result<Vec<Value>, Failure>;
 
 impl Request {
+    pub(super) fn isolated_pages(&self) -> Option<&std::path::Path> {
+        let Some(super::Pages::Local(path)) = &self.pages else {
+            return None;
+        };
+        std::env::var_os("LEGALFLOW_KAD_SOCKET").map(|_| path.as_path())
+    }
+
+    // Привязка бота относится к проверенному производству. Сверяем весь
+    // профиль и при первом показе сторон, и после нажатия прежней кнопки.
+    fn checked_card(&self, query: &str, raw: Value) -> Reply {
+        if self.chat.network {
+            let error = Failure::Unavailable("сверьте разрешённую карточку КАД");
+            let mut profiles = self
+                .cards
+                .iter()
+                .flatten()
+                .filter(|card| card::matches(card, query));
+            let expected = Card::deserialize(profiles.next().ok_or(error.clone())?)
+                .map_err(|_| error.clone())?
+                .profile;
+            let actual = Card::deserialize(&raw).map_err(|_| error.clone())?.profile;
+            if profiles.next().is_some()
+                || expected.validate().is_err()
+                || !expected.same_case(&actual)
+                || expected.stage != actual.stage
+                || expected.title != actual.title
+                || expected.court_link() != actual.court_link()
+            {
+                return Err(error);
+            }
+        }
+        Ok(vec![raw])
+    }
+
     pub(super) fn lookup(&self, store: &mut Store, query: &str) -> Result<Reply> {
         let dir = match &self.pages {
             Some(super::Pages::Live) => return Ok(legalflow_kad::live::read(query, &self.home)),
             Some(super::Pages::Local(dir)) => dir,
             None => return Err("Не указан источник КАД".into()),
         };
+        if (self.chat.network || self.intake_only)
+            && (!dir.is_absolute() || self.isolated_pages().is_none())
+        {
+            return Ok(Err(Failure::Unavailable("проверьте отдельный браузер")));
+        }
         if valid_link(query) || legalflow_kad::public_id(query).is_some() {
-            return Ok(legalflow_kad::read_card(dir, query).map(|card| vec![card]));
+            let result = legalflow_kad::read_card(dir, query);
+            return Ok(result.and_then(|raw| self.checked_card(query, raw)));
         }
         let results = match legalflow_kad::search(dir, query) {
             Ok(results) => results,

@@ -38,6 +38,9 @@ impl Request {
         data["action"] = json!("schedule");
         data["as_of"] = json!(now);
         let mut req: Request = serde_json::from_value(data)?;
+        if let Some(dir) = std::env::var_os("LEGALFLOW_KAD_PAGES") {
+            req.pages = Some(super::Pages::Local(dir.into()));
+        }
         req.query.clear();
         req.batch = None;
         req.restore = restore;
@@ -58,6 +61,7 @@ impl Service<'_> {
     fn tick(&mut self, now: Time, restore: Option<Time>) -> Result<(Value, Time)> {
         let mut req = Request::settings(self.source, now, restore)?;
         req.chat.network = self.bot.is_some();
+        req.intake_only = true;
         let tx = self.store.case_session()?;
         if !req.chat.can_collect(&tx)? {
             return Err("Нет доступа.".into());
@@ -80,7 +84,7 @@ impl Service<'_> {
             || self.retry()?.is_some_and(|at| at <= now)
         {
             let stopping = &self.stopping;
-            if req.cards.is_none() {
+            if req.cards.is_none() && req.pages.is_none() {
                 warnings.push("Нет учебного ответа КАД.");
             } else if req
                 .sweep(
@@ -98,8 +102,9 @@ impl Service<'_> {
             }
         }
 
+        // Ссылки в учебных письмах читаются только из каталога ящика.
+        req.pages = None;
         req.action = Action::Inbox;
-        req.intake_only = true;
         let mail = match req.read_mail(self.db, self.mail) {
             Ok(report) => report,
             Err(_) => json!({"warning":"Не удалось проверить учебную почту."}),

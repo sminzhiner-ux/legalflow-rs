@@ -13,6 +13,14 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        #[cfg(unix)]
+        (Some("kad-render"), []) => {
+            let socket = std::path::Path::new("/run/kad/render.sock");
+            if legalflow_kad::isolated::serve(socket).is_err() {
+                eprintln!("Проверьте отдельный том браузера.");
+                return ExitCode::FAILURE;
+            }
+        }
         (Some("service"), [path, db_flag, db, mail_flag, mail, options @ ..])
             if db_flag == "--db" && mail_flag == "--mail-dir" =>
         {

@@ -250,10 +250,13 @@ impl Request {
             return Ok(false);
         };
         let mut request = self.clone();
-        if doc.mail.is_some()
-            && let Some(dir) = &self.mail_root
-            && !inbox::overlaps_archive(&tx, dir)?
-        {
+        if doc.mail.is_some() && self.intake_only {
+            let Some(dir) = &self.mail_root else {
+                return Ok(false);
+            };
+            if inbox::overlaps_archive(&tx, dir)? {
+                return Ok(false);
+            }
             request.pages = Some(Pages::Local(dir.clone()));
         }
         if request.pages.is_none()

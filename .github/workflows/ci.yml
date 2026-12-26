@@ -111,7 +111,8 @@ jobs:
   dsm:
     needs: architecture
     name: DSM / Linux amd64
-    runs-on: ubuntu-latest
+    # Как и в проверке Chromium, нужны пространства имён для его песочницы.
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -141,8 +142,10 @@ jobs:
             jq -e '(.received|length)==1 and (.cases[0].plan|length)==1 and
               .cases[0].documents[1].pdf.findings[0].page==2 and
               .cases[0].documents[1].pdf.hearing=="session"'
+      - name: Проверить изоляцию Chromium, паузу и почту после перезапуска
+        run: bash dsm/check-browser.sh
       - if: github.event_name == 'workflow_dispatch'
-        run: docker save -o legalflow-dsm-amd64.tar legalflow:test
+        run: docker save -o legalflow-dsm-amd64.tar legalflow:test legalflow:browser
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

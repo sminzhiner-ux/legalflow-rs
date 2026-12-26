@@ -12,6 +12,8 @@ use std::path::Path;
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Recovery {
+    #[serde(default)]
+    isolated: Option<std::path::PathBuf>,
     pub query: String,
     pub pdf: Option<usize>,
     pub verified: Option<String>,
@@ -124,6 +126,7 @@ impl Request {
             return Ok(false);
         }
         let mut recovery = Recovery {
+            isolated: self.isolated_pages().map(Path::to_owned),
             query: query.into(),
             pdf,
             verified: None,
@@ -180,6 +183,7 @@ impl Request {
             Some(data) => data,
             // В старом журнале нет цели. Её должен указать владелец.
             None if self.restore == Some(since) => Recovery {
+                isolated: None,
                 query: self.query.clone(),
                 pdf: self.restore_pdf,
                 verified: None,
@@ -190,6 +194,9 @@ impl Request {
             },
             None => return Ok(()),
         };
+        if target.isolated.is_some() && target.isolated.as_deref() != self.isolated_pages() {
+            return Ok(());
+        }
         if self.as_of <= since || target.retry_at.is_some_and(|time| self.as_of < time) {
             return Ok(());
         }
