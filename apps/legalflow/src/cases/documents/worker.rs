@@ -284,12 +284,12 @@ impl Request {
                 doc.mail.is_some()
             }
         };
-        let results = snapshot.archive.read_saved(
-            &batch.root,
-            batch.count,
-            selected,
-            |sha, bytes| analysis::schedule(self, store, batch, &snapshot, sha, bytes),
-        )?;
+        let results =
+            snapshot
+                .archive
+                .read_saved(&batch.root, batch.count, selected, |sha, bytes| {
+                    analysis::schedule(self, store, batch, &snapshot, sha, bytes)
+                })?;
         let _lock = if background {
             let runtime = self.chat.runtime.as_ref().ok_or(DISK)?;
             let lock = exclusive(&runtime.db, true)?;

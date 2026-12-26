@@ -209,9 +209,24 @@ os.execv("/usr/bin/pdftotext", ["pdftotext", *sys.argv[1:]])
                 assert len(chat.files) == 2 and "20300130T080000Z" in chat.files[0]
             assert case_row(root)["mail"]["progress"]["success"] == "2030-01-15T10:02:00Z"
             assert not (root / "timed-out").exists() and not old_case(root).get("pdf")
+            if mode == "changed":
+                # Подмена между получением байтов и записью результата разбора.
+                path.write_bytes(b"changed during reading")
+                source.rename(root / "blocked")
         finally:
             (root / "release").touch()
-        wait_for(lambda: old_case(root).get("pdf"))
+        if mode == "changed":
+            wait_for(lambda: old_case(root)["error"])
+            assert not old_case(root).get("pdf") and path.read_bytes() == b"changed during reading"
+        else:
+            wait_for(lambda: old_case(root).get("pdf"))
+        if mode != "new":
+            after = "2030-01-15T10:03:00Z"
+            assert not chat.tick(at=after) and not chat.files
+            assert not chat.tick(key(first, "В календарь"), at=after)
+            assert len(chat.files) == 1 and "20300130T080000Z" in chat.files[0]
+            assert not chat.tick(key(moved, "В календарь · 22.01"), at=after)
+            assert len(chat.files) == 1 and "20300122" in chat.files[0]
     if mode != "new":
         assert len(list((root / "case").rglob("*.pdf"))) == 2
         return
@@ -252,7 +267,7 @@ os.execv("/usr/bin/pdftotext", ["pdftotext", *sys.argv[1:]])
 
 
 if __name__ == "__main__":
-    for mode in ("new", "published", "offline"):
+    for mode in ("new", "published", "offline", "changed"):
         with tempfile.TemporaryDirectory() as tmp, telegram() as chat:
             recovery(sys.argv[1], Path(tmp), chat, mode)
     for mode in ("valid", "offline", "other", "mail", "secret", "missing", "db", "redirect", "duplicate", "nested"):
