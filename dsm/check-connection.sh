@@ -38,8 +38,8 @@ for mode in chat together; do
             ($s.cap_drop|index("ALL")!=null) and
             ($s.volumes|map(select(.read_only!=true)|.target)|sort) == ["/archive","/mail","/state"] and
             ($s.volumes|map(.target)|sort) ==
-                (if $mode=="chat" then ["/access","/archive","/control","/input","/mail","/pages","/run/kad","/state"]
-                 else ["/access","/archive","/config","/control","/input","/mail","/pages","/private","/run/kad","/state"] end)
+                (if $mode=="chat" then ["/access","/archive","/control","/input","/mail","/notice","/pages","/run/kad","/state"]
+                 else ["/access","/archive","/config","/control","/input","/mail","/notice","/pages","/private","/run/kad","/state"] end)
             and $all.browser.network_mode=="none" and ($all.inbox.networks | keys) == ["study"]'
     "${dc[@]}" -f "$root/release/probe.yml" config --format json |
         jq -e '.services.probe as $s | ($s.networks|keys) == ["outgoing","study"] and
@@ -113,6 +113,26 @@ f.chmod(0o600)'
     }
     if [[ "$mode" == chat ]]; then closed pages phone chat; fi
     clock open
+    # Без выхода в сеть. Только в этой проверке задаём время предыдущих суток.
+    daily() {
+        closed --entrypoint /usr/local/bin/python3 daily -I -B -c '
+from datetime import datetime, timedelta, timezone
+import os
+import sys
+sys.path.insert(0, "/control")
+from daily import run_once
+os.umask(0o077)
+run_once(datetime.now(timezone.utc) - timedelta(days=int(sys.argv[1])))' "$1"
+    }
+    if [[ "$mode" == together ]]; then
+        daily 1
+        daily 1
+        copies="$root/data/copies"
+        test "$(sudo find "$copies" -name index.json | wc -l)" = 1
+        previous=$(sudo jq -er .id "$root/data/notice/last.json")
+        sudo test -s "$copies/$previous/state/db"
+        test "$(sudo find "$copies/$previous/archive" -name '*.pdf' | wc -l)" = 0
+    fi
     clock busy
     if [[ "$mode" == chat ]]; then
         closed pages letter chat
@@ -139,6 +159,73 @@ f.chmod(0o600)'
         manage mail-status | jq -e '(.messages | map(.) | sort) == [[],["\\Flagged"]]'
     fi
     manage service-info | jq -e '.["чат"] == {"имитация":true,"позиция":206,"обработка":false,"ожидают":0,"без_подтверждения":false} and .["неизвестная_доставка"]==false'
+    if [[ "$mode" == together ]]; then
+        # Архив временно недоступен. Предыдущая версия остаётся.
+        original=$(sudo find "$root/data/archive" -name '*.pdf')
+        sudo mv "$original" "$root/away"
+        if daily 0; then exit 1; fi
+        sudo mv "$root/away" "$original"
+        deny copies
+        sudo jq -e --arg id "$previous" '.state=="error" and .id==$id' "$root/data/notice/last.json"
+        test "$(sudo find "$copies" -name index.json | wc -l)" = 1
+        # Копирование, пока служба уже ответила владельцу и ждёт следующую команду.
+        clock copies &
+        observer=$!
+        for n in {1..30}; do
+            if sudo test -f "$root/data/state/observed"; then break; fi
+            sleep 1
+        done
+        sudo test -f "$root/data/state/observed"
+        "${dc[@]}" up -d --no-build daily
+        id=$("${dc[@]}" ps -q daily)
+        docker inspect "$id" | jq -e '.[0] | .HostConfig.NetworkMode=="none" and
+          ([.Mounts[]|select(.Type!="tmpfs")|.Destination]|sort) ==
+            ["/archive","/control","/copies","/notice","/settings","/state"] and
+          ([.Mounts[]|select(.Type!="tmpfs" and .RW)|.Destination]|sort) == ["/copies","/notice"]'
+        wait "$observer"
+        manage copies
+        "${dc[@]}" stop daily
+        daily 0
+        key=$(sudo jq -er .id "$root/data/notice/last.json")
+        test "$key" != "$previous"
+        test "$(sudo find "$copies" -name index.json | wc -l)" = 2
+        test "$(sudo find "$copies/$key/archive" -name '*.pdf' | wc -l)" = 1
+        sudo test -s "$copies/$previous/state/db"
+        if sudo grep -arqE 'fictional-key|BEGIN CERTIFICATE' "$copies"; then exit 1; fi
+        # Повреждение вчерашней копии остаётся видимым при исправной сегодняшней.
+        sudo mv "$copies/$previous/index.json" "$root/damaged"
+        daily 0
+        deny copies
+        sudo jq -e --arg id "$key" '.state=="damaged" and .id==$id' "$root/data/notice/last.json"
+        sudo mv "$root/damaged" "$copies/$previous/index.json"
+        daily 0
+        manage copies
+        manage restore "$key"
+        sudo diff -qr "$root/data/archive" "$root/data/test-archive"
+        closed --entrypoint /usr/local/bin/python3 inspect -I -B -c '
+import json, sqlite3, subprocess
+from pathlib import Path
+with sqlite3.connect("file:/state/db?mode=ro", uri=True) as db:
+    def one(q):
+        (v,), = db.execute(q).fetchall()
+        return v
+    chat = json.loads(one("SELECT state FROM telegram"))
+    assert not Path("/settings/rights").exists()
+    assert chat["policy"]["owner"] == chat["policy"]["private_chat"] == 17
+    assert chat["policy"]["since"] == 100
+    assert chat["policy"]["cases"] == {
+        "https://kad.arbitr.ru/Card/romashka11.first.demo": dict(since=100, subscribed=True)}
+    assert chat["offset"] > 300
+    assert one("SELECT COUNT(*) FROM mail_receipts") >= 2
+    identity = json.loads(one("SELECT identity FROM hearings"))
+scenario = Path("/tmp/saved")
+scenario.write_text(json.dumps(dict(as_of="2030-01-15T16:00:00Z", hearing=identity, reports=[])))
+data = subprocess.check_output(["/legalflow", "calendar", scenario, "--db", "/state/db"])
+assert b"DTSTART:20300130T080000Z" in data
+original, = Path("/archive").rglob("*.pdf")
+text = subprocess.check_output(["pdftotext", "-f", "2", original, "-"]).decode()
+assert "30 января" in text and "Перенести" in text'
+    fi
     clock sweep
     manage ai-report | jq -e --arg mode "$mode" '.["обращений"] == (if $mode=="together" then 3 else 0 end)'
     manage stop

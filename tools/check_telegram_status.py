@@ -163,7 +163,7 @@ def upgrade(exe, root, chat):
         assert key(choice, "Взять на контроль")
         assert not chat.tick(button) and not chat.files
     with sqlite3.connect(root / "db") as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (23,)
+        assert db.execute("PRAGMA user_version").fetchone() == (24,)
 
 
 def unreadable(exe, root, chat):

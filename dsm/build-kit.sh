@@ -4,7 +4,7 @@ set -euo pipefail
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
 kit="$RUNNER_TEMP/kit"
 mkdir -p "$kit"/{input,examples,control}
-cp dsm/kit/{backup,inspect_trial,run}.py "$kit/control/"
+cp dsm/kit/{backup,inspect_trial,run,daily}.py "$kit/control/"
 cp dsm/kit/{manage.sh,README.md} "$kit/"
 cp dsm/kit/probe.yml "$kit/"
 cp dsm/kit/page.py examples/mail/2.headers "$kit/examples/"

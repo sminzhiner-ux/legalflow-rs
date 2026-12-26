@@ -1,6 +1,7 @@
 //! Один исполнитель команд на установку. До подтверждения позиции храним
 //! действие, до обращения в сеть - неопределённый исход. Тексты чата не нужны.
 mod checks;
+mod copies;
 mod correction;
 mod deadlines;
 use super::{Action, Card, Case, Mode, Request, Result};
@@ -90,6 +91,12 @@ struct State {
     prompts: BTreeMap<i64, Task>,
     pending: Option<Task>,
     uncertain: bool,
+    #[serde(default)]
+    copy_warning: Option<i64>,
+}
+
+pub(super) fn saved_policy(tx: &CaseSession<'_>) -> Result<bool> {
+    Ok(State::load(tx)?.policy.is_some())
 }
 
 pub(super) fn handover(tx: &CaseSession<'_>) -> Result<Value> {
@@ -675,6 +682,9 @@ impl Channel {
         }
         if !stop.load(Ordering::Relaxed) && self.current("", false) {
             req.alerts(&mut db)?;
+            if self.warn_copy(&req, &mut db)? {
+                return Ok(true);
+            }
         }
         Ok(state.uncertain || db.case_session()?.uncertain()?)
     }

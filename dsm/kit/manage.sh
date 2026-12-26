@@ -44,7 +44,7 @@ images() {
     done < IMAGES
 }
 tests="test-state test-archive test-settings"
-paths="access ai archive config inbox mail pages socket state copies $tests"
+paths="access ai archive config inbox mail pages socket state copies notice $tests"
 layout() {
     printf '%s\n' "$PWD"
     stat -c '%d:%i:%u:%g:%a' ../data
@@ -152,6 +152,11 @@ exercise() {
     else
         linked up -d --no-build browser
     fi
+    linked up -d --no-build daily
+    for i in 1 2 3 4 5; do
+        if test -s ../data/notice/last.json; then break; fi
+        sleep 1
+    done
     linked up -d --no-build "$mode"
     id=$(linked ps -q "$mode")
     test -n "$id" || fail "Проверьте состояние службы."
@@ -165,6 +170,7 @@ exercise() {
 }
 
 case "$action" in
+    copies) compose run --rm -T --no-deps copies ;;
     snapshot)
         test "$#" = 2 && test -f ../data/completed || fail "Сначала завершите учебное испытание."
         compose run --rm -T --no-deps snapshot

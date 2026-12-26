@@ -217,6 +217,11 @@ impl State {
                 write!(body, "\nСтраница {} из {pages}", start + 1)?;
             }
         }
+        if link.is_empty()
+            && let Some((status, _)) = super::copies::status(now)
+        {
+            body.push_str(&status);
+        }
         for (_, _, line) in cases.iter().skip(start * PAGE).take(PAGE) {
             body.push_str(line);
         }

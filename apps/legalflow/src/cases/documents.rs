@@ -53,6 +53,38 @@ struct Document {
     error: Option<String>,
 }
 
+/// Проверяем сохранённую папку выбранной установки. Путь из базы нельзя
+/// использовать для открытия файлов на компьютере, где проверяется копия.
+pub(crate) fn trial_originals(db: &Path, root: &Path) -> Result<Option<usize>> {
+    Store::case_snapshot(db, |tx| {
+        let keys = tx.keys()?;
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        let [link] = &keys[..] else {
+            return Err("Требуется одно учебное дело.".into());
+        };
+        let case = Case::read(tx, link)?.ok_or("Нет карточки дела.")?;
+        if case.archive.directory.as_deref() != Some(Path::new("/archive"))
+            || !super::bot::saved_policy(tx)?
+        {
+            return Err("Сверьте папку учебного дела и права.".into());
+        }
+        let mut originals = std::collections::BTreeSet::new();
+        for document in case.archive.entries {
+            let original = document.file.ok_or("Нет оригинала.")?;
+            if document.error.is_some()
+                || original.path.extension().is_none_or(|ext| ext != "pdf")
+            {
+                return Err("Проверьте загрузку документа.".into());
+            }
+            original.read_verified(root)?;
+            originals.insert(original.path);
+        }
+        Ok(Some(originals.len()))
+    })
+}
+
 impl Archive {
     pub(super) fn bound(&self) -> bool {
         self.directory.is_some()

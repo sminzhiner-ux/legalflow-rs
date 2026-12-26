@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 from stat import S_ISDIR, S_ISREG
+import subprocess
 import sys
 import tempfile
 
@@ -17,8 +18,9 @@ DB = Path("/state/db")
 ARCHIVE = Path("/archive")
 SETTINGS = Path("/settings")
 COPIES = Path("/copies")
-INPUTS = ("source.json", "folders.json", "rights")
-VERSION = 23
+INPUTS = ("source.json", "folders.json")
+CLOSED = (*INPUTS, "rights")
+VERSION = 24
 
 
 def require(test):
@@ -71,9 +73,9 @@ def visit(root, relative=Path(".")):
             yield name, digest(path)
 
 
-def inventory(db, settings, archive, held=None):
+def inventory(db, settings, archive, held=None, *, inputs=CLOSED):
     items = {"state/db": digest(db, held)}
-    for name in INPUTS:
+    for name in inputs:
         items["settings/" + name] = digest(settings / name)
     for path, info in visit(archive):
         items["archive/" + str(path)] = info
@@ -95,29 +97,21 @@ def restrict(db):
                            "OR upper(sql) LIKE 'CREATE VIRTUAL TABLE%' LIMIT 1").fetchone())
 
 
-def inspect(db, items):
+def inspect(db, items, archive=ARCHIVE, *, waiting=False):
     require(db.execute("PRAGMA application_id").fetchone() == (0x4C464853,))
     require(db.execute("PRAGMA user_version").fetchone() == (VERSION,))
     require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
     require(db.execute("PRAGMA foreign_key_check").fetchone() is None)
-    cards = db.execute("SELECT payload FROM cases").fetchall()
-    require(cards)
-    expected = set()
-    for (row,) in cards:
-        archive = json.loads(row)["archive"]
-        require(archive["directory"] == str(ARCHIVE))
-        for document in archive["entries"]:
-            original = document["file"]
-            require(original and not document.get("error"))
-            relative = Path(original["path"])
-            require(not relative.is_absolute() and ".." not in relative.parts and
-                    str(relative) == original["path"] and relative.suffix.lower() == ".pdf")
-            name = "archive/" + str(relative)
-            expected.add(name)
-            require(items.get(name) == dict(size=original["size"], sha256=original["sha256"]))
-    # В учебную копию не должны попадать случайно оставленные файлы.
+    # Наличие карточки и прав, привязку к папке, размер и отпечаток каждого
+    # оригинала проверяет приложение в переданной папке, без обращения к источникам.
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    count = json.loads(subprocess.check_output(["/legalflow", "trial-originals", "--db", path,
+                                                "--case-dir", archive], stderr=subprocess.DEVNULL))
+    if count is None and waiting:
+        return False
     included = {name for name, info in items.items() if info is not None and name.startswith("archive/")}
-    require(included == expected)
+    require(type(count) is int and count == len(included))
+    return True
 
 
 def sync(path):
@@ -161,7 +155,7 @@ def snapshot():
             restrict(db)
             db.execute("BEGIN")
             require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
-            require(db.execute("SELECT count(*) FROM cases").fetchone()[0])
+            require(db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone())
             items = inventory(DB, SETTINGS, ARCHIVE, held)
             inspect(db, items)
             staging = Path(tempfile.mkdtemp(prefix=".pending-", dir=COPIES))
@@ -172,10 +166,14 @@ def snapshot():
             require(inventory(DB, SETTINGS, ARCHIVE, held) == items)
     with closing(sqlite3.connect(staging / "state/db")) as db:
         restrict(db)
-        inspect(db, items)
+        inspect(db, items, staging / "archive")
+    print(publish(staging, items, datetime.now(timezone.utc), "closed"))
+
+
+def publish(staging, items, now, kind):
     manifest = staging / "index.json"
     with manifest.open("x") as out:
-        json.dump(dict(created=datetime.now(timezone.utc).isoformat(), schema=VERSION,
+        json.dump(dict(created=now.isoformat(), schema=VERSION, kind=kind,
                        external=False, files=items), out, ensure_ascii=False, sort_keys=True)
         out.flush()
         os.fsync(out.fileno())
@@ -185,10 +183,10 @@ def snapshot():
     require(not os.path.lexists(COPIES / stamp))
     staging.rename(COPIES / stamp)
     sync(COPIES)
-    print(stamp)
+    return stamp
 
 
-def restore(stamp):
+def verified(stamp):
     require(re.fullmatch("[0-9a-f]{64}", stamp))
     source = COPIES / stamp
     directory(source)
@@ -197,20 +195,27 @@ def restore(stamp):
     for path in tree.values():
         directory(path)
     require(set(p.name for p in tree["state"].iterdir()) == {"db"})
-    require(set(p.name for p in tree["settings"].iterdir()) == set(INPUTS))
     with open_file(source / "index.json") as stream:
         raw = stream.read(1024 * 1024 + 1)
         require(len(raw) <= 1024 * 1024)
     require(sha256(raw).hexdigest() == stamp)
     meta = json.loads(raw)
-    require(meta["schema"] == VERSION)
-    items = inventory(tree["state"] / "db", tree["settings"], tree["archive"])
+    require(meta["schema"] == VERSION and meta["kind"] in ("closed", "daily"))
+    inputs = CLOSED if meta["kind"] == "closed" else INPUTS
+    require(set(p.name for p in tree["settings"].iterdir()) == set(inputs))
+    items = inventory(tree["state"] / "db", tree["settings"], tree["archive"], inputs=inputs)
     require(items == meta["files"])
+    return tree, meta, items
+
+
+def restore(stamp):
+    tree, meta, items = verified(stamp)
     for path in source_tree().values():
         directory(path)
         require(not any(path.iterdir()))
     transfer(items, tree, source_tree())
-    require(inventory(DB, SETTINGS, ARCHIVE) == items)
+    inputs = CLOSED if meta["kind"] == "closed" else INPUTS
+    require(inventory(DB, SETTINGS, ARCHIVE, inputs=inputs) == items)
     with closing(sqlite3.connect("file:/state/db?mode=ro", uri=True)) as db:
         restrict(db)
         inspect(db, items)
@@ -227,5 +232,5 @@ if __name__ == "__main__":
             restore(sys.argv[2])
         else:
             raise ValueError
-    except (OSError, sqlite3.Error, TypeError, KeyError, ValueError):
+    except (OSError, sqlite3.Error, TypeError, KeyError, ValueError, subprocess.SubprocessError):
         sys.exit("Копия не подтверждена. Проверьте остановку службы, опись, базу, папки и оригиналы.")
