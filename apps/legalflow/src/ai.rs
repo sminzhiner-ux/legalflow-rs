@@ -1,4 +1,6 @@
 //! Проверка маршрута без передачи материалов. Опыт использует только встроенный пример.
+pub(crate) mod access;
+use access::Task;
 use legalflow_ai::Route;
 use legalflow_calendar::{Event, Expected, Start};
 use serde::Deserialize;
@@ -48,16 +50,8 @@ pub(crate) fn inspect(path: &Path, code: Option<&str>) -> Option<String> {
         return None;
     }
     let config: Settings = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let calendar = show(
-        config.calendar.as_ref(),
-        "calendar",
-        "Реквизиты события, действие, время или день и основание",
-    )?;
-    let document = show(
-        config.document.as_ref(),
-        "document",
-        "Выбранные страницы судебного акта с номером и текстом",
-    )?;
+    let calendar = Task::Calendar.describe(config.calendar.as_ref())?;
+    let document = Task::Document.describe(config.document.as_ref())?;
     let Some(code) = code else {
         return serde_json::to_string_pretty(&json!({
             "календарь":calendar, "разбор":document, "обращений":0

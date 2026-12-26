@@ -14,6 +14,17 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        (Some("ai-access"), [key, items @ ..]) => {
+            let documents: Vec<_> = items
+                .iter()
+                .map(|value| value.to_string_lossy().into_owned())
+                .collect();
+            let Some(output) = key.to_str().and_then(|s| ai::access::preview(s, &documents)) else {
+                eprintln!("Проверьте настройки, разрешения ИИ и обозначение производства.");
+                return ExitCode::FAILURE;
+            };
+            println!("{output}");
+        }
         (Some("ai-info"), [file]) | (Some("ai-test"), [file, _]) => {
             let code = rest.get(1).map(|s| s.to_str().unwrap_or_default());
             let Some(output) = ai::inspect(file.as_ref(), code) else {
@@ -107,6 +118,7 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!("  ai-info ФАЙЛ      Показать маршрут и код проверки без обращения к модели");
+            println!("  ai-access ДЕЛО [SHA256 ...]  Проверить разрешения без запроса к ИИ");
             println!("  ai-test ФАЙЛ КОД  Запросить .ics на встроенном учебном примере");
             println!("  service ФАЙЛ --db БАЗА --mail-dir ЯЩИК    Работать до команды stop");
             println!("    --telegram ПРАВА    Только после передачи бота владельцем");
