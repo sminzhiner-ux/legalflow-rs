@@ -67,9 +67,7 @@ impl Report {
 }
 
 pub(super) fn status(now: DateTime<Utc>) -> Option<(String, Option<Problem>)> {
-    if std::env::var_os("LEGALFLOW_DAILY_COPY").is_none() {
-        return None;
-    }
+    std::env::var_os("LEGALFLOW_DAILY_COPY")?;
     let data = Report::read();
     let mut issue = Some(Problem::Current);
     let mut text = String::from("\nМестная копия не подтверждена.");
