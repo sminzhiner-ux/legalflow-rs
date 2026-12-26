@@ -8,7 +8,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 
-def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=None):
+def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=None, hearing=True):
     data = BytesIO()
     for name, font in (("Body", "DejaVuSerif"), ("Label", "DejaVuSans"),
                        ("Heading", "DejaVuSans-Bold")):
@@ -42,13 +42,17 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=
             line(235, "в 10:00.")
             line(195, "Ответчик просит отложить заседание на 5 февраля")
             line(175, "2030 года в 15:00.")
+            if tail == "quoted":
+                line(145, "Цитата прежнего акта. ОПРЕДЕЛИЛ:", size=10)
+                line(120, "Назначить заседание на 31.01.2030 в 15:00.", size=10)
+                line(95, "Судья", size=10)
         else:
             line(293, "ОПРЕДЕЛИЛ:", "Heading", 12, "#15685e")
             if recess:
                 line(255, "Объявить перерыв в судебном заседании.")
                 line(225, "Судебное заседание будет продолжено 30 января")
                 line(205, "2030 года в 16:00 (МСК+1) в зале 3.02.")
-            else:
+            elif hearing:
                 line(255, "Перенести судебное заседание с 28 января 2030 года")
                 line(235, "на 30 января 2030 года, 11:00 по Москве, зал 7.")
             if deadlines:
@@ -68,6 +72,10 @@ def demo(*, recess=False, deadlines=False, clauses=(), case="Д-011/2030", tail=
         c.line(40, 66, 420, 66)
         if number == 1 or tail != "unclear":
             line(42, "Дело и все обстоятельства вымышлены.", "Label", 9, "#526578")
+        c.showPage()
+    if tail == "foreign":
+        line(425, "Приложение. Дело Д-012/2030.", size=10)
+        line(390, "Назначить заседание на 31 января 2030 года в 15:00 по Москве.", size=9)
         c.showPage()
     if tail == "page":
         line(425, "Приложение. Закрытый маркер.", size=10)

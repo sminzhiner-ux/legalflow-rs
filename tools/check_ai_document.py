@@ -137,6 +137,10 @@ def run(exe, root, ai, chat, mode):
                 confirmed["reports"].append(dict(confirmed["reports"][0], edited_at=LATER))
                 path.write_text(json.dumps(confirmed))
                 subprocess.check_output([exe, "replay", path, "--db", root / "db"])
+                notice, = chat.tick(at=LATER)
+                assert "12:30" in notice["text"]
+                files.extend(chat.files)
+                until(lambda: done(exe, root))
                 card, = chat.tick("/lf40 Д-011/2030", at=LATER)
                 assert "12:30" in card["text"] and "Время подтверждено юристом" in card["text"]
                 files.extend(chat.files)
@@ -219,6 +223,52 @@ def run(exe, root, ai, chat, mode):
             assert "private-reply" not in str(db.execute("SELECT payload FROM cases").fetchall())
 
 
+def old_finding(exe, root, ai, chat, mode):
+    """В базе 20 у акта ещё нет установленной связи с заседанием."""
+    prepare(exe, root)
+    clauses = ["Истцу представить отзыв не позднее 21.01.2030."]
+    foreign = mode == "old_appendix"
+    day, time = ("31", "15") if foreign else ("30", "16")
+    quote = f"Назначить заседание на {day} января 2030 года в {time}:00 по Москве."
+    if not foreign:
+        clauses.extend(["В рамках обособленного спора № 1:", quote,
+                        "В рамках обособленного спора № 2:", "Оставить ходатайство без рассмотрения."])
+    original(root, demo(hearing=False, clauses=clauses, tail="foreign" if foreign else None))
+    with chat.run(exe, root, {"LEGALFLOW_PYTHON": str(root / "unavailable")}):
+        chat.tick()
+    with sqlite3.connect(root / "db") as db:
+        case = json.loads(db.execute("SELECT payload FROM cases").fetchone()[0])
+        for doc in case["archive"]["entries"]:
+            assert doc["pdf"]["retry"]
+            doc["pdf"] = dict(
+                instruction_version=1, separate=True,
+                numbers=["д-011/2030", "д-012/2030"] if foreign else ["д-011/2030"],
+                findings=[dict(kind="set", page=3 if foreign else 2, quote=quote, day=f"2030-01-{day}",
+                               at=time + ":00:00", zone="Europe/Moscow")],
+                instructions=[dict(page=2, role="истец", quote=clauses[0], action="представить отзыв",
+                                   day="2030-01-21")])
+        db.execute("UPDATE cases SET payload=?", (json.dumps(case),))
+        db.execute("PRAGMA user_version=20")
+    env = settings(exe, root, ai, document=True)
+    with chat.run(exe, root, env):
+        files = []
+        for _ in range(3):
+            chat.tick(at=LATER)
+            files.extend(chat.files)
+            until(lambda: done(exe, root))
+        assert not any("pages" in str(data) for _, _, data in ai.calls)
+        assert all("20300131T" not in f and "20300130T130000Z" not in f for f in files)
+        with sqlite3.connect(root / "db") as db:
+            case = json.loads(db.execute("SELECT payload FROM cases").fetchone()[0])
+            for doc in case["archive"]["entries"]:
+                text = doc["pdf"]
+                assert text["instruction_version"] == 2 and text["numbers"] == ["д-011/2030"]
+                assert text["instructions"][0]["day"] == "2030-01-21"
+                assert all(item["reason"] and item["day"] is None for item in text["findings"])
+                if foreign:
+                    assert not text["findings"] and "Д-012" not in str(text)
+
+
 def denied(exe, root, ai, chat, mode):
     prepare(exe, root)
     if mode == "another":
@@ -230,6 +280,8 @@ def denied(exe, root, ai, chat, mode):
         original(root, demo(tail="unclear"))
     elif mode == "unknown":
         original(root, demo(clauses=["БАНКОВСКИЕ РЕКВИЗИТЫ: МАРКЕР."]))
+    elif mode == "quoted":
+        original(root, demo(tail="quoted"))
     elif mode in ("dispute", "two_disputes", "previous_dispute"):
         clauses = ["Истцу представить отзыв не позднее 21.01.2030.",
                    "В рамках другого обособленного спора: 1.",
@@ -266,6 +318,11 @@ def denied(exe, root, ai, chat, mode):
             files.extend(chat.files)
             until(lambda: done(exe, root))
         assert not any("pages" in str(data) for _, _, data in ai.calls)
+        if mode == "quoted":
+            assert not any("20300131T" in f for f in files)
+            with sqlite3.connect(root / "db") as db:
+                case = json.loads(db.execute("SELECT payload FROM cases").fetchone()[0])
+                assert all(doc["pdf"]["warning"] for doc in case["archive"]["entries"])
         if mode in ("excluded", "cloud"):
             assert len(files) == 2 and not ai.calls
         if mode in ("dispute", "two_disputes"):
@@ -298,11 +355,13 @@ if __name__ == "__main__":
     for mode in ("ok", "time", "quote", "page", "party", "array", "empty", "repeat", "cancel", "manual", "revoke",
                  *TAILS, "timeout", *sorted(RESTART),
                  "another", "header", "unclear", "unknown", "dispute", "two_disputes", "previous",
-                 "previous_header", "previous_dispute", "excluded", "cloud"):
+                 "previous_header", "previous_dispute", "quoted", "old_appendix", "old_dispute", "excluded", "cloud"):
         try:
             with tempfile.TemporaryDirectory() as tmp, model() as ai, telegram() as chat:
-                local = {"another", "header", "unclear", "unknown", "dispute", "two_disputes", "excluded", "cloud"}
+                local = {"another", "header", "unclear", "unknown", "quoted", "dispute", "two_disputes", "excluded", "cloud"}
                 scenario = denied if mode in local or mode.startswith("previous") else run
+                if mode.startswith("old_"):
+                    scenario = old_finding
                 scenario(sys.argv[1], Path(tmp), ai, chat, mode)
         except Exception as error:
             error.add_note("Сценарий разбора " + mode)

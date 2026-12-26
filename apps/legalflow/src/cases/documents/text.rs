@@ -44,7 +44,9 @@ impl Reading {
     }
 
     pub(super) fn old_orders(&self) -> bool {
-        self.instruction_version != INSTRUCTIONS && !self.text.instructions.is_empty()
+        self.instruction_version != INSTRUCTIONS
+            && (!self.text.instructions.is_empty()
+                || self.hearing.is_none() && !self.text.findings.is_empty())
     }
 }
 
@@ -225,10 +227,15 @@ impl Archive {
                 {
                     // Поручения и проверку принадлежности берём из одного
                     // чтения. Историю заседаний и выбор юриста не переписываем.
-                    if reading.retry.is_none() && reading.text.warning.is_none() {
-                        old.text.numbers.clone_from(&reading.text.numbers);
-                        old.text.separate = reading.text.separate;
-                        old.text.instructions.clone_from(&reading.text.instructions);
+                    if reading.retry.is_none() {
+                        if old.hearing.is_none() {
+                            old.text.clone_from(&reading.text);
+                        } else {
+                            old.text.numbers.clone_from(&reading.text.numbers);
+                            old.text.separate = reading.text.separate;
+                            old.text.warning.clone_from(&reading.text.warning);
+                            old.text.instructions.clone_from(&reading.text.instructions);
+                        }
                         old.instruction_version = INSTRUCTIONS;
                     }
                 } else if doc.pdf.as_ref().is_none_or(|p| p.retry.is_some()) {
@@ -309,7 +316,10 @@ impl Case {
         let pending = |doc: &super::Document| {
             doc.error.is_none()
                 && doc.pdf.as_ref().is_some_and(|r| {
-                    r.hearing.is_none() && r.retry.is_none() && r.text.warning.is_none()
+                    r.hearing.is_none()
+                        && !r.old_orders()
+                        && r.retry.is_none()
+                        && r.text.warning.is_none()
                 })
         };
         if !self.archive.entries.iter().any(pending) {

@@ -11,7 +11,9 @@ from boundaries import main_text, numbers, scope, sections, separate
 
 
 def read(raw):
-    pages = main_text(tuple(raw.removesuffix("\f").split("\f")))
+    pages, ambiguous = main_text(tuple(raw.removesuffix("\f").split("\f")))
+    if ambiguous:
+        return {"warning": "В PDF несколько распорядительных частей. Сверьте оригинал."}
     text = normalize(" ".join(pages))
     video = bool(VIDEO.search(text))
     return {

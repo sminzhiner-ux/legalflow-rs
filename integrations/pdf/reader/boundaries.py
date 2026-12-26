@@ -54,8 +54,12 @@ def main_text(pages):
             offset = heading.end()
             started = True
         if end := END.search(page, offset):
-            return (*pages[:index], page[:end.start()])
-    return pages
+            # При цитате старого определения с подписью до нового заголовка
+            # нельзя автоматически выдать ни дату цитаты, ни дату приложения.
+            rest = (page[end.end():], *pages[index + 1:])
+            ambiguous = any(HEADING.search(text) for text in rest)
+            return (*pages[:index], page[:end.start()]), ambiguous
+    return pages, False
 
 
 def separate(pages, text):
