@@ -66,7 +66,9 @@ def check(exe, path, server):
     policy.write_text(json.dumps([first]).replace('"no_cloud":', '"no_cloud": true, "no_cloud":'))
     preview(FIRST, a, ok=False)
     authorize(first)
-    for invalid in [[cloud, offline], dict(saved, calendar=list(cloud.values()))]:
+    positional = ["hermes", "legalflow", str(key), server.base, None,
+                  ["Hermes", "OpenAI"], True, False, 500]
+    for invalid in [[cloud, offline], dict(saved, calendar=positional)]:
         config.write_text(json.dumps(invalid))
         preview(FIRST, a, ok=False)
     config.write_text(json.dumps(saved))

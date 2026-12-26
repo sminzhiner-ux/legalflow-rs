@@ -61,6 +61,46 @@ pub(super) fn rows<'a>(
 }
 
 impl Archive {
+    pub(in crate::cases) fn unchanged(&self, digests: &[String]) -> bool {
+        digests.iter().all(|digest| {
+            self.entries.iter().any(|doc| {
+                doc.error.is_none()
+                    && doc.file.as_ref().is_some_and(|file| {
+                        file.sha256 == *digest
+                            && self
+                                .directory
+                                .as_deref()
+                                .is_some_and(|root| file.read_verified(root).is_ok())
+                    })
+            })
+        })
+    }
+
+    /// Все оригиналы действующего акта, в том числе до чтения текста.
+    pub(in crate::cases) fn grounds(&self, history: &History) -> Option<Vec<String>> {
+        let order = history.hearing().current_order();
+        let mut files = BTreeSet::new();
+        for (report, _) in history.records().filter(|(r, _)| r.order == order) {
+            let expected = matches!(report.source, Source::Pdf | Source::ActText);
+            let mut found = false;
+            for doc in &self.entries {
+                if report.act_id.as_ref() == Some(&doc.event)
+                    && let Some(file) = &doc.file
+                {
+                    if doc.error.is_some() {
+                        return None;
+                    }
+                    files.insert(file.sha256.clone());
+                    found = true;
+                }
+            }
+            if expected && !found {
+                return None;
+            }
+        }
+        Some(files.into_iter().collect())
+    }
+
     pub(super) fn pdf_owners(&self) -> BTreeMap<String, BTreeSet<String>> {
         let mut owners = BTreeMap::<_, BTreeSet<_>>::new();
         for doc in &self.entries {

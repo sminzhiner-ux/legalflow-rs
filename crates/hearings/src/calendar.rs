@@ -17,6 +17,10 @@ impl Hearing {
     /// Каждый запрос читает текущее состояние. Старый PDF не является
     /// самостоятельным основанием для выгрузки.
     pub fn calendar(&self, now: DateTime<Utc>) -> Option<String> {
+        self.event(now)?.encode(now)
+    }
+
+    pub fn event(&self, now: DateTime<Utc>) -> Option<Event> {
         let slot = self.calendar_slot(now)?;
         let sequence = self.sequence;
         let id = self.identity();
@@ -39,14 +43,13 @@ impl Hearing {
             };
             description.push_str(&format!("\n{label}: {act}"));
         }
-        Event {
+        Some(Event {
             key: id.key(),
             sequence,
             start: Start::Timed(slot.start),
             summary: format!("Заседание · {}", id.number),
             location: Some(location),
             description,
-        }
-        .encode(now)
+        })
     }
 }

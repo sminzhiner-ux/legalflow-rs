@@ -1,7 +1,7 @@
 //! Один порядок отправки. Под блокировкой выбираем актуальное содержание
 //! и фиксируем попытку. Канал не получает транзакцию или доступ к базе.
 use super::{Chat, Context, Result, invitations, message, pending_details};
-use crate::cases::{orders, output};
+use crate::cases::{calendar::Target, orders, output};
 use chrono::{DateTime, Utc};
 use legalflow_hearings::{Identity, Slot};
 use legalflow_matching::{Entry, History};
@@ -213,11 +213,19 @@ impl Sender<'_> {
         let Some(slot) = self.waiting_file(&tx, &history, &attempts)? else {
             return Ok(true);
         };
-        let Some(file) = history.hearing().calendar(self.now) else {
+        let Some(event) = history.hearing().event(self.now) else {
+            return Ok(true);
+        };
+        let Some(file) = Target::hearing(id, true).file(&tx, self.chat, event, self.now)? else {
+            tx.finish()?;
             return Ok(true);
         };
         let call = tx.begin_file(attempt.id, &self.now.to_rfc3339(), &slot.label())?;
         tx.finish()?;
+        let Some(file) = file.checked(store, self.chat)? else {
+            store.case_session()?.file_reply(call, Outcome::Rejected)?;
+            return Ok(true);
+        };
         if let Some(reply) = (self.send)(Part::File(&file)) {
             store.case_session()?.file_reply(call, reply)?;
             Ok(true)

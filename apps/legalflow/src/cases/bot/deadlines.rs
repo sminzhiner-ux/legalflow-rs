@@ -232,7 +232,7 @@ impl State {
                 }
             }
             Choice::File(ticket, key) => {
-                file = find(ticket).and_then(|o| o.calendar(&case, now));
+                let event = find(ticket).and_then(|o| o.event(&case));
                 let delivery = tx.order_delivery(link, ticket)?;
                 let waiting = delivery.as_ref().is_some_and(|d| {
                     !d.skipped
@@ -240,7 +240,7 @@ impl State {
                             || d.text == Some(Outcome::Accepted)
                                 && matches!(d.file, None | Some(Outcome::Rejected)))
                 });
-                let auto = file.is_some()
+                let auto = event.is_some()
                     && waiting
                     && channel.policy.allows(link, true)
                     && authorized(&tx, &req.chat)?;
@@ -255,6 +255,14 @@ impl State {
                 if auto {
                     self.awaiting_text.insert(key.clone(), 0);
                     return self.save(tx);
+                }
+                if let Some(event) = event {
+                    let target = super::super::calendar::Target::order(link, ticket, false);
+                    file = target.file(&tx, &req.chat, event, now)?;
+                    if file.is_none() {
+                        self.pending = Some(task.clone());
+                        return tx.finish();
+                    }
                 }
                 call = Some((self.requests.len(), key));
                 self.requests.push(json!({
@@ -271,16 +279,9 @@ impl State {
         let outcome = if !channel.current(link, false) || !req.can_view(db) {
             Outcome::Rejected
         } else if let Some(file) = file {
-            let at = channel.at();
-            let current = Case::read(&db.case_session()?, link)?;
-            let valid = current.is_some_and(|case| {
-                case.as_of(at) == at
-                    && case.orders(at).iter().any(|o| {
-                        matches!(choice, Choice::File(ticket, _) if o.ticket() == *ticket)
-                            && o.calendar(&case, now).as_ref() == Some(&file)
-                    })
-            });
-            if valid && channel.current(link, false) {
+            if let Some(file) = file.checked(db, &req.chat)?
+                && channel.current(link, false)
+            {
                 channel.api.file(chat, &file)
             } else if let Some((index, _)) = call {
                 self.requests[index]["file"] = json!(false);

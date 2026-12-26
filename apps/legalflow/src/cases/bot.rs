@@ -278,7 +278,7 @@ impl Channel {
         self.clock.unwrap_or_else(|| SystemTime::now().into())
     }
 
-    fn current(&self, link: &str, automatic: bool) -> bool {
+    pub(super) fn current(&self, link: &str, automatic: bool) -> bool {
         let now = self.at();
         let at = now.timestamp();
         let Ok(req) = Request::settings(&self.source, now, None) else {
@@ -340,8 +340,8 @@ impl State {
         let hearing = history.hearing();
         let now = req.as_of;
         let delayed = case.as_of(now) > now || case.delay(&history, now).is_some();
-        let file = if delayed { None } else { hearing.calendar(now) };
-        let label = if file.is_some() {
+        let event = if delayed { None } else { hearing.event(now) };
+        let label = if event.is_some() {
             hearing
                 .calendar_slot(now)
                 .map(|s| s.label())
@@ -375,7 +375,7 @@ impl State {
             send: &mut |_| None,
         };
         let subscribed = channel.policy.allows(link, true);
-        if file.is_some() && subscribed && authorized(&tx, &req.chat)? {
+        if event.is_some() && subscribed && authorized(&tx, &req.chat)? {
             if !tx.pending(id)?.is_empty() {
                 let before = attempts.last().map_or(0, |a| a.id);
                 self.awaiting_text.insert(key.into(), before);
@@ -385,6 +385,16 @@ impl State {
                 return self.save(tx);
             }
         }
+        let file = if let Some(event) = event {
+            let target = super::calendar::Target::hearing(id, false);
+            let Some(file) = target.file(&tx, &req.chat, event, now)? else {
+                self.pending = Some(task.clone());
+                return tx.finish();
+            };
+            Some(file)
+        } else {
+            None
+        };
         let prior = self.uncertain;
         self.uncertain = true;
         let index = self.requests.len();
@@ -396,8 +406,12 @@ impl State {
         let chat = channel.policy.owner;
         let outcome = if !channel.current(link, false) || !req.can_view(db) {
             Outcome::Rejected
-        } else if let Some(data) = file {
-            channel.api.file(chat, &data)
+        } else if let Some(file) = file {
+            if let Some(data) = file.checked(db, &req.chat)? {
+                channel.api.file(chat, &data)
+            } else {
+                Outcome::Rejected
+            }
         } else {
             channel.api.text(chat, &label, Vec::new())
         };
@@ -510,8 +524,15 @@ impl State {
 }
 
 impl Channel {
-    fn cycle(&self, source: &Path, now: DateTime<Utc>, stop: &AtomicBool) -> Result<bool> {
-        let mut req = Request::settings(source, now, None)?;
+    fn cycle(
+        &self,
+        mut runtime: super::calendar::Session,
+        now: DateTime<Utc>,
+        stop: &AtomicBool,
+    ) -> Result<bool> {
+        let mut req = Request::settings(&self.source, now, None)?;
+        runtime.channel = Some(self.clone());
+        req.chat.runtime = Some(Arc::new(runtime));
         req.chat.network = true;
         req.delayed = None;
         let mut db = Store::open(&self.db)?;
@@ -597,7 +618,7 @@ impl Channel {
 
 pub(super) fn listen(
     source: &Path,
-    db: &Path,
+    runtime: super::calendar::Session,
     path: &Path,
     api: Api,
     ticks: Receiver<DateTime<Utc>>,
@@ -610,14 +631,14 @@ pub(super) fn listen(
     while !stop.load(Ordering::Relaxed) {
         let result = Policy::read(path).and_then(|policy| {
             let channel = Channel {
-                db: db.into(),
+                db: runtime.db.clone(),
                 source: source.into(),
                 clock: controlled.then_some(now),
                 path: path.into(),
                 policy,
                 api: api.clone(),
             };
-            channel.cycle(source, now, &stop)
+            channel.cycle(runtime.clone(), now, &stop)
         });
         match result {
             Ok(true) => eprintln!("Результат неизвестен. Сверьте сообщение или файл с чатом."),

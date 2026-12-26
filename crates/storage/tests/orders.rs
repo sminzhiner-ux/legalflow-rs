@@ -13,7 +13,7 @@ fn order_upgrade_rolls_back() -> Result<(), Box<dyn std::error::Error>> {
     drop(store);
     let sql = Connection::open(&path)?;
     sql.execute_batch(
-        "DROP TABLE order_calls; DROP TABLE order_notices;
+        "DROP TABLE ai_jobs; DROP TABLE order_calls; DROP TABLE order_notices;
          ALTER TABLE notices DROP COLUMN event;
          CREATE TABLE order_calls (conflict TEXT);
          PRAGMA user_version=17;",

@@ -1,4 +1,5 @@
 //! Хранение подготовленных сведений о заседании в SQLite.
+mod ai;
 mod cases;
 mod delivery;
 mod dispatch;
@@ -64,7 +65,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (id, 1..=19) if id == expected => {}
+            (id, 1..=20) if id == expected => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -143,6 +144,12 @@ impl Store {
         if writable && version < 19 {
             // Положение скрытого срока и назначения кнопок в личном чате.
             tx.pragma_update(None, "user_version", 19)?;
+        }
+        if writable && version < 20 {
+            tx.execute_batch(
+                "CREATE TABLE ai_jobs (key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
+                 PRAGMA user_version=20;",
+            )?;
         }
         tx.commit()?;
         Ok(Self(db))

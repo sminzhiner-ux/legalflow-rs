@@ -1,5 +1,6 @@
 //! Общий сценарий добавления дела, разового запроса и проверки выбранного источника.
 mod bot;
+pub(crate) mod calendar;
 mod card;
 mod delivery;
 #[cfg(test)]
