@@ -62,7 +62,7 @@ impl Store {
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match (app, version) {
-            (id, 1..=15) if id == expected => {}
+            (id, 1..=16) if id == expected => {}
             (0, 0) if writable => {
                 let empty: bool =
                     tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
@@ -122,6 +122,13 @@ impl Store {
                 "CREATE TABLE telegram (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL) STRICT;
                  CREATE TABLE skipped_files (attempt INTEGER PRIMARY KEY REFERENCES members(attempt)) STRICT;
                  PRAGMA user_version=15;",
+            )?;
+        }
+        if writable && version < 16 {
+            tx.execute_batch(
+                "CREATE TABLE mailbox (id INTEGER PRIMARY KEY CHECK(id=1), stamp TEXT NOT NULL) STRICT;
+                 INSERT INTO mailbox SELECT 1, 'demo' WHERE EXISTS(SELECT 1 FROM mail_receipts);
+                 PRAGMA user_version=16;",
             )?;
         }
         tx.commit()?;
