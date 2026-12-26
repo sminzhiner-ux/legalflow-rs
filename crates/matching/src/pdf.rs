@@ -14,7 +14,23 @@ pub struct Text {
     pub separate: bool,
     #[serde(default)]
     pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instructions: Vec<Instruction>,
     pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Instruction {
+    pub page: u32,
+    pub quote: String,
+    pub role: String,
+    pub action: String,
+    pub day: Option<NaiveDate>,
+    pub condition: Option<String>,
+    pub prerequisite: Option<(String, String)>,
+    pub provides: Option<(String, Option<String>)>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,17 +153,40 @@ impl Document<'_> {
         if self.case_key != id.case_key() || row.disputed {
             return false;
         }
+        self.in_proceeding(row, &id.court)
+            && self
+                .section
+                .is_none_or(|s| id.hearing_id.starts_with(&format!("{s}_")))
+    }
+
+    fn in_proceeding(&self, row: &Row<'_>, expected: &str) -> bool {
         match (self.section, row.section) {
             (None, None) => !self.event.contains(':'),
             (Some(selected), Some((section, court, stage))) => {
                 selected == section
-                    && court == id.court
+                    && court == expected
                     && stage == self.stage
                     && self.event.split_once(':').map(|(key, _)| key) == Some(section)
-                    && id.hearing_id.starts_with(&format!("{section}_"))
             }
             _ => false,
         }
+    }
+
+    /// Поручение может быть в акте без назначения заседания.
+    pub fn verify_instruction(
+        &self,
+        text: &Text,
+        rows: &[Row<'_>],
+        case_number: &str,
+        court: &str,
+    ) -> Result<(), &'static str> {
+        self.verify(text, rows)?;
+        if number(&text.numbers[0]) != number(case_number)
+            || rows.iter().any(|r| !self.in_proceeding(r, court))
+        {
+            return Err(CASE);
+        }
+        Ok(())
     }
 
     fn reference(&self) -> String {
@@ -356,4 +395,39 @@ impl Finding {
             .map(|s| format!("зал {s}"));
         Ok(Decision::Scheduled { local, zone, room })
     }
+}
+
+#[test]
+fn instructions_need_one_act_in_the_selected_proceeding_even_without_a_hearing() {
+    let mut text = Text {
+        numbers: vec!["д-011/2030".into()],
+        ..Text::default()
+    };
+    let mut input = Document {
+        case_key: "romashka11.first.demo",
+        section: Some("first"),
+        stage: "Первая инстанция",
+        event: "first:a41",
+        digest: "study",
+        events: &BTreeSet::from(["first:a41".into()]),
+        received_at: "2030-01-15T09:10:00Z".parse().unwrap(),
+    };
+    let rows = [Row {
+        date: "2030-01-14".parse().unwrap(),
+        section: Some(("first", "Учебный суд Москвы", "Первая инстанция")),
+        session: None,
+        disputed: false,
+    }];
+    let check = |input: &Document<'_>, text: &Text| {
+        input.verify_instruction(text, &rows, "Д-011/2030", "Учебный суд Москвы")
+    };
+    assert!(check(&input, &text).is_ok());
+    input.section = Some("second");
+    assert!(check(&input, &text).is_err());
+    input.section = Some("first");
+    text.separate = true;
+    assert!(check(&input, &text).is_err());
+    text.separate = false;
+    text.numbers[0] = "д-012/2030".into();
+    assert!(check(&input, &text).is_err());
 }

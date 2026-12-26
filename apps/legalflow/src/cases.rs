@@ -183,7 +183,6 @@ impl Case {
             "kad_count": self.kad.len(), "mail_count": mail_events.len(),
             "kad_success": self.kad.success(), "mail_success": self.mail.success(),
             "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
-            "deadlines": self.deadlines(),
             "documents": self.archive.documents(),
             "document_gaps": self.archive.gaps(),
             "archive_bound": self.archive.bound(),

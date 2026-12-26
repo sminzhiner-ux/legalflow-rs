@@ -13,7 +13,7 @@ use std::path::Path;
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Reading {
     #[serde(flatten)]
-    text: Text,
+    pub(super) text: Text,
     #[serde(skip_serializing_if = "Option::is_none")]
     hearing: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -26,7 +26,48 @@ pub(super) struct Reading {
 
 pub(super) struct Readings(BTreeMap<String, Reading>);
 
+pub(super) fn rows<'a>(
+    kad: &'a super::super::Stream,
+    mail: &'a super::super::Stream,
+    event: &str,
+) -> Vec<Row<'a>> {
+    kad.history()
+        .iter()
+        .chain(mail.history())
+        .filter(|s| s.event.id == event)
+        .map(|s| {
+            let e = &s.event;
+            Row {
+                date: e.date,
+                section: e
+                    .instance
+                    .as_ref()
+                    .map(|i| (i.id.as_str(), i.court.as_str(), i.stage.as_str())),
+                session: e.hearing.as_ref().map(|h| (h.id.as_str(), h.order)),
+                disputed: s.review.is_some(),
+            }
+        })
+        .collect()
+}
+
 impl Archive {
+    pub(super) fn pdf_owners(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut owners = BTreeMap::<_, BTreeSet<_>>::new();
+        for doc in &self.entries {
+            if let Some(file) = &doc.file {
+                owners
+                    .entry(file.sha256.clone())
+                    .or_default()
+                    .insert(doc.event.clone());
+            }
+        }
+        owners
+    }
+
+    pub(super) fn section<'a>(&'a self, proceeding: &'a str) -> Option<&'a str> {
+        proceeding.strip_prefix("kad-").or(self.current.as_deref())
+    }
+
     pub(super) fn read_saved(&self, root: &Path, count: usize) -> Readings {
         let mut cache = BTreeMap::new();
         for doc in &self.entries[..count] {
@@ -160,17 +201,13 @@ impl Case {
                 .collect::<Result<Vec<_>>>()
         };
         let mut histories = load()?;
-        let mut owners = BTreeMap::<String, BTreeSet<String>>::new();
+        let owners = self.archive.pdf_owners();
         let mut known = BTreeMap::new();
         let mut queue = Vec::new();
         for (index, doc) in self.archive.entries.iter().enumerate() {
             let Some(file) = &doc.file else {
                 continue;
             };
-            owners
-                .entry(file.sha256.clone())
-                .or_default()
-                .insert(doc.event.clone());
             if let Some(pdf) = &doc.pdf
                 && let Some(id) = &pdf.hearing
             {
@@ -193,11 +230,11 @@ impl Case {
         }
         queue.sort_unstable();
         let key = self.profile.key();
-        let section = self
-            .profile
-            .proceeding_id
-            .strip_prefix("kad-")
-            .or(self.archive.current.as_deref());
+        let selected = self
+            .archive
+            .section(&self.profile.proceeding_id)
+            .map(str::to_owned);
+        let section = selected.as_deref();
         for (_, index) in queue {
             let doc = &mut self.archive.entries[index];
             let (Some(file), Some(received_at), Some(reading)) =
@@ -212,25 +249,7 @@ impl Case {
                 reading.affected.clear();
                 continue;
             }
-            let rows: Vec<_> = self
-                .kad
-                .history()
-                .iter()
-                .chain(self.mail.history())
-                .filter(|s| s.event.id == doc.event)
-                .map(|s| {
-                    let e = &s.event;
-                    Row {
-                        date: e.date,
-                        section: e
-                            .instance
-                            .as_ref()
-                            .map(|i| (i.id.as_str(), i.court.as_str(), i.stage.as_str())),
-                        session: e.hearing.as_ref().map(|h| (h.id.as_str(), h.order)),
-                        disputed: s.review.is_some(),
-                    }
-                })
-                .collect();
+            let rows = rows(&self.kad, &self.mail, &doc.event);
             if reading.text.findings.is_empty() && rows.iter().all(|r| r.session.is_none()) {
                 continue;
             }

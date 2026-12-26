@@ -6,6 +6,7 @@ import sys
 
 from recognition import CONDITIONAL, VIDEO, recognize
 from language import CASE_NUMBER, different_subjects, normalize
+from instructions import instructions
 
 
 def read(raw):
@@ -16,6 +17,7 @@ def read(raw):
     return {
         "numbers": numbers,
         "separate": different_subjects(text),
+        "instructions": list(instructions(pages)),
         "findings": [dict(asdict(f), video=video, conditional=f.reason == CONDITIONAL)
                      for f in recognize(pages)],
     }

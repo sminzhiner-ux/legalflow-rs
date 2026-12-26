@@ -106,6 +106,7 @@ fn extract(data: &[u8]) -> io::Result<Text> {
         ("recognition.py", include_str!("../reader/recognition.py")),
         ("language.py", include_str!("../reader/language.py")),
         ("orders.py", include_str!("../reader/orders.py")),
+        ("instructions.py", include_str!("../reader/instructions.py")),
         ("timing.py", include_str!("../reader/timing.py")),
     ] {
         fs::write(dir.join(file), source)?;
