@@ -8,13 +8,13 @@ import sys
 import tempfile
 from zoneinfo import ZoneInfo
 
-from check_ai_calendar import by_ai, done, until
-from check_ai_document import again_from_card, answer
+from check_ai_document import again_from_card
 from check_imap import fixture
-from check_service_archive import fresh, start
+from check_service_archive import fresh
 from demo_ai import calendar, model
 from demo_ai_service import report, settings
 from demo_mail import message
+from demo_scenario import answer, done, event, start, until
 from demo_telegram import key, telegram
 from pdf_study.demo import demo
 
@@ -44,21 +44,6 @@ def inbox(root):
     finally:
         server.shutdown()
         server.server_close()
-
-
-def event(part, expected_ai):
-    model_file = by_ai(part)
-    if expected_ai is not None:
-        assert model_file == expected_ai
-    assert part.count("BEGIN:VEVENT") == part.count("END:VEVENT") == 1
-    assert part.count("BEGIN:VCALENDAR") == part.count("END:VCALENDAR") == 1
-    raw = part.split("BEGIN:VEVENT\r\n")[1].split("END:VEVENT\r\n")[0]
-    rows = [line.split(":", 1) for line in raw.splitlines()]
-    fields = dict(rows)
-    assert len(rows) == len(fields)
-    assert fields["CLASS"] == "PRIVATE" and fields["UID"].endswith("@legalflow.invalid")
-    assert "Д-011/2030" in part
-    return fields
 
 
 def time_in_moscow(fields):
@@ -165,7 +150,18 @@ def test(exe, root, chat, ai, mode):
             for field in ("UID", "SEQUENCE", "DTSTART", "SUMMARY", "DURATION", "LOCATION"):
                 assert replayed.get(field) == current.get(field)
             assert len(ai.calls) == enabled * (3 + int(orders))
-            again_from_card(root, "Определение Об отложении судебного заседания")
+            # Один и тот же a41 с иным порядком — уже не простой повтор.
+            conflict = mode == "conflict"
+            again_from_card(root, "Определение Об отложении судебного заседания", order=4 if conflict else 3)
+            if conflict:
+                warning, = chat.tick(at=later)
+                assert "сверк" in warning["text"] and "порядок противоречат истории" in warning["text"]
+                assert not chat.files and not chat.tick(at=later) and not chat.files
+                card, = chat.tick("/lf40 Д-011/2030", at=later)
+                assert "Файл приостановлен" in card["text"] and "В календарь · 30.01" not in str(card)
+                assert not chat.files and len(ai.calls) == 3
+                print("При несовпадении порядка актов одно предупреждение без выдачи файла.")
+                return
             for _ in range(2):
                 assert not chat.tick(at=later) and not chat.files
             assert not server.calls
@@ -208,7 +204,7 @@ def test(exe, root, chat, ai, mode):
 
 if __name__ == "__main__":
     errors = []
-    for mode in (*ROUTES, "down", "off", "orders"):
+    for mode in (*ROUTES, "down", "off", "orders", "conflict"):
         try:
             with tempfile.TemporaryDirectory() as tmp, model() as ai, telegram() as chat:
                 test(sys.argv[1], Path(tmp), chat, ai, mode)

@@ -1,15 +1,15 @@
 # LegalFlow - состояние и следующий шаг
 
-[Сведения о пропусках с телефона](docs/telegram.md#состояние-источников). База 23. Устав 0.70. Рабочие источники и бот остаются у Go.
+[Отдельный ящик на Dovecot](docs/architecture/ADR-035-study-imap.md). База 23. Устав 0.70. Рабочие источники и бот остаются у Go.
 
 ## Текущая задача
 
-[№ 66](https://github.com/sminzhiner-ux/legalflow-rs/issues/66). [Проверка в отдельном ящике с TLS](docs/architecture/ADR-035-study-imap.md). Два испытания на вымышленных поступлениях, ограничения прав и сверка флагов при перезапуске.
+[№ 68](https://github.com/sminzhiner-ux/legalflow-rs/issues/68). [Комплект для Synology](dsm/kit/README.md). Учебный запуск на Linux amd64 включает почту и браузер, имитации чата и ИИ. Установка на целевом NAS не проводилась.
 
 Открытых вопросов по поведению нет. Решение о слиянии после независимого ревью и проверок итогового коммита. Состав и результат после слияния сверить на main.
 
 ## Дальше
 
-[Комплект установки](https://github.com/sminzhiner-ux/legalflow-rs/issues/68) и [восстановление в отдельной папке](https://github.com/sminzhiner-ux/legalflow-rs/issues/69). [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
+[Проверка восстановления](https://github.com/sminzhiner-ux/legalflow-rs/issues/69), подготовка к проверке подключений и неделе на Synology. [Порядок работ](DEVELOPMENT.md#порядок-работ-до-перехода-с-go). [№ 31](https://github.com/sminzhiner-ux/legalflow-rs/issues/31) после старта пилота.
 
 Подключение внешних сервисов, [передача бота](docs/telegram.md), установка на NAS, остановка Go и перенос данных требуют отдельных поручений.

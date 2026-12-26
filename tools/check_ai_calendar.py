@@ -8,32 +8,14 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 
 from check_telegram_orders import prepare
 from demo_ai import model, calendar
 from demo_ai_service import settings, report
 from demo_mail import message
+from demo_scenario import by_ai, done, until
 from demo_telegram import key, rights, telegram
 from pdf_study.demo import demo
-
-
-def until(predicate):
-    for _ in range(220):
-        if predicate():
-            return
-        time.sleep(0.025)
-    raise AssertionError("Ожидаемое задание не завершилось")
-
-
-def done(exe, root):
-    return all(row["результат"] != "Нет подтверждённого результата"
-               for row in report(exe, root)["задания"])
-
-
-def by_ai(file):
-    assert file.count("BEGIN:VEVENT") == 1 and "VALARM" not in file
-    return file.index("DESCRIPTION:") < file.index("UID:")
 
 
 def success(exe, root, ai, chat):
