@@ -12,6 +12,7 @@ from demo_telegram import key, telegram
 STATE = Path("/state")
 DB = STATE / "db"
 FIRST = STATE / "first.json"
+MOVED = STATE / "moved.json"
 EXE = "/legalflow"
 PAUSE = "2030-01-15T15:00:00Z"
 LATER = "2030-01-15T15:05:00Z"
@@ -57,21 +58,40 @@ def receipt(chat, orders):
     old, sequence = json.loads(FIRST.read_text())
     assert old == move["UID"] and int(move["SEQUENCE"]) > sequence
     assert move["DTSTART"] == "20300130T080000Z"
+    ticket = {k: move.get(k) for k in ("UID", "SEQUENCE", "DTSTART", "SUMMARY", "DURATION", "LOCATION")}
+    deadline_id = None
     if orders:
         deadline = event(files[1], True)
+        deadline_id = deadline["UID"]
+        assert deadline_id != move["UID"]
         assert deadline["DTSTART;VALUE=DATE"] == "20300122"
         assert deadline["DTEND;VALUE=DATE"] == "20300123"
-        assert "25.01.2030" not in notice["text"]
+        assert "22.01.2030" in notice["text"] and "25.01.2030" not in notice["text"]
+    with MOVED.open("x") as out:
+        json.dump([ticket, deadline_id], out)
     assert len(list(Path("/archive").rglob("*.pdf"))) == 1
     print("Перенос на 30 января, 11:00 МСК. Номер события прежний, версия увеличена.")
 
 
-def pause(chat):
+def check_mail(message, clock, orders):
+    assert "Почта не проверена" not in message
+    assert f"Почта · последняя успешная проверка - 15.01.2030 {clock} МСК" in message
+    with sqlite3.connect("file:/state/db?mode=ro", uri=True) as db:
+        receipts = {uid for uid, in db.execute("SELECT uid FROM mail_receipts")}
+    docs = case()["archive"]["entries"]
+    letters = [d["mail"]["uid"] for d in docs if d.get("mail")]
+    expected = 1 if orders else 2
+    assert len(letters) == len(set(letters)) == expected
+    assert len(receipts) == expected + 1 and set(letters) < receipts
+
+
+def pause(chat, orders):
     alert, = chat.tick(at=PAUSE)
     assert "КАД на паузе" in alert["text"] and not chat.files
     assert not chat.tick(at=PAUSE) and not chat.files
     state, = chat.tick("Проверки", at=PAUSE)
-    assert "Пауза с" in state["text"] and "1 из 1" in state["text"]
+    assert "Пауза с" in state["text"] and "1 из 1" in state["text"] and not chat.files
+    check_mail(state["text"], "18:00:00", orders)
     print("Одна пауза. Повторной выдачи нет.")
 
 
@@ -82,20 +102,61 @@ def ready():
             and all(d.get("pdf") and d.get("file") and not d.get("error") for d in documents))
 
 
-def restore(chat):
+def requested_deadline(chat, card, used):
+    ours, = chat.tick(key(card, "Все сроки"), at=LATER)
+    assert "22.01.2030" in ours["text"] and "25.01.2030" not in ours["text"] and not chat.files
+    theirs, = chat.tick(key(ours, "Дальше"), at=LATER)
+    assert "25.01.2030" in theirs["text"] and "ответчик" in theirs["text"] and not chat.files
+    assert not chat.tick(key(theirs, "В календарь"), at=LATER)
+    files = list(chat.files)
+    until(lambda: done(EXE, STATE))
+    assert not chat.tick(at=LATER)
+    other, = files + chat.files
+    deadline = event(other, True)
+    assert deadline["DTSTART;VALUE=DATE"] == "20300125"
+    assert deadline["DTEND;VALUE=DATE"] == "20300126"
+    assert deadline["UID"] not in used
+    print("Срок ответчика на 25 января получен отдельно по запросу.")
+
+
+def no_repeat(chat, **options):
+    messages = chat.tick(at=LATER, **options)
+    if messages or chat.files:
+        # Только категории и счётчики, без текста, идентификаторов и документов.
+        terms = ("КАД на паузе", "ожидания КАД", "Сверьте", "на сверку", "Заседание",
+                 "отменено", "Перенос", "перенесено", "заседания", "Определение",
+                 "Первая сводка", "Проверьте", "акта", "календар", "дат", "срок")
+        tags = [[s for s in terms if s.lower() in m["text"].lower()] for m in messages]
+        snapshot = case()
+        raise AssertionError(("Неожиданная выдача", tags, len(chat.files),
+                              len(snapshot["kad"]["entries"]), len(snapshot["mail"]["entries"])))
+
+
+def restore(chat, orders, ai):
     state, = chat.tick("Проверки", at=LATER)
     assert "Пауза с" in state["text"] and "1 из 1" in state["text"] and not chat.files
-    assert not chat.tick(at=LATER, restore=PAUSE) and not chat.files
+    check_mail(state["text"], "18:05:00", orders)
+    no_repeat(chat, restore=PAUSE)
     until(ready)
-    assert not chat.tick(at=LATER) and not chat.files
+    no_repeat(chat)
     assert len(case()["kad"]["entries"]) == 41
+    docs = case()["archive"]["entries"]
+    assert sum(not d.get("mail") for d in docs) == 1
+    assert all(d["event"].rsplit(":", 1)[-1] == "a41" for d in docs)
+    assert len({(d["file"]["path"], d["file"]["sha256"]) for d in docs}) == 1
     assert len(list(Path("/archive").rglob("*.pdf"))) == 1
     card, = chat.tick("/lf40 Д-011/2030", at=LATER)
     assert "30.01.2030 11:00" in card["text"] and not chat.files
     assert "По данным КАД" in card["text"] and "Почта ·" in card["text"]
     assert not chat.tick(key(card, "В календарь · 30.01"), at=LATER)
     current, = chat.files
-    assert event(current, None)["DTSTART"] == "20300130T080000Z"
+    fields = event(current, None)
+    ticket, ours = json.loads(MOVED.read_text())
+    assert all(fields.get(key) == value for key, value in ticket.items())
+    assert not ai.calls
+    if orders:
+        assert "22.01.2030" in card["text"] and "25.01.2030" not in card["text"]
+        requested_deadline(chat, card, {fields["UID"], ours})
     print("После остановки проверен пропуск. Два источника, один PDF, выдача по запросу.")
 
 
@@ -111,18 +172,24 @@ def run(phase, mode):
     with telegram() as chat, model() as ai:
         ai.produce = generate
         env = settings(EXE, Path("/tmp"), ai, timeout=8000, document=True)
-        chat.last_id = chat.base = 100 * ("open", "receipt", "pause", "restore").index(phase)
+        index = ("open", "receipt", "pause", "restore").index(phase)
+        chat.last_id = chat.base = 100 * index
         with chat.run(EXE, STATE, env, source="/input/source.json", mail="/mail", policy="/input/rights"):
             if phase == "open":
                 opening(chat)
             elif phase == "receipt":
                 receipt(chat, orders)
             elif phase == "pause":
-                pause(chat)
+                pause(chat, orders)
             else:
-                restore(chat)
+                restore(chat, orders, ai)
         assert all(call[0] == "/p/legalflow/v1/chat/completions" for call in ai.calls)
-        assert report(EXE, STATE)["обращений"] == (1 if phase == "open" else 3 + orders)
+        expected = (1, 2 + orders, 0, int(orders))
+        assert len(ai.calls) == expected[index]
+        assert sum("pages" in str(payload) for _, _, payload in ai.calls) == int(phase == "receipt")
+        summary = report(EXE, STATE)
+        assert all(row["результат"] == "ИИ" for row in summary["задания"])
+        assert summary["обращений"] == sum(expected[:index + 1])
 
 
 if __name__ == "__main__":

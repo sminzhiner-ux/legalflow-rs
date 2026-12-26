@@ -3,7 +3,10 @@
 set -eu
 umask 077
 export LC_ALL=C
-cd -P "$(dirname "$0")"
+unset CDPATH
+location=$(dirname "$0")
+test ! -L "$location" || exit 1
+cd -P "$location"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 private() {
     test ! -L "$1" && test -d "$1" && test "$(stat -c '%u:%a' "$1")" = "0:700"
@@ -20,7 +23,8 @@ test "$(sha256sum SHA256SUMS)" = "$1  SHA256SUMS" &&
     sha256sum -c SHA256SUMS >/dev/null ||
     fail "Состав поставки изменился."
 engine() {
-    env -i PATH="$PATH" HOME=/root docker --host unix:///var/run/docker.sock "$@"
+    # У клиента нет унаследованных прокси и настроек из профиля администратора.
+    env -i PATH="$PATH" HOME="$PWD" DOCKER_CONFIG="$PWD" docker --host unix:///var/run/docker.sock "$@"
 }
 case "$(uname -s)/$(uname -m)/$(engine info --format '{{.OSType}}/{{.Architecture}}')" in
     Linux/x86_64/linux/x86_64|Linux/x86_64/linux/amd64) ;;
@@ -90,6 +94,11 @@ phase() {
 page() {
     compose run --rm -T --no-deps pages "$1" "$action"
 }
+stop_after_error() {
+    trap - EXIT
+    compose down || echo "Проверьте остановку учебных контейнеров." >&2
+    exit 1
+}
 case "$action" in
     init)
         compose run --rm -T --no-deps mailbox init
@@ -101,6 +110,7 @@ case "$action" in
     stop) compose down ;;
     move|orders)
         test -f ../data/ready && mkdir ../data/started || fail "Для повторного прогона нужна новая установка."
+        trap stop_after_error EXIT
         up
         phase open
         inject ordinary
@@ -114,6 +124,7 @@ case "$action" in
         up
         phase restore
         compose down
+        trap - EXIT
         echo "Учебная проверка пройдена. Служба, ящик и браузер остановлены."
         ;;
     *) fail "Допустимы init, check, start, move, orders, stop." ;;

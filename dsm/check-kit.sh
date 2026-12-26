@@ -30,6 +30,8 @@ for mode in move orders; do
     fi
     manage init
     manage check
+    sudo mkdir -p "$root/alternate/release"
+    sudo env CDPATH="$root/alternate" sh -ec 'cd "$1" && sh release/manage.sh "$2" check' sh "$root" "$sum"
     reject init
     if [[ $mode == move ]]; then
         sudo mv "$root/data/archive" "$root/data/first"
@@ -43,7 +45,7 @@ for mode in move orders; do
         sudo mv "$root/data/first" "$root/data/archive"
         manage start
         project="lf-study-$(sudo sha256sum "$root/data/layout" | cut -c 1-16)"
-        dc=(sudo docker compose --env-file /dev/null -p "$project" -f "$root/release/compose.yml")
+        dc=(sudo env DOCKER_CONFIG="$root/release" docker compose --env-file /dev/null --profile '*' -p "$project" -f "$root/release/compose.yml")
         "${dc[@]}" create --no-build service
         for name in inbox service browser; do
             id=$("${dc[@]}" ps --all -q "$name")
@@ -52,6 +54,7 @@ for mode in move orders; do
                 (.HostConfig.CapDrop | index("ALL")!=null) and
                 (.HostConfig.SecurityOpt | any(startswith("no-new-privileges"))) and
                 (.HostConfig.PortBindings|length)==0 and
+                (.Config.Env | all(test("^(https?|all|ftp|no)_proxy=";"i") | not)) and
                 ([.Mounts[]|select(.Type!="tmpfs")|.Destination]|sort) ==
                     (if $name=="browser" then ["/run/kad"] elif $name=="inbox" then ["/data"]
                      else ["/archive","/config","/input","/mail","/pages","/run/kad","/state"] end) and
