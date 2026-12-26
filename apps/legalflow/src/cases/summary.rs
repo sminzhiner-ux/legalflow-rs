@@ -128,7 +128,7 @@ impl Case {
     fn deadlines(&self, orders: &[super::documents::deadlines::Order]) -> Vec<String> {
         let mut plan: Vec<_> = orders
             .iter()
-            .filter(|d| d.ours && d.active)
+            .filter(|d| d.visible())
             .map(|d| d.in_plan(orders))
             .collect();
         // Старые текстовые подсказки без ссылки на акт не порождают .ics.

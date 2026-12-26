@@ -17,6 +17,15 @@ pub struct OrderCall {
 }
 
 impl CaseSession<'_> {
+    pub fn skip_order(&self, card: &str, ticket: &str) -> Result<()> {
+        self.queue_order(card, ticket, true)?;
+        self.0.execute(
+            "UPDATE order_notices SET skipped=1 WHERE card=?1 AND ticket=?2",
+            [card, ticket],
+        )?;
+        Ok(())
+    }
+
     pub fn order_calls(&self, card: &str) -> Result<Vec<OrderCall>> {
         let mut stmt = self.0.prepare(
             "SELECT ticket,dispatch,attempted_at,outcome FROM order_calls WHERE card=?1 ORDER BY id",

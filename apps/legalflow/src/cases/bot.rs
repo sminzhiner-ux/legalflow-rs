@@ -1,5 +1,6 @@
 //! Один исполнитель команд на установку. До подтверждения позиции храним
 //! действие, до обращения в сеть - неопределённый исход. Тексты чата не нужны.
+mod deadlines;
 use super::{Action, Card, Case, Mode, Request, Result};
 use crate::notifications::{Part, Sender, authorized, result};
 use crate::telegram::api::Api;
@@ -60,6 +61,7 @@ enum Command {
     Party(super::card::Party),
     Set(Mode),
     Calendar(Identity, String),
+    Deadlines(deadlines::Choice),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -223,30 +225,41 @@ impl State {
                     command: Command::Calendar(id.clone(), key.into()),
                 });
             }
+            if let Command::Deadlines(choice) = &task.command
+                && let Some(command) = choice.file_request(key)
+            {
+                return Some(Task {
+                    link: task.link.clone(),
+                    command,
+                });
+            }
             let selected = self.buttons.remove(key)?;
             self.clear_menu(&selected.link);
             return Some(selected);
         }
-        let query = msg["text"].as_str()?.strip_prefix("/lf40 ")?.trim();
+        let (query, command) = deadlines::query(msg["text"].as_str()?)?;
         let mut matches = req.cards.as_ref()?.iter().filter_map(|raw| {
             let card = Card::deserialize(raw).ok()?;
             let p = card.profile;
             p.validate().ok()?;
             let link = p.link();
             let grant = policy.cases.get(&link)?;
-            (date >= grant.since && (p.number == query || p.court_link() == query || link == query))
-                .then_some(link)
+            let selected =
+                query.is_empty() || p.number == query || p.court_link() == query || link == query;
+            (date >= grant.since && selected).then_some(link)
         });
         let link = matches.next()?;
-        matches.next().is_none().then_some(Task {
-            link,
-            command: Command::Open,
-        })
+        matches.next().is_none().then_some(Task { link, command })
     }
 
     fn clear_menu(&mut self, link: &str) {
-        self.buttons
-            .retain(|_, t| t.link != link || matches!(t.command, Command::Calendar(..)));
+        self.buttons.retain(|_, t| {
+            t.link != link
+                || matches!(
+                    t.command,
+                    Command::Calendar(..) | Command::Deadlines(deadlines::Choice::File(..))
+                )
+        });
     }
 }
 
@@ -254,16 +267,21 @@ impl State {
 pub(super) struct Channel {
     db: PathBuf,
     source: PathBuf,
-    now: DateTime<Utc>,
+    clock: Option<DateTime<Utc>>,
     path: PathBuf,
     policy: Policy,
     api: Api,
 }
 
 impl Channel {
+    fn at(&self) -> DateTime<Utc> {
+        self.clock.unwrap_or_else(|| SystemTime::now().into())
+    }
+
     fn current(&self, link: &str, automatic: bool) -> bool {
-        let at = self.now.timestamp();
-        let Ok(req) = Request::settings(&self.source, self.now, None) else {
+        let now = self.at();
+        let at = now.timestamp();
+        let Ok(req) = Request::settings(&self.source, now, None) else {
             return false;
         };
         req.chat.owner_channel()
@@ -276,7 +294,9 @@ impl Channel {
 
     pub(super) fn send(&self, req: &Request, link: &str, part: Part<'_>) -> Result<Outcome> {
         let mut rows = Vec::new();
-        if matches!(part, Part::Text(_, true)) && !link.is_empty() {
+        if let Part::Text(_, files, dispatch) = &part
+            && !link.is_empty()
+        {
             let mut db = Store::open(&self.db)?;
             let tx = db.case_session()?;
             if !authorized(&tx, &req.chat)? {
@@ -284,7 +304,11 @@ impl Channel {
             }
             let mut state = State::load(&tx)?;
             if let Some(case) = Case::read(&tx, link)? {
-                rows = state.calendar(&tx, &case, req.as_of)?;
+                if *files {
+                    rows = state.calendar(&tx, &case, req.as_of)?;
+                }
+                let screen = deadlines::Screen::Dispatch(*dispatch);
+                state.order_buttons(&tx, &mut rows, &case, req.as_of, screen)?;
             }
             state.save(tx)?;
         }
@@ -293,7 +317,7 @@ impl Channel {
         }
         let chat = self.policy.owner;
         Ok(match part {
-            Part::Text(body, _) => self.api.text(chat, body, rows),
+            Part::Text(body, _, _) => self.api.text(chat, body, rows),
             Part::File(file) => self.api.file(chat, file),
         })
     }
@@ -398,6 +422,9 @@ impl State {
         if let Command::Calendar(id, key) = &task.command {
             return self.requested(db, req, channel, &task, id, key);
         }
+        if let Command::Deadlines(choice) = &task.command {
+            return self.deadlines(db, req, channel, &task, choice);
+        }
         let mut open = req.clone();
         open.query = link.clone();
         open.mode = None;
@@ -454,7 +481,10 @@ impl State {
                 rows.push(self.button(link, "Только почта", mail));
             }
             rows.extend(self.calendar(&tx, &case, req.as_of)?);
-            let summary = case.summary(&tx, req.as_of)?.body;
+            let summary = case.summary(&tx, req.as_of)?;
+            let screen = deadlines::Screen::Summary(summary.shown);
+            self.order_buttons(&tx, &mut rows, &case, req.as_of, screen)?;
+            let summary = summary.body;
             let details = summary.split_once('\n').map_or("", |(_, text)| text);
             let warning = view["warning"].as_str().unwrap_or_default();
             format!("{mode}\n{details}{warning}")
@@ -493,6 +523,8 @@ impl Channel {
         if self.commands(&mut db, &req, &mut state, stop).is_err() {
             eprintln!("Команда отложена. Проверьте доступ и сведения дела.");
         }
+        // Могла сорваться первая запись нажатия или сброс уже записанного.
+        let pending = state.pending.or(State::load(&db.case_session()?)?.pending);
         req.network = Some(self.clone());
         let links = db.case_session()?.keys()?;
         for link in links {
@@ -500,6 +532,16 @@ impl Channel {
                 break;
             }
             if self.current(&link, true) {
+                req.as_of = self.at();
+                // Задерживаем только затронутое вложение, в том числе при
+                // отказе Telegram. Отмену заседания передаём немедленно.
+                req.chat.deferred_order = match &pending {
+                    Some(Task {
+                        link: card,
+                        command: Command::Deadlines(choice),
+                    }) if card == &link => choice.deferred(),
+                    _ => None,
+                };
                 let mut view = json!({"link":link});
                 if req.dispatch(&mut db, &mut view, &mut Vec::new()).is_err() {
                     eprintln!("Проверьте очередь доставки дела.");
@@ -570,7 +612,7 @@ pub(super) fn listen(
             let channel = Channel {
                 db: db.into(),
                 source: source.into(),
-                now,
+                clock: controlled.then_some(now),
                 path: path.into(),
                 policy,
                 api: api.clone(),

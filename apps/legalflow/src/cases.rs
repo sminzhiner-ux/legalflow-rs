@@ -119,6 +119,8 @@ struct Confirmation {
 
 #[derive(Deserialize, Serialize)]
 struct Case {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    visibility: Vec<orders::Visibility>,
     #[serde(default)]
     archive: documents::Archive,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -144,6 +146,7 @@ impl Case {
 
     fn initial(profile: &Profile, client: String, mode: Option<Mode>) -> Self {
         Self {
+            visibility: Vec::new(),
             archive: documents::Archive::default(),
             filings: Vec::new(),
             mail_questions: Vec::new(),

@@ -5,9 +5,17 @@ use chrono::{DateTime, Utc};
 use legalflow_calendar::{Event, Start};
 use legalflow_matching::{History, Link};
 use legalflow_storage::{CaseSession, Outcome, Store};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Visibility {
+    key: String,
+    at: DateTime<Utc>,
+    hidden: bool,
+}
 
 impl Order {
-    fn ticket(&self) -> String {
+    pub(super) fn ticket(&self) -> String {
         let version = self
             .source
             .day
@@ -44,6 +52,34 @@ impl Order {
 }
 
 impl Case {
+    pub(super) fn hidden(&self, key: &str) -> bool {
+        self.visibility
+            .iter()
+            .rfind(|entry| entry.key == key)
+            .is_some_and(|entry| entry.hidden)
+    }
+
+    pub(super) fn set_hidden(
+        &mut self,
+        tx: &CaseSession<'_>,
+        order: &Order,
+        at: DateTime<Utc>,
+        hidden: bool,
+    ) -> Result<()> {
+        if order.personal() && order.hidden != hidden {
+            self.visibility.push(Visibility {
+                key: order.key.clone(),
+                at,
+                hidden,
+            });
+            if hidden {
+                tx.skip_order(&self.profile.link(), &order.ticket())?;
+            }
+            self.put(tx)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn queue_orders(
         &self,
         tx: &CaseSession<'_>,
@@ -53,7 +89,11 @@ impl Case {
         if self.mode.is_some() {
             for order in self.orders(now) {
                 if order.ours && order.active {
-                    tx.queue_order(&self.profile.link(), &order.ticket(), !notify)?;
+                    tx.queue_order(
+                        &self.profile.link(),
+                        &order.ticket(),
+                        !notify || order.hidden,
+                    )?;
                 }
             }
         }
@@ -118,7 +158,8 @@ impl Pending {
             return Ok(current);
         }
         let orders = case.orders(now);
-        for (index, order) in orders.iter().filter(|o| o.ours && o.active).enumerate() {
+        let visible = orders.iter().filter(|o| o.visible());
+        for (index, order) in visible.enumerate() {
             if !scope.includes(index, &order.event) {
                 continue;
             }
@@ -185,8 +226,8 @@ pub(crate) fn files(
     let mut tickets = Vec::new();
     for order in case.orders(sender.now) {
         let ticket = order.ticket();
-        if order.ours
-            && order.active
+        if order.visible()
+            && sender.chat.deferred_order.as_ref() != Some(&ticket)
             && order.source.day.is_some()
             && let Some(d) = tx.order_delivery(link, &ticket)?
             && !d.skipped
@@ -212,7 +253,7 @@ pub(crate) fn files(
         let Some(file) = case
             .orders(sender.now)
             .into_iter()
-            .find(|o| o.ours && o.ticket() == ticket)
+            .find(|o| o.visible() && o.ticket() == ticket)
             .and_then(|o| o.calendar(&case, sender.now))
         else {
             continue;

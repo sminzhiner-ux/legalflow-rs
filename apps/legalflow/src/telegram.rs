@@ -40,13 +40,13 @@ impl Telegram {
                 return Some(Outcome::Rejected);
             }
             (Reply::TextLost, Part::Text(..)) => Some(Outcome::Unknown),
-            (_, Part::Text(_, true)) => Some(Outcome::Accepted),
+            (_, Part::Text(_, true, _)) => Some(Outcome::Accepted),
             (Reply::Lost, _) => Some(Outcome::Unknown),
             (Reply::Interrupted, _) => None,
             _ => Some(Outcome::Accepted),
         };
         match part {
-            Part::Text(body, _) => self.text = body.into(),
+            Part::Text(body, _, _) => self.text = body.into(),
             Part::File(file) => self.files.push(file.into()),
         }
         result

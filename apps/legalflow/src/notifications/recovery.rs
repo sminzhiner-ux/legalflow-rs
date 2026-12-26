@@ -79,7 +79,7 @@ fn cancellation_commits_before_telegram_returns() -> Result<()> {
             start.wait();
             let mut db = Store::open(&path).unwrap();
             deliver(&mut db, &input, |part| {
-                let Part::Text(text, false) = part else {
+                let Part::Text(text, false, _) = part else {
                     panic!("после отмены файл недоступен");
                 };
                 messages.push(text.to_owned());
@@ -149,7 +149,7 @@ fn late_mail_before_claim_changes_both_notice_and_receipt() -> Result<()> {
     other.check(id, &mail)?;
     let mut received = String::new();
     deliver(&mut db, &context, |part| {
-        if let Part::Text(text, _) = part {
+        if let Part::Text(text, _, _) = part {
             received = text.to_owned();
         }
         Some(Outcome::Accepted)
@@ -178,7 +178,7 @@ fn late_reply_only_completes_its_own_attempt() -> Result<()> {
             if let Part::File(_) = part {
                 other.check(&input.hearing, &mail).unwrap();
                 deliver(&mut other, &input, |part| {
-                    assert!(matches!(part, Part::Text(_, false)));
+                    assert!(matches!(part, Part::Text(_, false, _)));
                     Some(Outcome::Accepted)
                 })
                 .unwrap();
@@ -207,7 +207,7 @@ fn late_text_reply_cannot_requeue_the_move_or_send_its_file() -> Result<()> {
         let mut other = Store::open(&path)?;
         db.check(&input.hearing, &kad)?;
         deliver(&mut db, &input, |part| {
-            assert!(matches!(part, Part::Text(_, true)));
+            assert!(matches!(part, Part::Text(_, true, _)));
             other.check(&input.hearing, &mail).unwrap();
             Some(outcome)
         })?;
@@ -217,7 +217,7 @@ fn late_text_reply_cannot_requeue_the_move_or_send_its_file() -> Result<()> {
         assert!(saved.attempts()[0].calendar_label.is_none());
         input.as_of = mail.at;
         deliver(&mut db, &input, |part| {
-            let Part::Text(text, false) = part else {
+            let Part::Text(text, false, _) = part else {
                 panic!("отмена не допускает файла");
             };
             assert!(text.contains("Отменено заседание"));
@@ -266,7 +266,7 @@ fn revocation_blocks_text_and_is_rechecked_between_parts() -> Result<()> {
         assert!(db.delivery(&input.hearing)?.attempts().is_empty());
         change(&allowed)?;
         deliver(&mut db, &input, |part| {
-            assert!(matches!(part, Part::Text(_, true)));
+            assert!(matches!(part, Part::Text(_, true, _)));
             change(&denied).unwrap();
             Some(Outcome::Accepted)
         })?;
