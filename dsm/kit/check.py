@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 
 from demo_ai import calendar, model
@@ -92,6 +93,8 @@ def pause(chat, orders):
     state, = chat.tick("Проверки", at=PAUSE)
     assert "Пауза с" in state["text"] and "1 из 1" in state["text"] and not chat.files
     check_mail(state["text"], "18:00:00", orders)
+    info = json.loads(subprocess.check_output([EXE, "service-info", "--db", DB]))
+    assert info["пауза_кад"] == PAUSE and info["чат"]["имитация"]
     print("Одна пауза. Повторной выдачи нет.")
 
 
@@ -132,19 +135,27 @@ def no_repeat(chat, **options):
                               len(snapshot["kad"]["entries"]), len(snapshot["mail"]["entries"])))
 
 
+def same_event():
+    assert len(case()["kad"]["entries"]) == 41
+    docs = case()["archive"]["entries"]
+    assert any(doc.get("mail") for doc in docs)
+    assert sum(not d.get("mail") for d in docs) == 1
+    assert all(d["event"].rsplit(":", 1)[-1] == "a41" for d in docs)
+    assert len({(d["file"]["path"], d["file"]["sha256"]) for d in docs}) == 1
+    assert len(list(Path("/archive").rglob("*.pdf"))) == 1
+
+
 def restore(chat, orders, ai):
     state, = chat.tick("Проверки", at=LATER)
     assert "Пауза с" in state["text"] and "1 из 1" in state["text"] and not chat.files
     check_mail(state["text"], "18:05:00", orders)
     no_repeat(chat, restore=PAUSE)
     until(ready)
+    info = json.loads(subprocess.check_output([EXE, "service-info", "--db", DB]))
+    assert info["пауза_кад"] is None and info["чат"]["позиция"] > 300
+    assert not info["неизвестная_доставка"] and not info["чат"]["без_подтверждения"]
     no_repeat(chat)
-    assert len(case()["kad"]["entries"]) == 41
-    docs = case()["archive"]["entries"]
-    assert sum(not d.get("mail") for d in docs) == 1
-    assert all(d["event"].rsplit(":", 1)[-1] == "a41" for d in docs)
-    assert len({(d["file"]["path"], d["file"]["sha256"]) for d in docs}) == 1
-    assert len(list(Path("/archive").rglob("*.pdf"))) == 1
+    same_event()
     card, = chat.tick("/lf40 Д-011/2030", at=LATER)
     assert "30.01.2030 11:00" in card["text"] and not chat.files
     assert "По данным КАД" in card["text"] and "Почта ·" in card["text"]

@@ -24,7 +24,9 @@ for mode in chat together; do
     "${dc[@]}" config --format json | jq -e '
         (.networks | keys) == ["study"] and .networks.study.internal and
         (.services.chat.command == ["check","chat"]) and
-        (.services.together.command == ["check","together"])'
+        (.services.together.command == ["check","together"]) and
+        (.services.journal | .network_mode == "none" and
+            (.volumes|map(.target))==["/state"] and .volumes[0].read_only)'
     "${dc[@]}" -f "$root/release/$mode.yml" config --format json |
         jq -e --arg mode "$mode" '
             .services as $all | $all[$mode] as $s |
@@ -84,6 +86,12 @@ file.write_text(json.dumps(rights))'
     if "${dc[@]}" run --rm -T --no-deps probe probe "$(printf '%064d' 0)"; then exit 1; fi
     manage check-chat
     manage check-together
+    sudo cp -a "$root/data/config/imap.json" "$root/expected"
+    sudo sed -i 's/"host": "inbox"/"host": "wrong.invalid"/' "$root/data/config/imap.json"
+    sudo grep -q 'wrong.invalid' "$root/data/config/imap.json"
+    deny check-together
+    sudo mv "$root/expected" "$root/data/config/imap.json"
+    manage check-together
     "${example[@]}" -c '
 from pathlib import Path
 f = Path("/private/ai.json")
@@ -105,6 +113,7 @@ f.chmod(0o600)'
     }
     if [[ "$mode" == chat ]]; then closed pages phone chat; fi
     clock open
+    clock busy
     if [[ "$mode" == chat ]]; then
         closed pages letter chat
     else
@@ -129,5 +138,8 @@ f.chmod(0o600)'
     if [[ "$mode" == together ]]; then
         manage mail-status | jq -e '(.messages | map(.) | sort) == [[],["\\Flagged"]]'
     fi
+    manage service-info | jq -e '.["чат"] == {"имитация":true,"позиция":206,"обработка":false,"ожидают":0,"без_подтверждения":false} and .["неизвестная_доставка"]==false'
+    clock sweep
+    manage ai-report | jq -e --arg mode "$mode" '.["обращений"] == (if $mode=="together" then 3 else 0 end)'
     manage stop
 done

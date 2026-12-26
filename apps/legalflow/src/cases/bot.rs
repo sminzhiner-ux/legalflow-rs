@@ -92,6 +92,18 @@ struct State {
     uncertain: bool,
 }
 
+pub(super) fn handover(tx: &CaseSession<'_>) -> Result<Value> {
+    if tx.telegram()?.is_none() {
+        return Ok(Value::Null);
+    }
+    let state = State::load(tx)?;
+    Ok(json!({
+        "имитация":state.mock, "позиция":state.offset,
+        "обработка":state.pending.is_some(), "ожидают":state.waiting.len(),
+        "без_подтверждения":state.uncertain
+    }))
+}
+
 pub(super) fn reserve(db: &mut Store, mock: bool) -> Result<()> {
     let tx = db.case_session()?;
     if tx.telegram()?.is_none() {

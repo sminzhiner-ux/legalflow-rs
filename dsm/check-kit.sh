@@ -68,6 +68,15 @@ for mode in move orders; do
     fi
     manage "$mode"
     reject "$mode"
+    manage start
+    manage mail-status > "$RUNNER_TEMP/flags.before"
+    jq -e --arg kind "$mode" '(.validity>0) and (.messages|map(.)|sort)==
+        (if $kind=="move" then [[],["\\Flagged"],["\\Seen"]] else [[],["\\Seen"]] end)' "$RUNNER_TEMP/flags.before"
+    manage stop
+    manage start
+    manage mail-status > "$RUNNER_TEMP/flags.after"
+    cmp "$RUNNER_TEMP/flags.before" "$RUNNER_TEMP/flags.after"
+    manage stop
     test "$(sudo find "$root/data/archive" -iname '*.pdf' -type f | wc -l)" = 1
     sudo test -s "$root/data/state/db"
 done

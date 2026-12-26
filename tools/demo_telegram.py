@@ -23,6 +23,7 @@ class Handler(BaseHTTPRequestHandler):
                 change, self.server.on_poll = self.server.on_poll, None
                 change()
             pos = json.loads(data)["offset"]
+            self.server.offsets.append(pos)
             result = [item for item in self.server.updates if item["update_id"] >= pos]
         elif method == "answerCallbackQuery":
             result = True
@@ -121,6 +122,7 @@ def telegram():
     with Chat(("127.0.0.1", 0), Handler) as chat:
         chat.last_id = 0
         chat.updates = []
+        chat.offsets = []
         chat.reject = None
         chat.unknown = None
         chat.uncertain = False

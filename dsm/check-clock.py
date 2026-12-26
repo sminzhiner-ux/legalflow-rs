@@ -1,5 +1,6 @@
 """Часы системы, остановка по сигналу и продолжение через локальный чат."""
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
@@ -9,9 +10,10 @@ import subprocess
 import sys
 import time
 
+from check import ready, same_event
 from demo_ai import calendar, model
 from demo_ai_service import report, settings
-from demo_scenario import answer, event
+from demo_scenario import answer, event, until
 from demo_telegram import key, telegram
 
 EXE = "/legalflow"
@@ -52,6 +54,34 @@ def running(chat, env):
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
+def sweep(chat, env, ai):
+    # Системный перезапуск мог попасть в тот же интервал. Проверяем
+    # именно приём КАД в следующем обходе, без смены часов устройства.
+    at = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    at = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    env.pop("LEGALFLOW_BOT_TOKEN_FILE")
+    chat.last_id = chat.base = 500
+    with chat.run(EXE, ROOT, env, source="/input/source.json", mail="/mail", policy="/input/rights"):
+        assert not chat.tick(at=at) and not chat.files
+        until(ready)
+        assert not chat.tick(at=at) and not chat.files
+        card, = chat.tick("/lf40 Д-011/2030", at=at)
+        assert all(part in card["text"] for part in ("30.01.2030 11:00", "По данным КАД", "Почта ·"))
+        assert not chat.files and not ai.calls
+        same_event()
+    print("Проверен следующий обход КАД. Письмо и публикация относятся к одному переносу.")
+
+
+def busy(chat, env):
+    env.pop("LEGALFLOW_BOT_TOKEN_FILE")
+    cmd = [sys.executable, "-I", "-B", "/control/run.py", "exercise", str(chat.server_port)]
+    with (ROOT / "db.service-lock").open("r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = subprocess.run(cmd, env=env, capture_output=True, timeout=12)
+        assert result.returncode and b"botExample" not in result.stderr
+        assert not chat.offsets and not Path("/tmp/ready").exists()
+
+
 def test(phase, together):
     def generate(task):
         return answer(task, "empty") if "pages" in task else calendar(task)
@@ -60,6 +90,15 @@ def test(phase, together):
         ai.produce = generate
         env = settings(EXE, Path("/tmp"), ai, document=True, timeout=8000) if together else dict(os.environ)
         chat.files, chat.messages = [], []
+        if phase == "sweep":
+            return sweep(chat, env, ai)
+        if phase == "busy":
+            return busy(chat, env)
+        if phase in ("receipt", "repeat"):
+            # В том же чате снова предложены три прежние команды.
+            chat.submit("/lf40 Д-011/2030")
+            chat.submit("Проверки")
+            chat.submit("/lf40 Д-011/2030")
         chat.last_id = chat.base = 100 * ("open", "receipt", "repeat").index(phase)
 
         def request(text):
@@ -71,6 +110,7 @@ def test(phase, together):
         prior = "11:00" if together else "10:00"
         with running(chat, env) as child:
             if phase == "open":
+                wait_for(child, lambda: Path("/tmp/ready").is_file(), "первого цикла")
                 party = request("/lf40 Д-011/2030")
                 choice = request(key(party, "Ромашка"))
                 summary = request(key(choice, "Взять на контроль"))
@@ -94,6 +134,8 @@ def test(phase, together):
                 state = request("Проверки")
                 assert "Почта не проверена" not in state["text"]
                 assert not chat.files and len(chat.messages) == 2
+        if phase in ("open", "receipt", "repeat"):
+            assert chat.offsets[0] == (0 if phase == "open" else 4)
         assert len(chat.files) == (0 if phase == "repeat" else 1)
         if phase == "repeat":
             assert not ai.calls and len(chat.messages) == 2

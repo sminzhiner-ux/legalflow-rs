@@ -14,6 +14,13 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        (Some("service-info"), [flag, db]) if flag == "--db" => {
+            let Ok(info) = cases::service::information(db.as_ref()) else {
+                eprintln!("Не удалось проверить состояние службы.");
+                return ExitCode::FAILURE;
+            };
+            println!("{info}");
+        }
         (Some("ai-report"), [flag, db]) if flag == "--db" => {
             let Some(output) = ai::registry::report(db.as_ref()) else {
                 eprintln!("Проверьте базу и журнал заданий ИИ.");
@@ -128,6 +135,7 @@ fn main() -> ExitCode {
             );
         }
         (None | Some("--help" | "-h"), []) => {
+            println!("  service-info --db БАЗА  Пауза КАД, позиция чата и спорные передачи");
             println!("  ai-info ФАЙЛ      Показать маршрут и код проверки без обращения к модели");
             println!("  ai-report --db БАЗА  Сведения о заданиях и расходе без текстов");
             println!("  ai-access ПРОИЗВОДСТВО [SHA256 ...]  Проверить разрешения на ИИ");

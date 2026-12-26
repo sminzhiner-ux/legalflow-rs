@@ -1,11 +1,10 @@
 """Завершить одну службу командой stop при остановке контейнера."""
-from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
 import signal
-import sqlite3
+import selectors
 import stat
 import subprocess
 import sys
@@ -70,7 +69,9 @@ def check(mode):
     require(int(token.split(":", 1)[0]) < 2**64)
     if mode == "together":
         require(os.environ["LEGALFLOW_IMAP_CONFIG"] == "/config/imap.json")
-        secret(Path("/config/imap.json"))
+        config = json.loads(secret(Path("/config/imap.json")))
+        require(config["host"] == "inbox" and config["port"] == 10993 and config["user"] == "study")
+        require(config["authserv_id"] == "mx.study.invalid" and config["strips_inbound_results"] is True)
         keys()
         # Поставщиков, адреса и разрешения проверяет только само приложение.
         digest = Path("/input/move.sha256").read_text().strip()
@@ -86,14 +87,7 @@ def check(mode):
 
 
 def current():
-    with sqlite3.connect("file:/state/db?mode=ro", uri=True) as db:
-        rows = db.execute("SELECT started FROM kad_pauses WHERE resumed IS NULL").fetchall()
-    if not rows:
-        return None
-    (since,), = rows
-    require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z", since, re.ASCII))
-    require(datetime.fromisoformat(since).timestamp() > 0)
-    return since
+    return json.loads(subprocess.check_output(["/legalflow", "service-info", "--db", "/state/db"]))["пауза_кад"]
 
 
 def restore(since):
@@ -114,14 +108,30 @@ def serve(arguments):
     signal.signal(signal.SIGINT, shutdown)
     os.mkfifo(PIPE, 0o600)
     cmd = ["/legalflow", "service", "/input/source.json", "--db", "/state/db", "--mail-dir", "/mail"]
-    with os.fdopen(os.open(PIPE, os.O_RDWR | os.O_NOFOLLOW), "wb", buffering=0) as pipe:
-        with subprocess.Popen(cmd + arguments, stdin=pipe) as service:
-            while service.poll() is None and not stopping:
-                time.sleep(0.2)
-            if service.poll() is None:
-                pipe.write(b"stop\n")
-            code = service.wait()
-    PIPE.unlink()
+    ready = Path("/tmp/ready")
+    try:
+        with os.fdopen(os.open(PIPE, os.O_RDWR | os.O_NOFOLLOW), "wb", buffering=0) as pipe:
+            with subprocess.Popen(cmd + arguments, stdin=pipe, stdout=subprocess.PIPE) as service:
+                with selectors.DefaultSelector() as monitor:
+                    monitor.register(service.stdout, selectors.EVENT_READ)
+                    while service.poll() is None and not stopping:
+                        if not monitor.select(0.2):
+                            continue
+                        line = service.stdout.readline()
+                        if not line:
+                            break
+                        report = json.loads(line)
+                        if "warnings" in report:
+                            # Блокировка получена, первый цикл обработки состоялся.
+                            ready.touch()
+                        if report.get("warning") or report.get("warnings") or report.get("mail_warning"):
+                            print("Сверьте состояние источников в чате.", file=sys.stderr, flush=True)
+                if service.poll() is None:
+                    pipe.write(b"stop\n")
+                code = service.wait()
+    finally:
+        ready.unlink(missing_ok=True)
+        PIPE.unlink(missing_ok=True)
     require(code == 0 and stopping)
     print("Служба завершила обработку.")
 

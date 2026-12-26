@@ -104,6 +104,15 @@ services:
       - {<<: *bind, source: ../data/test-archive, target: /archive, read_only: true}
       - {<<: *bind, source: ../data/test-settings, target: /settings, read_only: true}
 
+  journal:
+    <<: *locked
+    image: legalflow-study-service:RELEASE
+    profiles: [report]
+    network_mode: none
+    command: [ai-report, --db, /state/db]
+    volumes:
+      - {<<: *bind, source: ../data/state, target: /state, read_only: true}
+
   # Проверка доступов и часов не открывает внешний маршрут.
   # Для работы с телефоном отдельное описание добавляется при запуске.
   chat: &linked

@@ -155,8 +155,10 @@ exercise() {
     linked up -d --no-build "$mode"
     id=$(linked ps -q "$mode")
     test -n "$id" || fail "Проверьте состояние службы."
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        if linked exec -T "$mode" /bin/sh -ec 'test -p /tmp/command && test -s /state/db'; then return; fi
+    attempts=0
+    while test "$attempts" -lt 60; do
+        if linked exec -T "$mode" /bin/sh -ec 'test -p /tmp/command && test -f /tmp/ready'; then return; fi
+        attempts=$((attempts + 1))
         sleep 1
     done
     fail "Не подтверждён запуск. Остановите проверку и сверьте состояние."
@@ -181,7 +183,12 @@ case "$action" in
         touch ../data/ready
         ;;
     check) test -f ../data/ready ;;
-    start) test -f ../data/ready && test ! -e ../data/reserved || fail "Проверьте режим установки."; up ;;
+    start)
+        test -f ../data/ready && test ! -e ../data/connection &&
+            { test ! -e ../data/reserved || test -f ../data/completed; } ||
+            fail "Проверьте режим установки."
+        up
+        ;;
     mail-status)
         compose run --rm -T --no-deps status
         ;;
@@ -197,13 +204,16 @@ case "$action" in
         engine compose --env-file /dev/null --profile '*' --project-name "lf-study-$identity" \
             -f compose.yml -f probe.yml run --rm -T --no-deps probe probe "$3"
         ;;
-    ai-report) compose run --rm -T --no-deps --entrypoint /legalflow together ai-report --db /state/db ;;
+    ai-report) compose run --rm -T --no-deps journal ;;
+    service-info) compose run --rm -T --no-deps journal service-info --db /state/db ;;
     start-chat) exercise chat ;;
     start-together) exercise together ;;
     send-move|send-orders)
         connection
         if test "$mode" = chat; then
             test "$action" = send-move || fail "В этом режиме предусмотрен только перенос."
+        else
+            compose run --rm -T --no-deps status >/dev/null || fail "Сначала верните учебный ящик."
         fi
         mkdir ../data/event || fail "Для второго испытания нужна отдельная установка."
         name=${action#send-}

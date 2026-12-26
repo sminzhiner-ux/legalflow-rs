@@ -231,6 +231,16 @@ impl Service<'_> {
     }
 }
 
+pub(crate) fn information(db: &Path) -> Result<Value> {
+    Store::case_snapshot(db, |tx| {
+        let since = tx.paused_since()?.map(|s| s.parse::<Time>()).transpose()?;
+        Ok(json!({
+            "пауза_кад":since, "чат":super::bot::handover(tx)?,
+            "неизвестная_доставка":tx.uncertain()?
+        }))
+    })
+}
+
 pub(crate) fn run(
     (source, db, mail): (&Path, &Path, &Path),
     controlled: bool,
