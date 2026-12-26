@@ -80,6 +80,8 @@ struct State {
     serial: u64,
     policy: Option<Policy>,
     buttons: BTreeMap<String, Task>,
+    #[serde(default)]
+    waiting: BTreeMap<String, Task>,
     pending: Option<Task>,
     uncertain: bool,
 }
@@ -163,6 +165,7 @@ impl State {
                         != policy.cases.get(link).map(|g| g.since)
             };
             self.buttons.retain(|_, task| !changed(&task.link));
+            self.waiting.retain(|_, task| !changed(&task.link));
             if self.pending.as_ref().is_some_and(|t| changed(&t.link)) {
                 self.pending = None;
             }
@@ -217,6 +220,17 @@ impl State {
             let key = callback["data"].as_str()?;
             let task = self.buttons.get(key)?;
             if date < policy.cases.get(&task.link)?.since {
+                return None;
+            }
+            if self.waiting.values().any(|other| {
+                use deadlines::Choice::File;
+                task.link == other.link
+                    && match (&task.command, &other.command) {
+                        (Command::Calendar(a, _), Command::Calendar(b, _)) => a.key() == b.key(),
+                        (Command::Deadlines(File(a, _)), Command::Deadlines(File(b, _))) => a == b,
+                        _ => false,
+                    }
+            }) {
                 return None;
             }
             if let Command::Calendar(id, _) = &task.command {
@@ -324,6 +338,15 @@ impl Channel {
 }
 
 impl State {
+    // Позиция команды и ожидание файла сохраняются вместе. Остальные
+    // нажатия, включая скрытие срока, не ждут ответа модели или повтора.
+    fn park(&mut self, tx: CaseSession<'_>, task: &Task, key: &str) -> Result<()> {
+        self.used.remove(key);
+        self.pending = None;
+        self.waiting.insert(key.into(), task.clone());
+        self.save(tx)
+    }
+
     fn requested(
         &mut self,
         db: &mut Store,
@@ -388,8 +411,7 @@ impl State {
         let file = if let Some(event) = event {
             let target = super::calendar::Target::hearing(id, false);
             let Some(file) = target.file(&tx, &req.chat, event, now)? else {
-                self.pending = Some(task.clone());
-                return tx.finish();
+                return self.park(tx, task, key);
             };
             Some(file)
         } else {
@@ -407,7 +429,10 @@ impl State {
         let outcome = if !channel.current(link, false) || !req.can_view(db) {
             Outcome::Rejected
         } else if let Some(file) = file {
-            if let Some(data) = file.checked(db, &req.chat)? {
+            if let Some(data) = file.checked(db, &req.chat)?
+                && req.can_view(db)
+                && channel.current(link, false)
+            {
                 channel.api.file(chat, &data)
             } else {
                 Outcome::Rejected
@@ -418,8 +443,7 @@ impl State {
         self.requests[index]["result"] = json!(result(outcome));
         self.uncertain = prior || outcome == Outcome::Unknown;
         if outcome == Outcome::Rejected {
-            self.used.remove(key);
-            self.pending = Some(task.clone());
+            return self.park(db.case_session()?, task, key);
         }
         self.save(db.case_session()?)
     }
@@ -582,6 +606,7 @@ impl Channel {
         state: &mut State,
         stop: &AtomicBool,
     ) -> Result<()> {
+        let waiting: Vec<_> = state.waiting.keys().cloned().collect();
         state.perform(db, req, self)?;
         let mut poll_failed = false;
         if state.pending.is_none() && !stop.load(Ordering::Relaxed) {
@@ -608,6 +633,13 @@ impl Channel {
                     break;
                 }
             }
+        }
+        for key in waiting {
+            if state.pending.is_some() || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            state.pending = state.waiting.remove(&key);
+            state.perform(db, req, self)?;
         }
         if poll_failed {
             eprintln!("Проверьте связь с Telegram и получение команд.");

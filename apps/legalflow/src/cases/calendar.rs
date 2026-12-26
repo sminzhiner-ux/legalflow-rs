@@ -5,7 +5,7 @@ use crate::ai::registry::{Job, Output, hash};
 use crate::notifications::{Chat, authorized, owner};
 use chrono::{DateTime, Utc};
 use legalflow_calendar::{Event, Expected};
-use legalflow_hearings::Identity;
+use legalflow_hearings::{Fact, Identity, Source};
 use legalflow_storage::{CaseSession, Store};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,7 +66,7 @@ impl Session {
             return None;
         }
         for key in tx.keys().ok()? {
-            if Case::read(tx, &key).ok()??.archive.overlaps(root) {
+            if super::documents::stored_overlap(&tx.load(&key).ok()??, root).ok()? {
                 return None;
             }
         }
@@ -122,18 +122,23 @@ impl Target {
         }
     }
 
-    fn unchanged(&self, store: &mut Store, runtime: &Session, now: Time) -> Result<bool> {
+    fn verified(
+        &self,
+        store: &mut Store,
+        runtime: &Session,
+        now: Time,
+    ) -> Result<Option<Vec<String>>> {
         let tx = store.case_session()?;
         if !runtime.allowed(&tx, self, now)? {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(case) = Case::read(&tx, &self.link)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let originals = self.event(&tx, now)?.and_then(|i| i.originals);
         tx.finish()?;
         // Диск проверяем без транзакции, затем возвращаемся за свежей карточкой.
-        Ok(originals.is_some_and(|files| case.archive.unchanged(&files)))
+        Ok(originals.filter(|files| case.archive.unchanged(files)))
     }
 
     fn event(&self, tx: &CaseSession<'_>, now: Time) -> Result<Option<Input>> {
@@ -143,13 +148,24 @@ impl Target {
         if case.as_of(now) > now || self.automatic && case.mode.is_none() {
             return Ok(None);
         }
-        let (event, originals) = match &self.which {
+        let (event, originals, independent) = match &self.which {
             Which::Hearing(id) => {
                 let (history, _) = tx.hearing(id)?;
                 if case.delay(&history, now).is_some() || case.profile.key() != id.case_key() {
                     return Ok(None);
                 }
-                (history.hearing().event(now), case.archive.grounds(&history))
+                let hearing = history.hearing();
+                let slot = hearing.calendar_slot(now);
+                let independent = hearing.selected().is_some()
+                    || hearing.current_facts().any(|(fact, _, source)| {
+                        matches!(source, Source::Kad | Source::Mail)
+                            && matches!(fact, Fact::Scheduled(s) if Some(s) == slot.as_ref())
+                    });
+                (
+                    hearing.event(now),
+                    case.archive.grounds(&history),
+                    independent,
+                )
             }
             Which::Order(ticket) => {
                 let Some(order) = case
@@ -160,12 +176,13 @@ impl Target {
                     return Ok(None);
                 };
                 let sha = order.key.split_once('.').map(|(s, _)| vec![s.into()]);
-                (order.event(&case), sha)
+                (order.event(&case), sha, false)
             }
         };
         Ok(event.map(|event| Input {
             proceeding: case.profile.key(),
             originals,
+            independent,
             event,
         }))
     }
@@ -174,6 +191,7 @@ impl Target {
 struct Input {
     proceeding: String,
     originals: Option<Vec<String>>,
+    independent: bool,
     event: Event,
 }
 
@@ -191,11 +209,7 @@ impl Input {
     fn permit<'a>(&self, access: &'a Option<Access>) -> Option<crate::ai::access::Permit<'a>> {
         access
             .as_ref()?
-            .permit(
-                Task::Calendar,
-                &self.proceeding,
-                self.originals.as_deref()?,
-            )
+            .permit(Task::Calendar, &self.proceeding, self.originals.as_deref()?)
             .ok()
     }
 }
@@ -214,10 +228,9 @@ impl File {
         let Some(runtime) = &chat.runtime else {
             return Ok(Some(self.expected.program()));
         };
-        let unchanged = self.proof.is_none()
-            || self
-                .target
-                .unchanged(store, runtime, runtime.now(self.as_of))?;
+        let verified = self
+            .target
+            .verified(store, runtime, runtime.now(self.as_of))?;
         let at = runtime.now(self.as_of);
         let tx = store.case_session()?;
         if !runtime.allowed(&tx, &self.target, at)? {
@@ -226,6 +239,10 @@ impl File {
         let Some(current) = self.target.event(&tx, at)? else {
             return Ok(None);
         };
+        let unchanged = verified.is_some() && verified == current.originals;
+        if !unchanged && !current.independent {
+            return Ok(None);
+        }
         let (input, expected) = current.data(self.stamp)?;
         if expected.product != self.expected.product || expected.fields != self.expected.fields {
             return Ok(None);
@@ -287,13 +304,18 @@ impl Target {
                     .as_ref()
                     .is_some_and(|p| Some(&p.code) == job.code.as_ref());
             match job.result {
+                Output::Queued if valid && job.current(&runtime.session) => {
+                    if runtime.schedule(tx, &file.target, &key, &mut job)? {
+                        return Ok(None);
+                    }
+                }
                 Output::Waiting if valid && job.current(&runtime.session) => return Ok(None),
                 Output::Calendar(order) if valid => {
                     file.stamp = job.at;
                     file.expected = expected;
                     file.proof = Some((data, job.code.unwrap(), order));
                 }
-                Output::Waiting | Output::Calendar(_) => {
+                Output::Queued | Output::Waiting | Output::Calendar(_) => {
                     job.result = Output::Program;
                     job.save(tx, &key)?;
                 }
@@ -314,14 +336,12 @@ impl Target {
             timeout,
         );
         if let Some(p) = permit
-            && runtime.active.load(Ordering::Relaxed) < 8
             && runtime.allowed(tx, &file.target, now)?
         {
             job.code = Some(p.code);
-            job.result = Output::Waiting;
-            job.save(tx, &key)?;
-            runtime.start_calendar(file.target, key, now);
-            return Ok(None);
+            if runtime.schedule(tx, &file.target, &key, &mut job)? {
+                return Ok(None);
+            }
         }
         job.save(tx, &key)?;
         Ok(Some(file))
@@ -337,22 +357,51 @@ impl Drop for Active {
 }
 
 impl Session {
-    fn start_calendar(&self, target: Target, key: String, now: Time) {
+    fn reserve(&self) -> Option<Active> {
+        self.active
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 8).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Active(self.active.clone()))
+    }
+
+    fn schedule(
+        &self,
+        tx: &CaseSession<'_>,
+        target: &Target,
+        key: &str,
+        job: &mut Job,
+    ) -> Result<bool> {
+        let Some(guard) = self.reserve() else {
+            if job.result != Output::Queued {
+                job.result = Output::Queued;
+                job.save(tx, key)?;
+            }
+            return Ok(true);
+        };
+        job.result = Output::Waiting;
+        job.save(tx, key)?;
         let runtime = self.clone();
-        self.active.fetch_add(1, Ordering::Relaxed);
-        let guard = Active(self.active.clone());
-        let _ = std::thread::Builder::new().spawn(move || {
+        let target = target.clone();
+        let id = key.to_owned();
+        let now = job.at;
+        let thread = std::thread::Builder::new().spawn(move || {
             let _guard = guard;
-            if runtime.calendar(&target, &key, now).is_err() {
+            if runtime.calendar(&target, &id, now).is_err() {
                 eprintln!("Проверьте выполнение задания календаря.");
             }
         });
+        if thread.is_err() {
+            job.result = Output::Program;
+            job.save(tx, key)?;
+        }
+        Ok(thread.is_ok())
     }
 
     fn calendar(&self, target: &Target, key: &str, at: Time) -> Result<()> {
         // Другое соединение увидит задание только после фиксации.
         let mut store = Store::open(&self.db)?;
-        let unchanged = target.unchanged(&mut store, self, self.now(at))?;
         let tx = store.case_session()?;
         let Some(mut job) = Job::load(&tx, key)? else {
             return Ok(());
@@ -360,34 +409,45 @@ impl Session {
         if job.result != Output::Waiting || job.called || !job.current(&self.session) {
             return Ok(());
         }
+        job.called = true;
+        job.save(&tx, key)?;
+        tx.finish()?;
+        // Фиксация могла ждать читателя. Полномочия на передачу, оригиналы,
+        // маршрут и ключ получаем после неё, без записи между сверкой и сетью.
+        let verified = target.verified(&mut store, self, self.now(at))?;
+        let tx = store.case_session()?;
+        let mut job = Job::load(&tx, key)?.ok_or("Задание недоступно")?;
         let access = self.access(&tx);
         let prepare = || -> Option<_> {
             let now = self.now(at);
             let input = target.event(&tx, now).ok()??;
             let (data, expected) = input.data(at).ok()?;
             let permit = input.permit(&access)?;
-            if !unchanged
+            if job.result != Output::Waiting
+                || verified.is_none()
+                || verified != input.originals
                 || data != job.input
                 || Some(&permit.code) != job.code.as_ref()
-                || !self.allowed(&tx, target, now).ok()?
             {
                 return None;
             }
             let call = permit.route.prepare(&crate::ai::prompt(&expected))?;
+            if !self.allowed(&tx, target, self.now(at)).ok()? || !job.current(&self.session) {
+                return None;
+            }
             Some((expected, call))
         };
         let Some((expected, call)) = prepare() else {
+            job.called = false;
             job.result = Output::Program;
             job.save(&tx, key)?;
             return tx.finish();
         };
-        job.called = true;
-        job.save(&tx, key)?;
-        tx.finish()?;
+        drop(tx);
         let start = Instant::now();
         let answer = call();
         let elapsed = start.elapsed().as_millis() as u64;
-        let unchanged = target.unchanged(&mut store, self, self.now(at))?;
+        let verified = target.verified(&mut store, self, self.now(at))?;
         let tx = store.case_session()?;
         let mut job = Job::load(&tx, key)?.ok_or("Задание недоступно")?;
         job.sent = answer.as_ref().and_then(|a| a.input);
@@ -397,10 +457,11 @@ impl Session {
             let now = self.now(at);
             let fresh = target.event(&tx, now)?;
             let access = self.access(&tx);
-            let valid = unchanged
+            let valid = verified.is_some()
                 && self.allowed(&tx, target, now)?
                 && fresh.is_some_and(|input| {
-                    input.data(at).is_ok_and(|(data, _)| job.input == data)
+                    verified == input.originals
+                        && input.data(at).is_ok_and(|(data, _)| job.input == data)
                         && input
                             .permit(&access)
                             .is_some_and(|p| Some(p.code) == job.code)

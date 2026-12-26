@@ -260,8 +260,7 @@ impl State {
                     let target = super::super::calendar::Target::order(link, ticket, false);
                     file = target.file(&tx, &req.chat, event, now)?;
                     if file.is_none() {
-                        self.pending = Some(task.clone());
-                        return tx.finish();
+                        return self.park(tx, task, key);
                     }
                 }
                 call = Some((self.requests.len(), key));
@@ -280,6 +279,7 @@ impl State {
             Outcome::Rejected
         } else if let Some(file) = file {
             if let Some(file) = file.checked(db, &req.chat)?
+                && req.can_view(db)
                 && channel.current(link, false)
             {
                 channel.api.file(chat, &file)
@@ -301,7 +301,7 @@ impl State {
         if let Some((index, key)) = call {
             self.requests[index]["result"] = json!(result(outcome));
             if outcome == Outcome::Rejected {
-                self.used.remove(key);
+                return self.park(db.case_session()?, task, key);
             }
         }
         if outcome == Outcome::Rejected {

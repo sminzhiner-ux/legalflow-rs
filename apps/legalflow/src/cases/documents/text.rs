@@ -84,9 +84,24 @@ impl Archive {
             let expected = matches!(report.source, Source::Pdf | Source::ActText);
             let mut found = false;
             for doc in &self.entries {
-                if report.act_id.as_ref() == Some(&doc.event)
-                    && let Some(file) = &doc.file
-                {
+                if report.act_id.as_ref() != Some(&doc.event) {
+                    continue;
+                }
+                if let Some(mail) = &doc.mail {
+                    use legalflow_mail::Original;
+                    match &mail.original {
+                        Original::Embedded { sha256, .. } => {
+                            if &doc.file.as_ref()?.sha256 != sha256 {
+                                return None;
+                            }
+                        }
+                        Original::Attachment(_) => {
+                            doc.file.as_ref()?;
+                        }
+                        Original::Link(_) => (),
+                    }
+                }
+                if let Some(file) = &doc.file {
                     if doc.error.is_some() {
                         return None;
                     }

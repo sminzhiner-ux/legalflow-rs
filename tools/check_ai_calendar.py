@@ -13,6 +13,7 @@ from check_telegram_orders import prepare
 from demo_ai import model, calendar
 from demo_ai_service import settings, report
 from demo_telegram import key, rights, telegram
+from pdf_study.demo import demo
 
 
 def until(predicate):
@@ -107,6 +108,124 @@ def denied(exe, root, ai, chat, option):
         assert not chat.tick() and not chat.files
         assert not ai.calls and report(exe, root)["обращений"] == 0
 
+
+def independent(exe, root, ai, chat):
+    env = settings(exe, root, ai, timeout=10000)
+    manual, automatic = threading.Event(), threading.Event()
+
+    def pause(data):
+        file = calendar(data)
+        (manual if "20300125" in file else automatic).wait(12)
+        return file
+
+    ai.produce = pause
+    with chat.run(exe, root, env):
+        move, = chat.tick()
+        page, = chat.tick("Покажи сроки ответчика")
+        save = key(page, "В календарь")
+        assert not chat.tick(save) and not chat.files
+        until(lambda: len(ai.calls) == 3)
+        assert not chat.tick(save) and not chat.files
+        assert not chat.tick(key(move, "В календарь · 30.01")) and not chat.files
+        card, = chat.tick("/lf40 Д-011/2030")
+        hidden, = chat.tick(key(card, "Скрыть из плана"))
+        assert "Скрыто" in hidden["text"] and not chat.files
+        automatic.set()
+        until(lambda: sum(j["вход"] is not None for j in report(exe, root)["задания"]) == 2)
+        assert not chat.tick() and len(chat.files) == 1 and "20300130" in chat.files[0]
+        assert not chat.tick() and not chat.files
+        manual.set()
+        until(lambda: done(exe, root))
+        assert not chat.tick() and len(chat.files) == 1 and "20300125" in chat.files[0]
+        assert not chat.tick() and not chat.files and len(ai.calls) == 3
+
+
+def busy(exe, root, ai, chat):
+    env = settings(exe, root, ai, timeout=15000)
+    subjects = ["расчёт", "документы", "отзыв", "копию расчёта", "пояснения",
+                "возражения", "доказательства", "контррасчёт"]
+    pdf = demo(clauses=[f"Истцу представить {item} не позднее 22.01.2030." for item in subjects])
+    for path in ["2.pdf", "romashka11/a41/move.pdf"]:
+        (root / "mail" / path).write_bytes(pdf)
+    release = threading.Event()
+
+    def pause(data):
+        release.wait(16)
+        return calendar(data)
+
+    ai.produce = pause
+    with chat.run(exe, root, env):
+        chat.tick()
+        assert not chat.files and len(report(exe, root)["задания"]) == 9
+        until(lambda: len(ai.calls) == 8)
+        release.set()
+        until(lambda: sum(j["результат"] == "ИИ" for j in report(exe, root)["задания"]) == 8)
+        chat.tick()
+        files = list(chat.files)
+        until(lambda: done(exe, root))
+        chat.tick()
+        files.extend(chat.files)
+        assert len(files) == len(ai.calls) == 9 and all(map(by_ai, files))
+        assert not chat.tick() and not chat.files
+
+
+def revoke_on_commit(exe, root, ai, chat):
+    env = settings(exe, root, ai)
+    with sqlite3.connect(root / "db") as db:
+        db.executescript("""
+            CREATE TRIGGER revoke_access AFTER UPDATE ON ai_jobs
+            WHEN json_extract(NEW.data,'$.called')=1
+            BEGIN UPDATE demo_access SET policy=json_set(policy,'$.access',json('false')); END;""")
+    with chat.run(exe, root, env):
+        chat.tick()
+        until(lambda: done(exe, root))
+        stats = report(exe, root)
+        assert stats["задания"] and stats["обращений"] == 0 and not ai.calls
+        with sqlite3.connect(root / "db") as db:
+            assert db.execute("SELECT json_extract(policy,'$.access') FROM demo_access").fetchone() == (0,)
+
+
+def changed_copy(exe, root, ai, chat):
+    env = settings(exe, root, ai)
+
+    def corrupt():
+        originals = list((root / "case").rglob("*.pdf"))
+        assert originals
+        for path in originals:
+            path.write_bytes(b"changed")
+
+    with chat.run(exe, root, env):
+        chat.tick()
+        until(lambda: done(exe, root))
+        chat.tick()
+        page, = chat.tick("Покажи сроки ответчика")
+        assert not chat.tick(key(page, "В календарь")) and not chat.files
+        until(lambda: len(ai.calls) == 3 and done(exe, root))
+        chat.on_poll = corrupt
+        message, = chat.tick()
+        assert "Сверьте срок" in message["text"] and not chat.files
+
+
+def embedded(exe, root, ai, chat):
+    env = settings(exe, root, ai, originals={"only": []})
+    (root / "db").rename(root / "bound")
+    subprocess.check_output([exe, "case", root / "source", "--db", root / "db"])
+    sample = Path("examples/eml")
+    raw = (sample / "11.eml").read_text()
+    start = raw.split("--sample-mixed\n", 1)[0]
+    body = raw.split("--sample-alt\n", 1)[1].split("Скачать:", 1)[0]
+    pdf = raw.rsplit("--sample-mixed\n", 1)[1]
+    mail = root / "mail"
+    letter = f"{start}--sample-mixed\n{body}Документ № a41\nВложение: Запрос.pdf\n--sample-mixed\n{pdf}"
+    (mail / "11.eml").write_text(letter)
+    (mail / "inbox.json").write_text(json.dumps(json.loads((sample / "inbox.json").read_text())[:1]))
+    with chat.run(exe, root, env):
+        move, = chat.tick()
+        assert "30.01.2030" in move["text"] and len(chat.files) == 1
+        assert "20300130T080000Z" in chat.files[0] and not by_ai(chat.files[0])
+        assert not ai.calls and report(exe, root)["обращений"] == 0
+
+
 def cancel(root):
     mail = root / "mail"
     items = json.loads((mail / "inbox.json").read_text())
@@ -151,6 +270,8 @@ def change(exe, root, ai, chat, option):
             edit(exe, root)
             chat.tick(at=at)
             assert not chat.files
+            chat.tick(key(move, "В календарь · 30.01"), at=at)
+            assert not chat.files
         elif option == "access":
             rights(root, {})
             assert not chat.tick(at=at) and not chat.files
@@ -165,7 +286,8 @@ def change(exe, root, ai, chat, option):
             if option == "cancel":
                 assert len(chat.files) == 1 and "20300122" in chat.files[0]
             elif option == "manual":
-                assert not any("20300130T080000Z" in f for f in chat.files)
+                assert len(chat.files) == 2 and any("20300122" in f for f in chat.files)
+                assert any("20300130T093000Z" in f and "Время подтверждено юристом" in f for f in chat.files)
                 card, = chat.tick("/lf40 Д-011/2030", at=at)
                 assert "12:30" in card["text"]
             else:
@@ -182,7 +304,7 @@ def change(exe, root, ai, chat, option):
 
 
 if __name__ == "__main__":
-    cases = [(success,)]
+    cases = [(success,), (independent,), (busy,), (revoke_on_commit,), (changed_copy,), (embedded,)]
     cases += [(refusal, mode) for mode in ("error", "delay", "extra")]
     cases += [(denied, mode) for mode in ("cloud", "document", "off", "route")]
     cases += [(change, mode) for mode in ("cancel", "access", "revoke", "restart", "manual")]

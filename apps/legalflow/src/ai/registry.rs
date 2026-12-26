@@ -16,6 +16,7 @@ pub(crate) fn hash(id: impl Serialize) -> Result<String> {
 
 #[derive(Serialize, Deserialize, PartialEq)]
 pub(crate) enum Output {
+    Queued,
     Waiting,
     Calendar(Vec<usize>),
     Program,
@@ -84,7 +85,7 @@ pub(crate) fn report(path: &Path) -> Option<String> {
     for data in store.ai_jobs().ok()? {
         let job: Job = serde_json::from_str(&data).ok()?;
         let outcome = match job.result {
-            Output::Waiting => "Нет подтверждённого результата",
+            Output::Queued | Output::Waiting => "Нет подтверждённого результата",
             Output::Program => "Программа",
             Output::Calendar(_) => "ИИ",
             Output::Obsolete => "Ответ не применён",

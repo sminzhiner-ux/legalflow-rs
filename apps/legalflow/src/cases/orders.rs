@@ -273,7 +273,9 @@ pub(crate) fn files(
         };
         tx.finish()?;
         let Some(file) = file.checked(store, sender.chat)? else {
-            store.case_session()?.order_file_reply(call, Outcome::Rejected)?;
+            store
+                .case_session()?
+                .order_file_reply(call, Outcome::Rejected)?;
             continue;
         };
         let Some(reply) = (sender.send)(Part::File(&file)) else {
