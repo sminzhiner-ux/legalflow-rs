@@ -245,12 +245,14 @@ module.exports = (mode, root) => {
                     return reply(body, 200, {"content-type": "text/html; charset=utf-8"});
                 }
                 if (mode === "manual" && step() === "broken") return reply("", 500);
-                if (mode === "manual" && ["late", "lost", "short", "replace"].includes(step())) {
-                    const body = page("first").replace("container.innerHTML = await result.text();", step() === "replace" ? `
+                if (mode === "manual" && ["late", "lost", "short", "replace", "all"].includes(step())) {
+                    const whole = step() === "all";
+                    const body = page("first").replace("container.innerHTML = await result.text();", whole || step() === "replace" ? `
                         container.innerHTML = await result.text();
-                        const copy = container.cloneNode(true);
+                        const old = ${whole ? "container.parentElement" : "container"};
+                        const copy = old.cloneNode(true);
                         copy.querySelectorAll('[data-page_num]').forEach(button => button.remove());
-                        container.replaceWith(copy);` : `
+                        ${whole ? "old.replaceChildren(...copy.childNodes);" : "old.replaceWith(copy);"}` : `
                         container.innerHTML = await result.text();
                         const pager = [...container.querySelectorAll('[data-page_num]')];
                         pager.forEach(item => item.remove());

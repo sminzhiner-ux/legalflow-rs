@@ -97,29 +97,34 @@ function profiles(profile) {
 function watchPages() {
     if (window !== window.top) return;
     const seen = new Map();
+    let unassigned = false;
     const selector = ".js-chrono-pagination-pager-item";
     Object.defineProperty(document, Symbol.for("legalflow.pages"), {
-        value: section => seen.get(section) || 1
+        value: section => unassigned ? null : seen.get(section) || 1
     });
     new MutationObserver(changes => {
         for (const change of changes) {
+            const sibling = change.previousSibling;
+            let previous = sibling?.nodeType === Node.ELEMENT_NODE ? sibling : sibling?.previousElementSibling;
             for (const node of change.removedNodes) {
                 if (node.nodeType !== Node.ELEMENT_NODE) continue;
                 const buttons = node.matches(selector) ? [node] : node.querySelectorAll(selector);
                 for (const button of buttons) {
+                    const n = Number(button.dataset.page_num);
+                    if (n === 1) continue;
                     const box = button.closest(".js-chrono-items-container") ||
                         change.target.closest?.(".js-chrono-items-container");
-                    if (!box) continue;
-                    // При замене раздела целиком прежняя связь с заголовком
-                    // осталась в записи об удалении, а не в дереве страницы.
-                    const before = box === node ? change.previousSibling : box.previousElementSibling;
-                    const header = before?.nodeType === Node.ELEMENT_NODE ? before : before?.previousElementSibling;
-                    if (!header?.matches(".js-chrono-item-header")) continue;
-                    const id = header.dataset.id?.toLowerCase();
-                    if (!/^[a-f0-9-]{36}$/.test(id) || (!seen.has(id) && seen.size >= 100)) continue;
-                    const n = Number(button.dataset.page_num);
-                    if (Number.isSafeInteger(n) && n <= 100 && n > (seen.get(id) || 1)) seen.set(id, n);
+                    // Заголовок могли удалить вместе с разделом в той же операции.
+                    const header = box === node ? previous : box?.previousElementSibling;
+                    const id = header?.matches(".js-chrono-item-header") && header.dataset.id?.toLowerCase();
+                    if (!/^[a-f0-9-]{36}$/.test(id) || (!seen.has(id) && seen.size >= 100) ||
+                        !Number.isSafeInteger(n) || n < 2 || n > 100) {
+                        unassigned = true;
+                        return;
+                    }
+                    if (n > (seen.get(id) || 1)) seen.set(id, n);
                 }
+                previous = node;
             }
         }
     }).observe(document, {childList: true, subtree: true});

@@ -108,5 +108,6 @@ module.exports = function inspect({ section, target, action, expected }) {
             title, details, publication, pdfs});
     }
     const observed = document[Symbol.for("legalflow.pages")]?.(section);
+    if (observed === null) return fail;
     return {...snapshot, rows, pages, observed};
 };
