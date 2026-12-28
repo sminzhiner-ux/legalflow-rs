@@ -122,7 +122,7 @@ async function install(context, current, owner) {
                 const status = response.status();
                 if (!asset) {
                     const block = restriction(status, response.headers(), top ? "card" : "history");
-                    if (block && state.block?.reason === "challenge") {
+                    if (block && state.block && state.block.reason !== "temporary") {
                         if (block.retry > (state.block.retry || 0)) state.block.retry = block.retry;
                     } else if (block) state.block = block;
                     if (status >= 300) state.network = true;

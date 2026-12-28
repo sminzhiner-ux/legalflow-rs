@@ -181,7 +181,10 @@ module.exports = (mode, root) => {
                     }
                     return reply("<p>OK</p>", 200, {"content-type": "text/html"});
                 }
-                if (path === "wait") return new Promise(() => {});
+                if (path === "wait") {
+                    await new Promise(resolve => setTimeout(resolve, 2500));
+                    throw Error("timeout");
+                }
                 if (path === "ok") return reply("x");
                 if (path === "image") return reply("", 403);
                 if (path === "style.css" || path === "pravocaptcha.js") {
@@ -192,8 +195,11 @@ module.exports = (mode, root) => {
                 }
                 if (path === "history") {
                     count("history");
-                    if (mode === "manual" && n === "2" && step() === "slow") {
+                    if (mode === "manual" && n === "2" && step().startsWith("slow")) {
                         await new Promise(resolve => setTimeout(resolve, 14000));
+                        if (step() === "slow200") return reply(history("challenge", key, 2));
+                        if (step() === "slow503")
+                            return reply(history("challenge", key, 2), 503, {"retry-after": "600"});
                         return reply("", 429, {"retry-after": "600"});
                     }
                     if (mode === "manual" && n === "2" && step() === "second")
@@ -235,7 +241,7 @@ module.exports = (mode, root) => {
                     return reply(step() === "late" ? body + single : body, 200,
                         {"content-type": "text/html; charset=utf-8"});
                 }
-                if (mode === "manual" && !["done", "second", "slow"].includes(step())) {
+                if (mode === "manual" && !step().startsWith("slow") && !["done", "second"].includes(step())) {
                     return reply(`<!doctype html><meta charset="utf-8">
                         <form id="captcha" action="/confirm"><p>Подтвердите, что вы не робот</p>
                         <button>Продолжить</button></form>`, 200, {"content-type": "text/html"});

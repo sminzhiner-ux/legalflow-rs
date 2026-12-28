@@ -35,8 +35,7 @@ function observe(check) {
     }
 }
 
-async function snapshot(page, expected, section, target, action) {
-    const end = Date.now() + 13000;
+async function snapshot(page, expected, section, target, action, end = Date.now() + 13000) {
     do {
         requireValid(!active.block && page.url() === active.address);
         if (active.loading || active.network) {
@@ -95,17 +94,34 @@ function coverage(profile) {
     const ids = new Set(profile.groups.map(group => hash(group.id)));
     requireValid(Object.keys(known).every(id => ids.has(id)));
     return (section, result) => {
-        if (!result.pages) return;
+        if (!result.pages) return false;
         const key = hash(section);
         const minimum = known[key] ?? 1;
         const last = Math.max(1, ...result.pages);
-        requireValid(last >= minimum);
-        if (last === minimum) return;
+        if (last <= minimum) return last === minimum;
         known[key] = last;
         const temp = file + "-" + require("node:crypto").randomUUID();
         fs.writeFileSync(temp, JSON.stringify(known), {flag: "wx", mode: 0o600});
         fs.renameSync(temp, file);
+        return true;
     };
+}
+
+async function stablePage(page, expected, section, n, checkPages) {
+    const end = Date.now() + 13000;
+    let previous, repeats = 0;
+    do {
+        const current = await snapshot(page, expected, section, n, "read", end);
+        const digest = hash(current);
+        const enough = checkPages(section, current);
+        repeats = enough && previous === digest ? repeats + 1 : 0;
+        // Сначала могут появиться строки и только затем кнопки. Если уже видели
+        // вторую страницу, ждём её указатель в пределах того же срока.
+        if (repeats >= (current.pages.length ? 1 : 3)) return current;
+        previous = enough ? digest : undefined;
+        await delay(300);
+    } while (Date.now() < end);
+    throw Error("incomplete");
 }
 
 async function load(page) {
@@ -133,17 +149,7 @@ async function load(page) {
         let last;
         const seen = new Set();
         for (let n = 1; ; n++) {
-            const current = await snapshot(page, expected, group.id, n, "read");
-            checkPages(group.id, current);
-            const digest = hash(current);
-            // При отсутствии явного конца наблюдаем ещё две отрисовки:
-            // переключатель может появиться отдельно от самих строк.
-            for (let i = 0; i < (current.pages.length ? 1 : 3); i++) {
-                await delay(300);
-                const check = await snapshot(page, expected, group.id, n, "read");
-                checkPages(group.id, check);
-                requireValid(digest === hash(check));
-            }
+            const current = await stablePage(page, expected, group.id, n, checkPages);
             if (!current.pages.length) implicitEnd = true;
             last ??= Math.max(1, ...current.pages);
             requireValid((!current.pages.length && last === 1) ||
@@ -155,7 +161,7 @@ async function load(page) {
                 history.push(row);
             }
             if (n === last) {
-                ends.push({section: group.id, n, digest});
+                ends.push({section: group.id, n, digest: hash(current)});
                 break;
             }
             await snapshot(page, expected, group.id, n, "next");
@@ -165,8 +171,7 @@ async function load(page) {
     for (const {section, n, digest} of ends) {
         const result = await page.evaluate(inspect, {section, target: n, action: "read", expected});
         observe(result);
-        checkPages(section, result);
-        requireValid(hash(result) === digest);
+        requireValid(checkPages(section, result) && hash(result) === digest);
     }
     requireValid(page.url() === active.address && !active.loading && !active.block && !active.network);
     // После ошибки сценария отсутствие переключателя не доказывает, что страница единственная.
@@ -190,15 +195,15 @@ async function card(page) {
         // запросы уже запрещены, даём странице показать задание и при
         // первой навигации, и поверх истории. У 503 ищем подтверждение
         // дольше, поскольку только этот ответ разрешает продолжить без владельца.
-        if (active.block) {
-            const end = Date.now() + 2000;
-            while (active.loading && Date.now() < end) await delay(50);
-        }
+        active.finished = true;
+        const waiting = active.loading > 0;
+        await active.settled;
         const until = Date.now() + 2000;
-        if (active.block) await delay(350);
+        if (waiting || active.block) await delay(350);
         for (;;) {
             observe(await page.evaluate(inspect, {}).catch(() => null));
-            if (active.block?.reason !== "temporary" || Date.now() >= until) break;
+            const possiblePrompt = active.block?.reason === "temporary" || (waiting && !active.block);
+            if (!possiblePrompt || Date.now() >= until) break;
             await delay(150);
         }
         const {block, checkedCard, network, scriptError, absent} = active;
@@ -298,8 +303,10 @@ async function read(context, input, dir) {
     } finally {
         // Новые обращения уже запрещены, но начатый запрос ещё может вернуть срок.
         state.finished = true;
-        if (windowMode.screen()) await state.settled;
-        if (state.block && answer?.status !== "blocked") answer = {status: "blocked", block: state.block};
+        await state.settled;
+        if (state.block) {
+            answer = {status: "blocked", block: state.block, cards: state.checkedCard ? [state.checkedCard] : []};
+        }
         active = null;
         await owner.keepOpen();
         const challenge = state.block?.reason === "challenge";

@@ -54,7 +54,8 @@ async function check() {
         await other.setContent("<p>Другая вкладка</p>");
         step("late");
         const late = (await read()).cards[0].kad;
-        assert.ok(!late.complete || late.events.length === 2);
+        assert.ok(late.complete && late.events.length === 2);
+        assert.deepEqual((await read()).cards[0].kad, late);
         step("short");
         assert.equal((await read()).cards[0].kad.complete, false);
         step("first");
@@ -95,7 +96,18 @@ async function check() {
         const delayed = await read();
         assert.equal(delayed.block.reason, "rate");
         assert.equal(delayed.block.retry, 600);
+        assert.equal(delayed.cards[0].number, "А00-001/2030");
         assert.ok(!originalTab.isClosed());
+        async function latePrompt(status) {
+            step("slow" + status);
+            const answer = await read();
+            assert.equal(answer.block.reason, "challenge");
+            assert.equal(answer.cards[0].number, "А00-001/2030");
+            if (status === 503) assert.equal(answer.block.retry, 600);
+            assert.ok(context.pages().some(page => page.url() === input.address));
+        }
+        await latePrompt(200);
+        await latePrompt(503);
         step("rate");
         await confirm(await challenge(), true);
         await context.close();
@@ -105,8 +117,12 @@ async function check() {
         const paused = await read();
         assert.equal(paused.block.reason, "rate");
         assert.ok(paused.block.retry > 0);
-        await context.close();
         fs.unlinkSync("owner-wait");
+        await latePrompt(503);
+        await latePrompt(200);
+        step("slow");
+        assert.equal((await read()).block.retry, 600);
+        await context.close();
         process.env.LEGALFLOW_KAD_WINDOW = "1";
         context = await reader.connect();
         step("redirect");
