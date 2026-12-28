@@ -76,6 +76,31 @@ async function check() {
         assert.equal(result.cards[0].kad.sections.length, 2);
         assert.ok(tab.isClosed() && !other.isClosed());
         assert.deepEqual(await read(), result);
+        // Сайт меняет документ ровно во время чтения. Chromium сам прерывает
+        // старый вызов. Второй документ приходит с того же адреса.
+        async function replaceDuringRead(...steps) {
+            step("opening");
+            context.once("page", page => {
+                const evaluate = page.evaluate.bind(page);
+                page.evaluate = async (...args) => {
+                    if (!steps.length) return evaluate(...args);
+                    step(steps.shift());
+                    return evaluate(() => new Promise(resolve => {
+                        setTimeout(() => resolve({status: "incomplete"}), 5000);
+                        location.reload();
+                    }));
+                };
+            });
+            const answer = await read();
+            assert.equal(steps.length, 0);
+            return answer;
+        }
+        assert.deepEqual(await replaceDuringRead("done"), result);
+        assert.equal((await replaceDuringRead("first")).block.reason, "challenge");
+        assert.equal((await replaceDuringRead("broken")).status, "network");
+        assert.equal((await replaceDuringRead("opening", "done")).status, "network");
+        step("done");
+        assert.deepEqual(await read(), result);
         step("lost");
         const lost = (await read()).cards[0].kad;
         assert.equal(lost.complete, false);

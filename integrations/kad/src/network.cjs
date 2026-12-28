@@ -104,6 +104,14 @@ async function install(context, current, owner) {
         if (state.finished || state.block || !(top || read || asset) || request.method() !== "GET") return abort();
         try {
             if (request.frame().page() !== state.page) return abort();
+            if (top && request.frame() === state.page.mainFrame()) {
+                // До появления номера сайт может заменить начальный документ.
+                // После сверки реквизитов нельзя смешивать две истории.
+                if (state.profileReady || ++state.documents > 2) {
+                    state.network = true;
+                    return abort();
+                }
+            }
         } catch { return abort(); }
         if (read) state.loading++;
         async function handle() {

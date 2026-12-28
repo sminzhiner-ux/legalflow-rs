@@ -229,6 +229,8 @@ module.exports = (mode, root) => {
                 if (path !== "Card" || (!rounds && key !== id && url.search !== "?number=A00-001/2030")) throw Error();
                 current = rounds ? key : id;
                 count("card");
+                if (mode === "manual" && step() === "opening")
+                    return reply("<!doctype html><body></body>", 200, {"content-type": "text/html"});
                 if (mode === "manual" && step() === "broken") return reply("", 500);
                 if (mode === "manual" && ["late", "lost", "short"].includes(step())) {
                     const body = page("first").replace("container.innerHTML = await result.text();", `

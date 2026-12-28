@@ -36,22 +36,35 @@ function observe(check) {
 }
 
 async function snapshot(page, expected, section, target, action, end = Date.now() + 13000) {
+    let document = 1;
     do {
         requireValid(!active.block && page.url() === active.address);
-        if (active.loading || active.network) {
-            const check = await page.evaluate(inspect, {});
-            observe(check);
-            requireValid(!active.block && !active.network);
+        if (!expected && document === 1 && active.committed === 2) {
+            document = 2;
+            end = Date.now() + 13000;
+        }
+        const waiting = active.loading || active.network || active.documents !== active.committed;
+        let result;
+        try {
+            result = await page.evaluate(inspect, waiting ? {} : {section, target, action, expected});
+        } catch (error) {
+            // Только первое чтение без кликов. Не повторяем запрос и не
+            // игнорируем ошибки сценария самой страницы.
+            if (expected || document !== 1 || active.documents !== 2 || active.network || active.block ||
+                !/execution context was destroyed/i.test(error.message)) throw error;
             await delay(220);
             continue;
         }
-        const result = await page.evaluate(inspect, {section, target, action, expected});
-        active.absent = result.absent;
         observe(result);
-        if (result.status !== "pending") {
-            requireValid(result.status === "ok" && page.url() === active.address &&
-                (!expected || JSON.stringify(result.profile) === expected));
-            return result;
+        requireValid(!active.block && !active.network);
+        if (!waiting && (expected || active.documents === document)) {
+            active.absent = result.absent;
+            if (result.status !== "pending") {
+                requireValid(result.status === "ok" && page.url() === active.address &&
+                    (!expected || JSON.stringify(result.profile) === expected));
+                active.profileReady = true;
+                return result;
+            }
         }
         await delay(220);
     } while (Date.now() < end);
@@ -183,6 +196,11 @@ async function load(page) {
 }
 
 async function card(page) {
+    const state = active;
+    state.documents = state.committed = 0;
+    page.on("framenavigated", frame => {
+        if (frame === page.mainFrame() && frame.url() === state.address) state.committed = state.documents;
+    });
     try {
         await page.goto(active.address, {waitUntil: "domcontentloaded", timeout: 20000}).catch(error => {
             active.network = true;
