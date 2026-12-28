@@ -28,12 +28,14 @@ module.exports = function inspect({ section, target, action, expected }) {
     if (/доступ\s+(ограничен|запрещ[её]н)/i.test(textParts)) return {status: "denied"};
     if (document.readyState !== "complete") return loading;
     const headers = all(document, ".js-chrono-item-header");
-    if (!headers.length) return loading;
+    if (!headers.length) return {...loading, absent: true};
     if (!headers.every(visible)) return fail;
     const caseNos = shown(document, ".js-case-header-case_num").map(text)
         .filter(s => /^[АA]\d{1,3}-\d{1,10}\/\d{4}$/i.test(s));
     const sameHost = link => link.origin === "https://kad.arbitr.ru";
     const print = shown(document, "a[href]").filter(a => sameHost(a) && /^\/PrintCard\//i.test(a.pathname));
+    if (!caseNos.length) return {...loading, absent: true};
+    if (!print.length) return loading;
     if (new Set(caseNos).size !== 1 || print.length !== 1) return fail;
     const card = print[0].pathname.match(/^\/PrintCard\/([a-f0-9-]{36})\/?$/i)?.[1]?.toLowerCase();
     const groups = headers.map(h => ({
@@ -44,7 +46,8 @@ module.exports = function inspect({ section, target, action, expected }) {
     }));
     const parties = [];
     const table = document.querySelector("#gr_case_partps table.b-case-info");
-    if (!table || !card) return fail;
+    if (!card) return fail;
+    if (!table) return loading;
     for (const cell of all(table, "tbody td")) {
         const role = text(table.tHead?.rows[0]?.cells[cell.cellIndex]);
         for (const item of all(cell, "li .js-rollover")) {
@@ -57,7 +60,7 @@ module.exports = function inspect({ section, target, action, expected }) {
             parties.push({id, role, name});
         }
     }
-    if (!parties.length) return fail;
+    if (!parties.length) return loading;
     const profile = {card, number: caseNos[0], groups, parties};
     if (expected && JSON.stringify(profile) !== expected) return fail;
     const snapshot = {status: "ok", profile};

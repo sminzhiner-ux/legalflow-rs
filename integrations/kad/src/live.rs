@@ -50,6 +50,7 @@ fn browse(request: &Value, path: &Path, home: &Path) -> std::io::Result<String> 
     }
     std::fs::write(path.join("session.cjs"), include_str!("session.cjs"))?;
     std::fs::write(path.join("network.cjs"), include_str!("network.cjs"))?;
+    std::fs::write(path.join("window.cjs"), include_str!("window.cjs"))?;
     std::fs::write(path.join("read.cjs"), include_str!("read.cjs"))?;
     std::fs::write(path.join("prompt.cjs"), include_str!("prompt.cjs"))?;
     std::fs::write(path.join("page.cjs"), include_str!("page.cjs"))?;
@@ -71,6 +72,16 @@ fn browse(request: &Value, path: &Path, home: &Path) -> std::io::Result<String> 
         .env("TMP", home)
         .env("LEGALFLOW_CHROMIUM", program("LEGALFLOW_CHROMIUM")?)
         .env("LEGALFLOW_PLAYWRIGHT", program("LEGALFLOW_PLAYWRIGHT")?);
+    if let Some(mode) = std::env::var_os("LEGALFLOW_KAD_WINDOW")
+        && mode != "0"
+    {
+        node.env("LEGALFLOW_KAD_WINDOW", mode);
+        for key in ["DISPLAY", "XAUTHORITY"] {
+            if let Some(value) = std::env::var_os(key) {
+                node.env(key, value);
+            }
+        }
+    }
     for key in ["PATH", "SystemRoot", "WINDIR", "LEGALFLOW_KAD_ZONES"] {
         if let Some(value) = std::env::var_os(key) {
             node.env(key, value);
@@ -87,6 +98,7 @@ fn restriction(block: &Value) -> Restriction {
     };
     let reason = match block["reason"].as_str() {
         Some("challenge") => "КАД запросил подтверждение",
+        Some("interrupted") => "проверьте срок ожидания после ручного перехода в КАД",
         Some("denied") => "КАД ограничил доступ",
         Some("temporary") => "КАД временно недоступен",
         Some("rate") => "КАД ограничил частоту запросов",
@@ -151,6 +163,8 @@ pub fn read(query: &str, home: &Path) -> Result<Vec<Value>, Failure> {
             return Err(Failure::Confirmation(block));
         }
         Some("network") => return Err(Failure::Unavailable("сайт КАД недоступен")),
+        Some("script") => return Err(Failure::Unavailable("ошибка сценария страницы КАД")),
+        Some("absent") => return Err(Failure::Unavailable("не появилась карточка дела в КАД")),
         Some("incomplete") => {
             return Err(Failure::Unavailable("не удалось проверить всю историю КАД"));
         }

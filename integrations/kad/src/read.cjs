@@ -2,7 +2,9 @@ const copyPrompt = require("./prompt.cjs");
 // Один изолированный профиль на базу. Вкладка с проверкой остаётся в этом процессе.
 const { chromium } = require(process.env.LEGALFLOW_PLAYWRIGHT);
 const { install, restriction, pace, origin } = require("./network.cjs");
+const windowMode = require("./window.cjs");
 const { createHash } = require("node:crypto");
+const fs = require("node:fs");
 const { setTimeout: delay } = require("node:timers/promises");
 const inspect = require("./page.cjs");
 const { events, linkAppointments } = require("./events.cjs");
@@ -14,13 +16,14 @@ let active;
 let retained;
 
 async function connect() {
+    const screen = windowMode.screen();
     const context = await chromium.launchPersistentContext("profile", {
-        executablePath: process.env.LEGALFLOW_CHROMIUM, chromiumSandbox: true, headless: true,
+        executablePath: process.env.LEGALFLOW_CHROMIUM, chromiumSandbox: true, headless: !screen,
         acceptDownloads: false, serviceWorkers: "block", locale: "ru-RU",
-        env: Object.fromEntries(["PATH", "HOME", "TEMP", "TMP", "TMPDIR", "SystemRoot", "WINDIR"]
+        env: Object.fromEntries(["PATH", "HOME", "TEMP", "TMP", "TMPDIR", "SystemRoot", "WINDIR", ...(screen || [])]
             .filter(key => process.env[key]).map(key => [key, process.env[key]]))
     });
-    await install(context, () => active);
+    await install(context, () => active, windowMode.owner(context));
     return context;
 }
 
@@ -32,8 +35,7 @@ function observe(check) {
     }
 }
 
-async function snapshot(page, expected, section, target, action) {
-    const end = Date.now() + 13000;
+async function snapshot(page, expected, section, target, action, end = Date.now() + 13000) {
     do {
         requireValid(!active.block && page.url() === active.address);
         if (active.loading || active.network) {
@@ -44,6 +46,7 @@ async function snapshot(page, expected, section, target, action) {
             continue;
         }
         const result = await page.evaluate(inspect, {section, target, action, expected});
+        active.absent = result.absent;
         observe(result);
         if (result.status !== "pending") {
             requireValid(result.status === "ok" && page.url() === active.address &&
@@ -80,6 +83,47 @@ function profiles(profile) {
     });
 }
 
+// При первом чтении в базе может ещё не быть событий. До перехода дальше
+// запоминаем, сколько страниц уже показал каждый раздел, даже при перезапуске.
+function coverage(profile) {
+    const file = "pages-" + hash(profile.card);
+    let known = {};
+    try {
+        known = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e) { if (e.code !== "ENOENT") throw e; }
+    const ids = new Set(profile.groups.map(group => hash(group.id)));
+    requireValid(Object.keys(known).every(id => ids.has(id)));
+    return (section, result) => {
+        if (!result.pages) return false;
+        const key = hash(section);
+        const minimum = known[key] ?? 1;
+        const last = Math.max(1, ...result.pages);
+        if (last <= minimum) return last === minimum;
+        known[key] = last;
+        const temp = file + "-" + require("node:crypto").randomUUID();
+        fs.writeFileSync(temp, JSON.stringify(known), {flag: "wx", mode: 0o600});
+        fs.renameSync(temp, file);
+        return true;
+    };
+}
+
+async function stablePage(page, expected, section, n, checkPages) {
+    const end = Date.now() + 13000;
+    let previous, repeats = 0;
+    do {
+        const current = await snapshot(page, expected, section, n, "read", end);
+        const digest = hash(current);
+        const enough = checkPages(section, current);
+        repeats = enough && previous === digest ? repeats + 1 : 0;
+        // Сначала могут появиться строки и только затем кнопки. Если уже видели
+        // вторую страницу, ждём её указатель в пределах того же срока.
+        if (repeats >= (current.pages.length ? 1 : 3)) return current;
+        previous = enough ? digest : undefined;
+        await delay(300);
+    } while (Date.now() < end);
+    throw Error("incomplete");
+}
+
 async function load(page) {
     const {profile} = await snapshot(page);
     const expected = JSON.stringify(profile);
@@ -94,31 +138,44 @@ async function load(page) {
     const card = options[index];
     active.checkedCard = card;
     active.stage = "history";
+    const checkPages = coverage(profile);
     const history = [];
+    const ends = [];
+    let implicitEnd = false;
     const zones = active.zones;
     for (const group of groups) {
         await delay(250);
         await snapshot(page, expected, group.id, 1, "expand");
-        let last = 1;
+        let last;
         const seen = new Set();
-        for (let n = 1; n <= last; n++) {
-            const current = await snapshot(page, expected, group.id, n, "read");
-            await delay(300);
-            const check = await snapshot(page, expected, group.id, n, "read");
-            requireValid(hash(current) === hash(check));
-            last = Math.max(last, ...current.pages);
-            requireValid(n === last || current.pages.includes(n + 1));
+        for (let n = 1; ; n++) {
+            const current = await stablePage(page, expected, group.id, n, checkPages);
+            if (!current.pages.length) implicitEnd = true;
+            last ??= Math.max(1, ...current.pages);
+            requireValid((!current.pages.length && last === 1) ||
+                (current.pages.length === last && Math.max(...current.pages) === last));
             const part = events(current.rows, group, selected, zones[group.code], hash);
             for (const row of part) {
                 requireValid(!seen.has(row.id) && history.length < 10000);
                 seen.add(row.id);
                 history.push(row);
             }
-            if (n !== last) await snapshot(page, expected, group.id, n, "next");
+            if (n === last) {
+                ends.push({section: group.id, n, digest: hash(current)});
+                break;
+            }
+            await snapshot(page, expected, group.id, n, "next");
         }
     }
-    await snapshot(page, expected);
-    requireValid(!active.block && !active.network);
+    // Пока читали следующий раздел, в предыдущем могли появиться новые страницы.
+    for (const {section, n, digest} of ends) {
+        const result = await page.evaluate(inspect, {section, target: n, action: "read", expected});
+        observe(result);
+        requireValid(checkPages(section, result) && hash(result) === digest);
+    }
+    requireValid(page.url() === active.address && !active.loading && !active.block && !active.network);
+    // После ошибки сценария отсутствие переключателя не доказывает, что страница единственная.
+    requireValid(!implicitEnd || !active.scriptError);
     linkAppointments(history);
     const sections = groups.map(({id, stage, court}) => ({id, stage, court})).reverse();
     card.kad = {complete: true, events: history, sections};
@@ -138,26 +195,27 @@ async function card(page) {
         // запросы уже запрещены, даём странице показать задание и при
         // первой навигации, и поверх истории. У 503 ищем подтверждение
         // дольше, поскольку только этот ответ разрешает продолжить без владельца.
-        if (active.block) {
-            const end = Date.now() + 2000;
-            while (active.loading && Date.now() < end) await delay(50);
-        }
+        active.finished = true;
+        const waiting = active.loading > 0;
+        await active.settled;
         const until = Date.now() + 2000;
-        if (active.block) await delay(350);
+        if (waiting || active.block) await delay(350);
         for (;;) {
             observe(await page.evaluate(inspect, {}).catch(() => null));
-            if (active.block?.reason !== "temporary" || Date.now() >= until) break;
+            const possiblePrompt = active.block?.reason === "temporary" || (waiting && !active.block);
+            if (!possiblePrompt || Date.now() >= until) break;
             await delay(150);
         }
-        const {block, checkedCard, network} = active;
+        const {block, checkedCard, network, scriptError, absent} = active;
         if (block) return {status: "blocked", block, cards: checkedCard ? [checkedCard] : []};
         if (checkedCard) {
             const error = cause === unclearAppointment ? unclearAppointment.message :
-                network ? "сайт КАД недоступен" : "не удалось проверить всю историю КАД";
+                network ? "сайт КАД недоступен" : scriptError ? "ошибка сценария истории КАД" :
+                    "не удалось проверить всю историю КАД";
             checkedCard.kad = {complete: false, events: [], error};
             return {status: "ok", cards: [checkedCard]};
         }
-        return {status: network ? "network" : "incomplete"};
+        return {status: network ? "network" : scriptError ? "script" : absent ? "absent" : "incomplete"};
     }
 }
 
@@ -225,29 +283,42 @@ async function pdf(page, address, dir) {
 }
 
 async function read(context, input, dir) {
+    const owner = windowMode.owner(context);
+    const block = await owner.resume();
+    if (block) return {status: "blocked", block};
     const page = await context.newPage();
+    await owner.keepOpen();
     const state = active = {...input, page, stage: input.pdf ? "pdf" : "card", loading: 0};
+    let answer;
+    page.on("pageerror", () => { state.scriptError = true; });
     page.on("popup", popup => { state.network = true; void popup.close().catch(() => {}); });
     page.on("dialog", dialog => {
         state.block ??= {stage: state.stage, reason: "unknown"};
         void dialog.dismiss().catch(() => {});
     });
     try {
-        const answer = input.pdf ? await pdf(page, input.pdf, dir) : await card(page);
-        if (state.block?.reason === "challenge") {
-            if (retained) await retained.close().catch(() => {});
-            retained = page;
-        } else if (answer.status === "ok" && retained && !answer.cards?.some(c => c.kad?.complete === false)) {
-            await retained.close().catch(() => {});
-            retained = null;
-        }
-        return answer;
+        answer = input.pdf ? await pdf(page, input.pdf, dir) : await card(page);
     } catch {
-        return state.block ? {status: "blocked", block: state.block} : {status: "network"};
+        answer = {status: "network"};
     } finally {
+        // Новые обращения уже запрещены, но начатый запрос ещё может вернуть срок.
+        state.finished = true;
+        await state.settled;
+        if (state.block) {
+            answer = {status: "blocked", block: state.block, cards: state.checkedCard ? [state.checkedCard] : []};
+        }
         active = null;
-        if (page !== retained) await page.close().catch(() => {});
+        await owner.keepOpen();
+        const challenge = state.block?.reason === "challenge";
+        const complete = answer?.status === "ok" && !answer.cards?.some(c => c.kad?.complete === false);
+        if (challenge || complete) {
+            if (retained) await retained.page.close().catch(() => {});
+            retained = challenge ? {page, block: state.block} : null;
+        }
+        if (!challenge) await page.close().catch(() => {});
+        if (retained && (challenge || !state.block)) await owner.offer(retained);
     }
+    return answer;
 }
 
 module.exports = {connect, read};

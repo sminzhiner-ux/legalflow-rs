@@ -50,13 +50,16 @@ async function remember(file, response, from) {
         {flag: "wx", mode: 0o600});
 }
 
-function restriction(status, headers, stage) {
+function restriction(status, headers, stage, manual = false) {
     let reason = {401: "denied", 403: "denied", 429: "rate"}[status];
 
     const value = headers["retry-after"]?.trim() || "";
     const retry = /^\d+$/.test(value) ? Number(value) :
         Math.ceil((Date.parse(value) - (Date.parse(headers.date) || Date.now())) / 1000);
-    if (status === 503 && Number.isSafeInteger(retry) && retry > 0) reason = "temporary";
+    if (Number.isSafeInteger(retry) && retry > 0) {
+        if (status === 503) reason = "temporary";
+        if (manual) reason ??= "challenge";
+    }
     if (!reason) return;
     return {stage, reason, code: status, retry: Number.isSafeInteger(retry) && retry > 0 ? retry : null};
 }
@@ -67,10 +70,10 @@ async function pace() {
     previous = Date.now();
 }
 
-async function install(context, current) {
+async function install(context, current, owner) {
     await context.routeWebSocket("**/*", socket => socket.close());
     let queue = Promise.resolve();
-    await context.route("**/*", route => {
+    await context.route("**/*", async route => {
         const state = current();
         const request = route.request();
         const url = new URL(request.url());
@@ -79,9 +82,26 @@ async function install(context, current) {
         const read = ["xhr", "fetch"].includes(type);
         const asset = assets.has(type);
         const abort = () => route.abort().catch(() => {});
-        if (!state || state.block || url.origin !== origin || url.username || url.password ||
-            !(top || read || asset) || request.method() !== "GET" ||
-            /\/(?:PdfDocument|PrintCard|Download)\//i.test(url.pathname)) return abort();
+        if (url.origin !== origin || url.username || url.password ||
+            /\/(?:PdfDocument|PrintCard|Download)(?:\/|$)/i.test(url.pathname)) return abort();
+        if (!state) {
+            try {
+                if (type === "document" && await owner.manual(request, async remember => {
+                    await queue;
+                    await pace();
+                    const response = await route.fetch({maxRedirects: 0, timeout: 18000});
+                    try {
+                        const status = response.status();
+                        remember(restriction(status, response.headers(), "card", true));
+                        if (status >= 300 && status < 400) return false;
+                        await route.fulfill({response});
+                        return true;
+                    } finally { await response.dispose(); }
+                })) return;
+            } catch {}
+            return abort();
+        }
+        if (state.finished || state.block || !(top || read || asset) || request.method() !== "GET") return abort();
         try {
             if (request.frame().page() !== state.page) return abort();
         } catch { return abort(); }
@@ -89,20 +109,22 @@ async function install(context, current) {
         async function handle() {
             let response;
             try {
-                if (current() !== state || state.block) return await abort();
+                if (current() !== state || state.finished || state.block) return await abort();
                 const file = folder + "/" + createHash("sha256").update(type + url.href).digest("hex");
                 if (asset) {
                     const hit = cached(file);
                     if (hit) return await route.fulfill(hit);
                 }
                 await pace();
-                if (current() !== state || state.block) return await abort();
+                if (current() !== state || state.finished || state.block) return await abort();
                 const start = Date.now();
                 response = await route.fetch({maxRedirects: 0, timeout: 18000});
                 const status = response.status();
                 if (!asset) {
                     const block = restriction(status, response.headers(), top ? "card" : "history");
-                    if (block) state.block = block;
+                    if (block && state.block && state.block.reason !== "temporary") {
+                        if (block.retry > (state.block.retry || 0)) state.block.retry = block.retry;
+                    } else if (block) state.block = block;
                     if (status >= 300) state.network = true;
                 } else {
                     await remember(file, response, start).catch(() => {});
@@ -118,6 +140,7 @@ async function install(context, current) {
             }
         }
         queue = queue.then(handle, handle);
+        state.settled = queue;
         return queue;
     });
 }
