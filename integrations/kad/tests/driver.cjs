@@ -187,6 +187,10 @@ module.exports = (mode, root) => {
                 }
                 if (path === "ok") return reply("x");
                 if (path === "image") return reply("", 403);
+                if (path === "cold.js" && mode === "manual" && step() === "coldAssets") {
+                    await new Promise(resolve => setTimeout(resolve, 11000));
+                    return reply("/* asset */", 200, {"content-type": "application/javascript"});
+                }
                 if (path === "style.css" || path === "pravocaptcha.js") {
                     count("asset");
                     const ttl = step() === "short" ? 1 : 86400;
@@ -197,6 +201,7 @@ module.exports = (mode, root) => {
                     count("history");
                     if (mode === "manual" && n === "2" && step().startsWith("slow")) {
                         await new Promise(resolve => setTimeout(resolve, 14000));
+                        if (step() === "slowComplete") return reply(history(mode, key, 2));
                         if (step() === "slow200") return reply(history("challenge", key, 2));
                         if (step() === "slow503")
                             return reply(history("challenge", key, 2), 503, {"retry-after": "600"});
@@ -245,6 +250,11 @@ module.exports = (mode, root) => {
                     return reply(body, 200, {"content-type": "text/html; charset=utf-8"});
                 }
                 if (mode === "manual" && step() === "broken") return reply("", 500);
+                if (mode === "manual" && step() === "coldAssets") {
+                    await new Promise(resolve => setTimeout(resolve, 11000));
+                    return reply(page(mode) + '<script src="/cold.js"></script>', 200,
+                        {"content-type": "text/html; charset=utf-8"});
+                }
                 if (mode === "manual" && ["late", "lost", "short", "replace", "all", "class", "number"].includes(step())) {
                     const whole = step() === "all";
                     const body = page("first").replace("container.innerHTML = await result.text();", whole || step() === "replace" ? `

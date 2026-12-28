@@ -6,6 +6,8 @@
 
 ## Что работает сейчас
 
+Временный [координатор наблюдения на NAS](dsm/watch/README.md) обслуживает только существующую установку. Он собирает итоги одного обхода и повтора, а [доставка сводки](dsm/watch/digest.py) проверяет получателя и квитанцию. КАД отвечает за полноту чтения. Расчёт заседаний и учебная служба Rust остаются прежними. Граница переноса описана в [TD-008](TECH_DEBT.md#td-008-координатор-пилота).
+
 | Пакет Rust | За что отвечает | Чего здесь быть не должно |
 | --- | --- | --- |
 | [legalflow](apps/legalflow/src/main.rs) | Запуск, чтение вымышленного JSON, подключение хранилища, [выбор дела и режима](apps/legalflow/src/cases.rs), [обход КАД](apps/legalflow/src/cases/schedule.rs), [пауза и восстановление](apps/legalflow/src/cases/recovery.rs), [выбор уведомления](apps/legalflow/src/notifications/dispatch.rs), [приём почты](apps/legalflow/src/cases/inbox.rs) и [команды Telegram](apps/legalflow/src/cases/bot.rs) и [обмен с API](apps/legalflow/src/telegram/api.rs) | Своей версии правил переноса и отмены |
