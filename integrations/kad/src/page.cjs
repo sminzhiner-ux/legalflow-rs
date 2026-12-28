@@ -107,5 +107,6 @@ module.exports = function inspect({ section, target, action, expected }) {
         rows.push({id: item.dataset.id || "", date: item.dataset.date, kind: text(kind),
             title, details, publication, pdfs});
     }
-    return {...snapshot, rows, pages};
+    const observed = document[Symbol.for("legalflow.pages")]?.(section);
+    return {...snapshot, rows, pages, observed};
 };

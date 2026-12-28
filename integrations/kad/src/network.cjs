@@ -111,9 +111,10 @@ async function install(context, current, owner) {
                     state.network = true;
                     return abort();
                 }
+                if (state.documents === 2) state.replacementEnd = Date.now() + 20000;
             }
         } catch { return abort(); }
-        if (read) state.loading++;
+        if (read || top) state.loading++;
         async function handle() {
             let response;
             try {
@@ -143,7 +144,7 @@ async function install(context, current, owner) {
                 if (!asset) state.network = true;
                 await abort();
             } finally {
-                if (read) state.loading--;
+                if (read || top) state.loading--;
                 if (response) await response.dispose().catch(() => {});
             }
         }

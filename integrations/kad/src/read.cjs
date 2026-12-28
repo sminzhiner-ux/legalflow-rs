@@ -36,28 +36,24 @@ function observe(check) {
 }
 
 async function snapshot(page, expected, section, target, action, end = Date.now() + 13000) {
-    let document = 1;
     do {
         requireValid(!active.block && page.url() === active.address);
-        if (!expected && document === 1 && active.committed === 2) {
-            document = 2;
-            end = Date.now() + 13000;
-        }
-        const waiting = active.loading || active.network || active.documents !== active.committed;
+        const generation = active.committed;
+        const waiting = active.loading || active.network || active.documents !== generation;
         let result;
         try {
             result = await page.evaluate(inspect, waiting ? {} : {section, target, action, expected});
         } catch (error) {
             // Только первое чтение без кликов. Не повторяем запрос и не
             // игнорируем ошибки сценария самой страницы.
-            if (expected || document !== 1 || active.documents !== 2 || active.network || active.block ||
+            if (expected || generation !== 1 || active.documents !== 2 || active.network || active.block ||
                 !/execution context was destroyed/i.test(error.message)) throw error;
             await delay(220);
             continue;
         }
         observe(result);
         requireValid(!active.block && !active.network);
-        if (!waiting && (expected || active.documents === document)) {
+        if (!waiting && active.documents === generation) {
             active.absent = result.absent;
             if (result.status !== "pending") {
                 requireValid(result.status === "ok" && page.url() === active.address &&
@@ -67,7 +63,7 @@ async function snapshot(page, expected, section, target, action, end = Date.now(
             }
         }
         await delay(220);
-    } while (Date.now() < end);
+    } while (Date.now() < (expected ? end : active.replacementEnd ?? end));
     throw Error();
 }
 
@@ -96,6 +92,35 @@ function profiles(profile) {
     });
 }
 
+// Между двумя чтениями сайт может убрать уже показанные кнопки. Учитываем
+// их только как нижнюю границу, без переходов по исчезнувшим элементам.
+function watchPages() {
+    if (window !== window.top) return;
+    const seen = new Map();
+    const selector = ".js-chrono-pagination-pager-item";
+    Object.defineProperty(document, Symbol.for("legalflow.pages"), {
+        value: section => seen.get(section) || 1
+    });
+    new MutationObserver(changes => {
+        for (const change of changes) {
+            if (!change.removedNodes.length) continue;
+            const box = change.target.closest?.(".js-chrono-items-container");
+            const header = box?.previousElementSibling;
+            if (!header?.matches(".js-chrono-item-header")) continue;
+            const id = header.dataset.id?.toLowerCase();
+            if (!/^[a-f0-9-]{36}$/.test(id) || (!seen.has(id) && seen.size >= 100)) continue;
+            for (const node of change.removedNodes) {
+                if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                const buttons = node.matches(selector) ? [node] : node.querySelectorAll(selector);
+                for (const button of buttons) {
+                    const n = Number(button.dataset.page_num);
+                    if (Number.isSafeInteger(n) && n <= 100 && n > (seen.get(id) || 1)) seen.set(id, n);
+                }
+            }
+        }
+    }).observe(document, {childList: true, subtree: true});
+}
+
 // При первом чтении в базе может ещё не быть событий. До перехода дальше
 // запоминаем, сколько страниц уже показал каждый раздел, даже при перезапуске.
 function coverage(profile) {
@@ -111,12 +136,13 @@ function coverage(profile) {
         const key = hash(section);
         const minimum = known[key] ?? 1;
         const last = Math.max(1, ...result.pages);
-        if (last <= minimum) return last === minimum;
-        known[key] = last;
+        const observed = Math.max(last, result.observed || 1);
+        if (observed <= minimum) return last === minimum;
+        known[key] = observed;
         const temp = file + "-" + require("node:crypto").randomUUID();
         fs.writeFileSync(temp, JSON.stringify(known), {flag: "wx", mode: 0o600});
         fs.renameSync(temp, file);
-        return true;
+        return last === observed;
     };
 }
 
@@ -199,9 +225,14 @@ async function card(page) {
     const state = active;
     state.documents = state.committed = 0;
     page.on("framenavigated", frame => {
-        if (frame === page.mainFrame() && frame.url() === state.address) state.committed = state.documents;
+        if (frame !== page.mainFrame() || frame.url() !== state.address || state.committed === state.documents)
+            return;
+        state.committed = state.documents;
+        // Срок ожидания загрузки меняем на срок сверки только один раз.
+        if (state.committed === 2) state.replacementEnd = Date.now() + 13000;
     });
     try {
+        await page.addInitScript(watchPages);
         await page.goto(active.address, {waitUntil: "domcontentloaded", timeout: 20000}).catch(error => {
             active.network = true;
             throw error;

@@ -52,6 +52,10 @@ async function check() {
     try {
         const other = await context.newPage();
         await other.setContent("<p>Другая вкладка</p>");
+        assert.equal((await replaceDuringRead("short")).cards[0].kad.complete, false);
+        const moved = (await replaceDuringRead("moved")).cards[0].kad;
+        assert.ok(moved.complete && moved.sections.length === 2 && moved.events.length === 4);
+        assert.ok(moved.events.some(event => event.hearing?.decision.local === "2030-01-30T11:00:00"));
         step("late");
         const late = (await read()).cards[0].kad;
         assert.ok(late.complete && late.events.length === 2);
@@ -80,22 +84,30 @@ async function check() {
         // старый вызов. Второй документ приходит с того же адреса.
         async function replaceDuringRead(...steps) {
             step("opening");
+            fs.writeFileSync("requests", "");
             context.once("page", page => {
                 const evaluate = page.evaluate.bind(page);
                 page.evaluate = async (...args) => {
                     if (!steps.length) return evaluate(...args);
                     step(steps.shift());
                     return evaluate(() => new Promise(resolve => {
-                        setTimeout(() => resolve({status: "incomplete"}), 5000);
+                        setTimeout(() => resolve({status: "incomplete"}), 22000);
                         location.reload();
                     }));
                 };
             });
             const answer = await read();
             assert.equal(steps.length, 0);
+            assert.equal(fs.readFileSync("requests", "utf8"), "card\ncard\n");
+            fs.unlinkSync("requests");
             return answer;
         }
         assert.deepEqual(await replaceDuringRead("done"), result);
+        assert.equal((await replaceDuringRead("delayed")).block.reason, "challenge");
+        assert.ok(context.pages().some(page => page.url() === input.address));
+        const limited = await replaceDuringRead("limited");
+        assert.equal(limited.block.reason, "rate");
+        assert.equal(limited.block.retry, 600);
         assert.equal((await replaceDuringRead("first")).block.reason, "challenge");
         assert.equal((await replaceDuringRead("broken")).status, "network");
         assert.equal((await replaceDuringRead("opening", "done")).status, "network");
