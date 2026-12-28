@@ -104,8 +104,17 @@ async function install(context, current, owner) {
         if (state.finished || state.block || !(top || read || asset) || request.method() !== "GET") return abort();
         try {
             if (request.frame().page() !== state.page) return abort();
+            if (top && request.frame() === state.page.mainFrame()) {
+                // До появления номера сайт может заменить начальный документ.
+                // После сверки реквизитов нельзя смешивать две истории.
+                if (state.profileReady || ++state.documents > 2) {
+                    state.network = true;
+                    return abort();
+                }
+                if (state.documents === 2) state.replacementEnd = Date.now() + 20000;
+            }
         } catch { return abort(); }
-        if (read) state.loading++;
+        if (read || top) state.loading++;
         async function handle() {
             let response;
             try {
@@ -135,7 +144,7 @@ async function install(context, current, owner) {
                 if (!asset) state.network = true;
                 await abort();
             } finally {
-                if (read) state.loading--;
+                if (read || top) state.loading--;
                 if (response) await response.dispose().catch(() => {});
             }
         }

@@ -211,7 +211,8 @@ module.exports = (mode, root) => {
                         "date": "Tue, 15 Jan 2030 09:00:00 GMT", "retry-after": "Tue, 15 Jan 2030 09:10:00 GMT"
                     });
                     const status = n === "2" && mode === "limit" ? 429 : 200;
-                    const variant = rounds && current.endsWith("103") ? "pdf" : mode;
+                    const variant = mode === "manual" && step() === "moved" ? "moved" :
+                        rounds && current.endsWith("103") ? "pdf" : mode;
                     let body = history(variant, key, Number(n));
                     if (variant === "pdf" && rounds) {
                         body = body.replace(id, current);
@@ -229,11 +230,33 @@ module.exports = (mode, root) => {
                 if (path !== "Card" || (!rounds && key !== id && url.search !== "?number=A00-001/2030")) throw Error();
                 current = rounds ? key : id;
                 count("card");
+                if (mode === "manual" && fs.existsSync(join(root, "requests")))
+                    fs.appendFileSync(join(root, "requests"), "card\n");
+                if (mode === "manual" && step() === "opening")
+                    return reply("<!doctype html><body></body>", 200, {"content-type": "text/html"});
+                if (mode === "manual" && step() === "limited") return reply("", 429, {"retry-after": "600"});
+                if (mode === "manual" && step() === "denied") return reply("", 403);
+                if (mode === "manual" && ["delayed", "moved"].includes(step())) {
+                    await new Promise(resolve => setTimeout(resolve, 14000));
+                    const body = step() === "moved" ? page("moved") :
+                        `<!doctype html><body><script>setTimeout(() => {
+                            document.body.textContent = "Введите текст с картинки";
+                        }, 800)</script>`;
+                    return reply(body, 200, {"content-type": "text/html; charset=utf-8"});
+                }
                 if (mode === "manual" && step() === "broken") return reply("", 500);
-                if (mode === "manual" && ["late", "lost", "short"].includes(step())) {
-                    const body = page("first").replace("container.innerHTML = await result.text();", `
+                if (mode === "manual" && ["late", "lost", "short", "replace", "all", "class", "number"].includes(step())) {
+                    const whole = step() === "all";
+                    const body = page("first").replace("container.innerHTML = await result.text();", whole || step() === "replace" ? `
+                        container.innerHTML = await result.text();
+                        const old = ${whole ? "container.parentElement" : "container"};
+                        const copy = old.cloneNode(true);
+                        copy.querySelectorAll('[data-page_num]').forEach(button => button.remove());
+                        ${whole ? "old.replaceChildren(...copy.childNodes);" : "old.replaceWith(copy);"}` : `
                         container.innerHTML = await result.text();
                         const pager = [...container.querySelectorAll('[data-page_num]')];
+                        ${step() === "class" ? "pager.forEach(b => b.removeAttribute('class'));" : ""}
+                        ${step() === "number" ? "pager.forEach(b => b.removeAttribute('data-page_num'));" : ""}
                         pager.forEach(item => item.remove());
                         ${step() === "late" ? "setTimeout(() => container.append(...pager), 450);" :
                             step() === "lost" ? "if (pager.length) throw Error('sample');" : ""}`);

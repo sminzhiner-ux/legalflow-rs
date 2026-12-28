@@ -24,7 +24,7 @@ async function check() {
     process.env.DISPLAY = display;
     let context = await reader.connect();
     const read = () => reader.read(context, input, dir);
-    const step = name => fs.writeFileSync("step", name);
+    const step = name => fs.writeFileSync(path.join(dir, "step"), name);
     async function challenge() {
         assert.equal((await read()).block.reason, "challenge");
         const tab = context.pages().find(page => page.url() === input.address);
@@ -52,6 +52,20 @@ async function check() {
     try {
         const other = await context.newPage();
         await other.setContent("<p>Другая вкладка</p>");
+        async function cold(name) {
+            // Проверяем каждый вариант без знания о страницах из других примеров.
+            process.chdir(fs.mkdtempSync(path.join(dir, "cold-")));
+            try { return (await replaceDuringRead(name)).cards[0].kad; }
+            finally { process.chdir(dir); }
+        }
+        assert.equal((await cold("short")).complete, false);
+        assert.equal((await cold("replace")).complete, false);
+        assert.equal((await cold("all")).complete, false);
+        assert.equal((await cold("class")).complete, false);
+        assert.equal((await cold("number")).complete, false);
+        const moved = await cold("moved");
+        assert.ok(moved.complete && moved.sections.length === 2 && moved.events.length === 4);
+        assert.ok(moved.events.some(event => event.hearing?.decision.local === "2030-01-30T11:00:00"));
         step("late");
         const late = (await read()).cards[0].kad;
         assert.ok(late.complete && late.events.length === 2);
@@ -75,6 +89,41 @@ async function check() {
         assert.equal(result.cards[0].kad.events.length, 3);
         assert.equal(result.cards[0].kad.sections.length, 2);
         assert.ok(tab.isClosed() && !other.isClosed());
+        assert.deepEqual(await read(), result);
+        // Сайт меняет документ ровно во время чтения. Chromium сам прерывает
+        // старый вызов. Второй документ приходит с того же адреса.
+        async function replaceDuringRead(...steps) {
+            step("opening");
+            const requests = path.join(dir, "requests");
+            fs.writeFileSync(requests, "");
+            context.once("page", page => {
+                const evaluate = page.evaluate.bind(page);
+                page.evaluate = async (...args) => {
+                    if (!steps.length) return evaluate(...args);
+                    step(steps.shift());
+                    return evaluate(() => new Promise(resolve => {
+                        setTimeout(() => resolve({status: "incomplete"}), 22000);
+                        location.reload();
+                    }));
+                };
+            });
+            const answer = await read();
+            assert.equal(steps.length, 0);
+            assert.equal(fs.readFileSync(requests, "utf8"), "card\ncard\n");
+            fs.unlinkSync(requests);
+            return answer;
+        }
+        assert.deepEqual(await replaceDuringRead("done"), result);
+        assert.equal((await replaceDuringRead("delayed")).block.reason, "challenge");
+        assert.ok(context.pages().some(page => page.url() === input.address));
+        const limited = await replaceDuringRead("limited");
+        assert.equal(limited.block.reason, "rate");
+        assert.equal(limited.block.retry, 600);
+        assert.equal((await replaceDuringRead("denied")).block.reason, "denied");
+        assert.equal((await replaceDuringRead("first")).block.reason, "challenge");
+        assert.equal((await replaceDuringRead("broken")).status, "network");
+        assert.equal((await replaceDuringRead("opening", "done")).status, "network");
+        step("done");
         assert.deepEqual(await read(), result);
         step("lost");
         const lost = (await read()).cards[0].kad;

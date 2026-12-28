@@ -38,23 +38,32 @@ function observe(check) {
 async function snapshot(page, expected, section, target, action, end = Date.now() + 13000) {
     do {
         requireValid(!active.block && page.url() === active.address);
-        if (active.loading || active.network) {
-            const check = await page.evaluate(inspect, {});
-            observe(check);
-            requireValid(!active.block && !active.network);
+        const generation = active.committed;
+        const waiting = active.loading || active.network || active.documents !== generation;
+        let result;
+        try {
+            result = await page.evaluate(inspect, waiting ? {} : {section, target, action, expected});
+        } catch (error) {
+            // Только первое чтение без кликов. Не повторяем запрос и не
+            // игнорируем ошибки сценария самой страницы.
+            if (expected || generation !== 1 || active.documents !== 2 || active.network || active.block ||
+                !/execution context was destroyed/i.test(error.message)) throw error;
             await delay(220);
             continue;
         }
-        const result = await page.evaluate(inspect, {section, target, action, expected});
-        active.absent = result.absent;
         observe(result);
-        if (result.status !== "pending") {
-            requireValid(result.status === "ok" && page.url() === active.address &&
-                (!expected || JSON.stringify(result.profile) === expected));
-            return result;
+        requireValid(!active.block && !active.network);
+        if (!waiting && active.documents === generation) {
+            active.absent = result.absent;
+            if (result.status !== "pending") {
+                requireValid(result.status === "ok" && page.url() === active.address &&
+                    (!expected || JSON.stringify(result.profile) === expected));
+                active.profileReady = true;
+                return result;
+            }
         }
         await delay(220);
-    } while (Date.now() < end);
+    } while (Date.now() < (expected ? end : active.replacementEnd ?? end));
     throw Error();
 }
 
@@ -83,6 +92,61 @@ function profiles(profile) {
     });
 }
 
+// Между двумя чтениями сайт может убрать уже показанные кнопки. Учитываем
+// их только как нижнюю границу, без переходов по исчезнувшим элементам.
+function watchPages() {
+    if (window !== window.top) return;
+    const seen = new Map();
+    let unassigned = false;
+    const selector = ".js-chrono-pagination-pager-item";
+    Object.defineProperty(document, Symbol.for("legalflow.pages"), {
+        value: section => unassigned ? null : seen.get(section) || 1
+    });
+    new MutationObserver(changes => {
+        for (const change of changes) {
+            if (change.type === "attributes") {
+                // К моменту обработки удалённый узел уже мог потерять класс
+                // кнопки или номер. Его прежнее положение не угадываем.
+                const wasButton = change.attributeName === "class" &&
+                    change.oldValue?.split(/\s+/).includes(selector.slice(1));
+                const lostNumber = change.attributeName === "data-page_num" &&
+                    Number(change.oldValue) > 1 &&
+                    !(Number(change.target.dataset.page_num) >= Number(change.oldValue));
+                if ((wasButton && !change.target.matches(selector)) ||
+                    (lostNumber && change.target.matches(selector))) {
+                    unassigned = true;
+                    return;
+                }
+                continue;
+            }
+            const sibling = change.previousSibling;
+            let previous = sibling?.nodeType === Node.ELEMENT_NODE ? sibling : sibling?.previousElementSibling;
+            for (const node of change.removedNodes) {
+                if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                const buttons = node.matches(selector) ? [node] : node.querySelectorAll(selector);
+                for (const button of buttons) {
+                    const n = Number(button.dataset.page_num);
+                    if (n === 1) continue;
+                    const box = button.closest(".js-chrono-items-container") ||
+                        change.target.closest?.(".js-chrono-items-container");
+                    // Заголовок могли удалить вместе с разделом в той же операции.
+                    const header = box === node ? previous : box?.previousElementSibling;
+                    const id = header?.matches(".js-chrono-item-header") && header.dataset.id?.toLowerCase();
+                    if (!/^[a-f0-9-]{36}$/.test(id) || (!seen.has(id) && seen.size >= 100) ||
+                        !Number.isSafeInteger(n) || n < 2 || n > 100) {
+                        unassigned = true;
+                        return;
+                    }
+                    if (n > (seen.get(id) || 1)) seen.set(id, n);
+                }
+                previous = node;
+            }
+        }
+    }).observe(document, {
+        childList: true, subtree: true, attributeOldValue: true, attributeFilter: ["class", "data-page_num"]
+    });
+}
+
 // При первом чтении в базе может ещё не быть событий. До перехода дальше
 // запоминаем, сколько страниц уже показал каждый раздел, даже при перезапуске.
 function coverage(profile) {
@@ -98,12 +162,13 @@ function coverage(profile) {
         const key = hash(section);
         const minimum = known[key] ?? 1;
         const last = Math.max(1, ...result.pages);
-        if (last <= minimum) return last === minimum;
-        known[key] = last;
+        const observed = Math.max(last, result.observed || 1);
+        if (observed <= minimum) return last === minimum;
+        known[key] = observed;
         const temp = file + "-" + require("node:crypto").randomUUID();
         fs.writeFileSync(temp, JSON.stringify(known), {flag: "wx", mode: 0o600});
         fs.renameSync(temp, file);
-        return true;
+        return last === observed;
     };
 }
 
@@ -183,7 +248,17 @@ async function load(page) {
 }
 
 async function card(page) {
+    const state = active;
+    state.documents = state.committed = 0;
+    page.on("framenavigated", frame => {
+        if (frame !== page.mainFrame() || frame.url() !== state.address || state.committed === state.documents)
+            return;
+        state.committed = state.documents;
+        // Срок ожидания загрузки меняем на срок сверки только один раз.
+        if (state.committed === 2) state.replacementEnd = Date.now() + 13000;
+    });
     try {
+        await page.addInitScript(watchPages);
         await page.goto(active.address, {waitUntil: "domcontentloaded", timeout: 20000}).catch(error => {
             active.network = true;
             throw error;
