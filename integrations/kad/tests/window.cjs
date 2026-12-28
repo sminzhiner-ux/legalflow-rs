@@ -52,6 +52,12 @@ async function check() {
     try {
         const other = await context.newPage();
         await other.setContent("<p>Другая вкладка</p>");
+        step("late");
+        const late = (await read()).cards[0].kad;
+        assert.ok(!late.complete || late.events.length === 2);
+        step("short");
+        assert.equal((await read()).cards[0].kad.complete, false);
+        step("first");
         await (await challenge()).close();
         const tab = await challenge();
         step("broken");
@@ -69,21 +75,27 @@ async function check() {
         assert.equal(result.cards[0].kad.sections.length, 2);
         assert.ok(tab.isClosed() && !other.isClosed());
         assert.deepEqual(await read(), result);
-        step("late");
-        const late = (await read()).cards[0].kad;
-        assert.ok(!late.complete || late.events.length === 3);
         step("lost");
         const lost = (await read()).cards[0].kad;
         assert.equal(lost.complete, false);
         assert.match(lost.error, /сценария/);
         step("second");
         await challenge();
+        step("done");
+        await read(); // ответ потерян до приёма приложением
         await context.close();
         context = await reader.connect();
         step("short");
         assert.equal((await read()).cards[0].kad.complete, false);
         step("done");
         assert.deepEqual(await read(), result);
+        step("first");
+        const originalTab = await challenge();
+        step("slow");
+        const delayed = await read();
+        assert.equal(delayed.block.reason, "rate");
+        assert.equal(delayed.block.retry, 600);
+        assert.ok(!originalTab.isClosed());
         step("rate");
         await confirm(await challenge(), true);
         await context.close();

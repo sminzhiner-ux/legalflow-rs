@@ -101,7 +101,7 @@ async function install(context, current, owner) {
             } catch {}
             return abort();
         }
-        if (state.block || !(top || read || asset) || request.method() !== "GET") return abort();
+        if (state.finished || state.block || !(top || read || asset) || request.method() !== "GET") return abort();
         try {
             if (request.frame().page() !== state.page) return abort();
         } catch { return abort(); }
@@ -109,14 +109,14 @@ async function install(context, current, owner) {
         async function handle() {
             let response;
             try {
-                if (current() !== state || state.block) return await abort();
+                if (current() !== state || state.finished || state.block) return await abort();
                 const file = folder + "/" + createHash("sha256").update(type + url.href).digest("hex");
                 if (asset) {
                     const hit = cached(file);
                     if (hit) return await route.fulfill(hit);
                 }
                 await pace();
-                if (current() !== state || state.block) return await abort();
+                if (current() !== state || state.finished || state.block) return await abort();
                 const start = Date.now();
                 response = await route.fetch({maxRedirects: 0, timeout: 18000});
                 const status = response.status();

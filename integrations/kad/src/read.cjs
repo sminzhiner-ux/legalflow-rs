@@ -94,20 +94,17 @@ function coverage(profile) {
     } catch (e) { if (e.code !== "ENOENT") throw e; }
     const ids = new Set(profile.groups.map(group => hash(group.id)));
     requireValid(Object.keys(known).every(id => ids.has(id)));
-    return {
-        check(group, last) {
-            const key = hash(group.id);
-            const minimum = known[key] ?? 1;
-            requireValid(last >= minimum);
-            if (last === minimum) return;
-            known[key] = last;
-            const temp = file + "-next";
-            fs.writeFileSync(temp, JSON.stringify(known), {mode: 0o600});
-            fs.renameSync(temp, file);
-        },
-        finish() {
-            if (Object.keys(known).length) fs.unlinkSync(file);
-        }
+    return (section, result) => {
+        if (!result.pages) return;
+        const key = hash(section);
+        const minimum = known[key] ?? 1;
+        const last = Math.max(1, ...result.pages);
+        requireValid(last >= minimum);
+        if (last === minimum) return;
+        known[key] = last;
+        const temp = file + "-" + require("node:crypto").randomUUID();
+        fs.writeFileSync(temp, JSON.stringify(known), {flag: "wx", mode: 0o600});
+        fs.renameSync(temp, file);
     };
 }
 
@@ -125,7 +122,7 @@ async function load(page) {
     const card = options[index];
     active.checkedCard = card;
     active.stage = "history";
-    const pages = coverage(profile);
+    const checkPages = coverage(profile);
     const history = [];
     const ends = [];
     let implicitEnd = false;
@@ -137,14 +134,20 @@ async function load(page) {
         const seen = new Set();
         for (let n = 1; ; n++) {
             const current = await snapshot(page, expected, group.id, n, "read");
-            await delay(300);
-            const check = await snapshot(page, expected, group.id, n, "read");
-            requireValid(hash(current) === hash(check));
+            checkPages(group.id, current);
+            const digest = hash(current);
+            // При отсутствии явного конца наблюдаем ещё две отрисовки:
+            // переключатель может появиться отдельно от самих строк.
+            for (let i = 0; i < (current.pages.length ? 1 : 3); i++) {
+                await delay(300);
+                const check = await snapshot(page, expected, group.id, n, "read");
+                checkPages(group.id, check);
+                requireValid(digest === hash(check));
+            }
             if (!current.pages.length) implicitEnd = true;
             last ??= Math.max(1, ...current.pages);
             requireValid((!current.pages.length && last === 1) ||
                 (current.pages.length === last && Math.max(...current.pages) === last));
-            if (n === 1) pages.check(group, last);
             const part = events(current.rows, group, selected, zones[group.code], hash);
             for (const row of part) {
                 requireValid(!seen.has(row.id) && history.length < 10000);
@@ -152,7 +155,7 @@ async function load(page) {
                 history.push(row);
             }
             if (n === last) {
-                ends.push({section: group.id, n, digest: hash(check)});
+                ends.push({section: group.id, n, digest});
                 break;
             }
             await snapshot(page, expected, group.id, n, "next");
@@ -162,6 +165,7 @@ async function load(page) {
     for (const {section, n, digest} of ends) {
         const result = await page.evaluate(inspect, {section, target: n, action: "read", expected});
         observe(result);
+        checkPages(section, result);
         requireValid(hash(result) === digest);
     }
     requireValid(page.url() === active.address && !active.loading && !active.block && !active.network);
@@ -170,7 +174,6 @@ async function load(page) {
     linkAppointments(history);
     const sections = groups.map(({id, stage, court}) => ({id, stage, court})).reverse();
     card.kad = {complete: true, events: history, sections};
-    pages.finish();
     return [card];
 }
 
@@ -290,11 +293,13 @@ async function read(context, input, dir) {
     });
     try {
         answer = input.pdf ? await pdf(page, input.pdf, dir) : await card(page);
-        return answer;
     } catch {
-        return state.block ? {status: "blocked", block: state.block} : {status: "network"};
+        answer = {status: "network"};
     } finally {
-        if (state.block && windowMode.screen()) await state.settled;
+        // Новые обращения уже запрещены, но начатый запрос ещё может вернуть срок.
+        state.finished = true;
+        if (windowMode.screen()) await state.settled;
+        if (state.block && answer?.status !== "blocked") answer = {status: "blocked", block: state.block};
         active = null;
         await owner.keepOpen();
         const challenge = state.block?.reason === "challenge";
@@ -306,6 +311,7 @@ async function read(context, input, dir) {
         if (!challenge) await page.close().catch(() => {});
         if (retained && (challenge || !state.block)) await owner.offer(retained);
     }
+    return answer;
 }
 
 module.exports = {connect, read};

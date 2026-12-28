@@ -192,6 +192,10 @@ module.exports = (mode, root) => {
                 }
                 if (path === "history") {
                     count("history");
+                    if (mode === "manual" && n === "2" && step() === "slow") {
+                        await new Promise(resolve => setTimeout(resolve, 14000));
+                        return reply("", 429, {"retry-after": "600"});
+                    }
                     if (mode === "manual" && n === "2" && step() === "second")
                         return reply(history("challenge", key, 2));
                     if (n === "2" && mode === "temporary_prompt")
@@ -227,9 +231,11 @@ module.exports = (mode, root) => {
                         pager.forEach(item => item.remove());
                         ${step() === "late" ? "setTimeout(() => container.append(...pager), 450);" :
                             step() === "lost" ? "if (pager.length) throw Error('sample');" : ""}`);
-                    return reply(body, 200, {"content-type": "text/html; charset=utf-8"});
+                    const single = "<script>document.querySelectorAll('.js-chrono-item-header')[1].remove()</script>";
+                    return reply(step() === "late" ? body + single : body, 200,
+                        {"content-type": "text/html; charset=utf-8"});
                 }
-                if (mode === "manual" && !["done", "second"].includes(step())) {
+                if (mode === "manual" && !["done", "second", "slow"].includes(step())) {
                     return reply(`<!doctype html><meta charset="utf-8">
                         <form id="captcha" action="/confirm"><p>Подтвердите, что вы не робот</p>
                         <button>Продолжить</button></form>`, 200, {"content-type": "text/html"});
