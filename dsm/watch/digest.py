@@ -22,7 +22,7 @@ def render(m, turn, scope, progress):
     elif "history" in turn:
         lines.append("На конец этого обхода оставались пропуски.")
     elif turn.get("paused"):
-        lines.append("Проверка остановлена. Подтвердите доступ к КАД.")
+        lines.append("Проверка остановлена. Подтвердите доступ к КАД и дайте команду продолжить.")
     elif turn.get("interrupted"):
         lines.append("Обход прерван. Сверьте дела вручную.")
     elif turn.get("due"):
@@ -118,15 +118,21 @@ def transmit(m, hist, turn):
 
 def deliver(m, hist):
     current = hist.get("digest", {})
-    older = hist.get("unfinished", [])
-    failed = False
-    for turn in [current, *older]:
-        if not turn.get("pending"):
-            continue
+    older = [t for t in hist.get("unfinished", []) if t["pending"]]
+    hist["unfinished"] = older
+    # За такт одна передача. После долгого простоя даём очереди новых
+    # событий и почте отработать между попытками исправить старые итоги.
+    turn = current if current.get("pending") and not current.get("uncertain") else None
+    if turn is None:
+        for i, item in enumerate(older):
+            if not item.get("uncertain"):
+                turn = older.pop(i)
+                older.append(turn)
+                break
+    if turn:
         try:
             transmit(m, hist, turn)
-        except Exception:
-            failed = True
-    hist["unfinished"] = [t for t in older if t["pending"]]
-    if failed:
+        except Exception as error:
+            raise RuntimeError("Сверьте состояние доставки сводки") from error
+    if current.get("uncertain") or any(item.get("uncertain") for item in older):
         raise RuntimeError("Сверьте состояние доставки сводки")

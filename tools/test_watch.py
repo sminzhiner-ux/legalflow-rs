@@ -224,6 +224,7 @@ class Watch(unittest.TestCase):
             self.complete({"14": "pause"}, retry=True)
         body = edit.call_args.args[-1]
         self.assertIn("Подтвердите", body)
+        self.assertIn("команду продолжить", body)
         self.assertNotIn("Д-012", body)
         self.assertIn("Д-014", body)
         self.assertNotIn("gap_due", self.hist)
@@ -238,6 +239,15 @@ class Watch(unittest.TestCase):
         self.restart()
         self.assertTrue(self.hist["unfinished"][0]["uncertain"])
         self.assertEqual(self.m.texts, [])
+
+    def test_new_summary_first_then_one_old_per_tick(self):
+        turns = [dict(pending=True, start=i) for i in range(3)]
+        hist = dict(digest=turns[2], unfinished=turns[:2])
+        with patch.object(digest, "transmit", side_effect=lambda m, h, t: t.update(pending=False)) as send:
+            for expected in (2, 0, 1):
+                digest.deliver(self.m, hist)
+                send.assert_called_once_with(self.m, hist, turns[expected])
+                send.reset_mock()
 
     def test_previous_edit_after_new_full_round(self):
         self.first()
