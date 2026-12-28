@@ -267,7 +267,7 @@ def run(m, digest):
                     issue("Календарь", True)
             try:
                 digest.deliver(m, hist)
-                issue("Сводка КАД", False)
+                issue("Сводка КАД", bool(hist.get("unfinished")))
             except Exception:
                 issue("Сводка КАД", True)
         hist.update(heartbeat=m.stamp(), due=due, paused=paused)

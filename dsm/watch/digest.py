@@ -113,6 +113,7 @@ def transmit(m, hist, turn):
             turn.pop("uncertain")
         turn["delivered"] = digest
     turn["pending"] = False
+    hist["unfinished"] = [item for item in hist.get("unfinished", []) if item["pending"]]
     m.save(state, hist)
 
 

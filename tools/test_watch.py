@@ -261,6 +261,8 @@ class Watch(unittest.TestCase):
         self.assertIn("Д-014", edit.call_args.args[-1])
         self.assertNotIn("Д-012", edit.call_args.args[-1])
         self.assertEqual(self.hist["unfinished"], [])
+        self.restart()
+        self.assertEqual(self.hist["unfinished"], [])
 
     def test_move_and_changed_hearing(self):
         m = self.m
