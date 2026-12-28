@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-RETRY = {"network", "history", "missing", "script"}
+RETRY = {"network", "history", "missing", "script", "skipped"}
 
 
 def compare(m, uid, number, data, previous):
@@ -26,15 +26,37 @@ def compare(m, uid, number, data, previous):
     for event in events:
         was = old.get(event["id"], {}).get("hearing")
         now = event.get("hearing") or {}
-        if was and any(was.get(key) != now.get(key) for key in ("id", "order", "fingerprint")):
+        if was and any(was.get(key) != now.get(key) for key in ("id", "order", "fingerprint", "decision")):
             return "hearing", []
     known = {m.ekey(e) for e in old.values()}
     return "verified", [e for e in events if m.ekey(e) not in known]
 
 
-def event_notice(m, uid, number, event):
+def last_slot(events, hid):
+    chain = [e["hearing"] for e in events if (e.get("hearing") or {}).get("id") == hid]
+    if not chain:
+        return None
+    order = max(h["order"] for h in chain)
+    latest = [h for h in chain if h["order"] == order]
+    if len(latest) == 1 and not latest[0].get("note") and latest[0]["decision"]["kind"] == "scheduled":
+        return latest[0]
+
+
+def court_time(h):
+    d = h["decision"]
+    day, hour = d["local"].split("T")
+    return ".".join(reversed(day.split("-"))) + " " + hour[:5] + " по времени суда (" + d["zone"] + ")"
+
+
+def event_notice(m, uid, number, event, before, data):
     note = f"КАД · {number}\n{m.title(event)}\n"
     hearing = event.get("hearing")
+    if hearing and last_slot(data["events"], hearing["id"]) == hearing:
+        old = last_slot(before["events"], hearing["id"]) if before else None
+        if old and old["order"] < hearing["order"] and court_time(old) != court_time(hearing):
+            room = hearing["decision"].get("room")
+            note += f"Ранее в КАД - {court_time(old)}.\nСейчас - {court_time(hearing)}"
+            note += (", " + room if room else "") + ".\n"
     if hearing and hearing["decision"]["kind"] == "unclear":
         note += "Дату нужно сверить с актом. Календарь не изменён.\n"
     if hearing and hearing["decision"]["kind"] == "cancelled":
@@ -57,9 +79,13 @@ def accept(m, folder, progress, uid, number):
         status, events = compare(m, uid, number, data, before)
         if status == "verified":
             for event in events:
-                event_notice(m, uid, number, event)
+                event_notice(m, uid, number, event, before, data)
             row.update(last=folder.name, success=data["checked"], count=len(data["events"]),
                        sections=data["sections"])
+    if status == "hearing":
+        m.emit(f"conflict/{uid}/{row.get('last', 'first')}",
+               f"КАД · {number}\nСведения о заседании изменились. Сверьте дату с актом. "
+               "Прежняя история сохранена.\n" + m.url(uid))
     if status == "pause":
         m.emit("pause/" + folder.name,
                f"КАД приостановил проверку. Требуется подтверждение владельца по делу {number}. "
@@ -71,7 +97,14 @@ def accept(m, folder, progress, uid, number):
 def begin(m, hist, slot, now, retry):
     if not retry:
         cfg = m.control()
-        hist["digest"] = dict(start=now, owner=cfg["owner"], since=cfg["since"],
+        prior = hist.get("digest", {})
+        if prior.get("pending") or prior.get("due") or prior.get("uncertain"):
+            prior["history"] = {uid: {k: v for k, v in item.items() if k in ("status", "success")}
+                                for uid, item in m.read(m.W / "progress.json").items()
+                                if uid in prior["cases"]}
+            prior.update(pending=True)
+            hist.setdefault("unfinished", []).append(prior)
+        hist["digest"] = dict(start=now, owner=cfg["owner"], since=cfg["since"], bot_sha=cfg["bot_sha"],
                               cases={uid: c["number"] for uid, c in cfg["portfolio"].items()})
     hist["digest"].pop("due", None)
     hist.pop("gap_due", None)
@@ -79,7 +112,7 @@ def begin(m, hist, slot, now, retry):
     m.save(m.W / "monitor.json", hist)
 
 
-def collect(m, hist, folder):
+def collect(m, hist, folder, final=False):
     turn = hist["digest"]
     scope = m.control()["portfolio"]
     path = m.W / "progress.json"
@@ -90,7 +123,10 @@ def collect(m, hist, folder):
     for uid, number, _ in plan:
         if uid in scope and number == scope[uid]["number"] == turn["cases"].get(uid):
             attempt = progress.get(uid, {}).get("attempt")
-            rows[accept(m, folder, progress, uid, number)] += 1
+            status = accept(m, folder, progress, uid, number)
+            rows[status] += 1
+            if status == "skipped" and final:
+                progress.setdefault(uid, {}).update(status="skipped", attempt=m.stamp())
             changed |= attempt != progress.get(uid, {}).get("attempt")
     if changed:
         m.save(path, progress)
@@ -99,25 +135,30 @@ def collect(m, hist, folder):
 
 def review(m, hist, folder):
     turn = hist["digest"]
-    rows = collect(m, hist, folder)
+    rows = collect(m, hist, folder, final=True)
     paused = (m.W / "pause.json").exists() or rows["pause"]
     gaps = sum(rows.values()) - rows["verified"]
     if not paused and not hist["retrying"] and RETRY.intersection(rows):
-        turn["due"] = hist["gap_due"] = m.stamp() + 900
+        end = folder / "end.json"
+        when = m.read(end).get("when", m.stamp()) if end.exists() else m.stamp()
+        turn["due"] = hist["gap_due"] = when + 900
     turn["had_gaps"] = turn.get("had_gaps", False) or bool(gaps)
-    turn["pending"] = turn["had_gaps"] and not paused
-    # Записываем связь с повтором раньше отметки о завершении. Повторное
-    # чтение того же каталога после сбоя не создаст вторую сводку.
-    hist["active"] = False
-    m.save(m.W / "monitor.json", hist)
+    turn["paused"] = paused
+    turn["pending"] = turn["had_gaps"] and (not paused or hist["retrying"])
+    # При прерывании до записи состояния повторная сверка увидит те же
+    # отметки attempt и не создаст второго сообщения об изменении.
     m.save(folder / "reviewed", dict(at=m.stamp(), summary=rows, retry=hist["retrying"],
                                       elapsed=m.stamp() - hist["start"]))
+    hist["active"] = False
+    m.save(m.W / "monitor.json", hist)
 
 
 def current_folder(m, hist):
     folders = [p for p in (m.W / "rounds").iterdir()
                if p.name.isdigit() and int(p.name) >= hist["start"] and (p / "plan.json").exists()]
-    return folders[0] if len(folders) == 1 else None
+    if len(folders) > 1:
+        raise RuntimeError("У одного запуска несколько планов")
+    return folders[0] if folders else None
 
 
 def finish(m, hist, code):
@@ -130,7 +171,8 @@ def finish(m, hist, code):
     else:
         hist["active"] = False
         hist["returncode"] = -1
-    if hist["returncode"] and not (m.W / "pause.json").exists():
+        hist["digest"].update(interrupted=True, pending=True, had_gaps=True)
+    if hist["returncode"] and not hist["digest"]["pending"] and not (m.W / "pause.json").exists():
         m.emit("aborted/" + str(hist["start"]),
                "КАД · обход прерван. Сверьте непроверенные дела. Предыдущая история сохранена.")
 
@@ -139,6 +181,10 @@ def start_process(script, *options):
     return subprocess.Popen(["/usr/bin/python3", "-I", "-B", str(script), *options],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
+
+
+def launch(m, hist):
+    return start_process(m.collector, *(["gaps"] if hist["retrying"] else []))
 
 
 def run(m, digest):
@@ -177,7 +223,12 @@ def run(m, digest):
             mail = start_process(m.__file__, "inbox")
         if hist.get("active"):
             try:
-                if child is None or child.poll() is not None:
+                if (child is None and current_folder(m, hist) is None
+                        and not (m.W / "pause.json").exists()):
+                    # Сборщик атомарно сохраняет план до первого запроса.
+                    # При остановке до этого момента продолжаем тот же запуск.
+                    child = launch(m, hist)
+                elif child is None or child.poll() is not None:
                     finish(m, hist, child.returncode if child else -1)
                     issue("КАД", hist["returncode"] != 0)
                     child = None
@@ -198,15 +249,15 @@ def run(m, digest):
             if request.is_file():
                 request.unlink()
             begin(m, hist, current, now, retry)
-            child = start_process(m.collector, *(["gaps"] if retry else []))
+            child = launch(m, hist)
         try:
             m.flush()
             issue("Доставка", any(m.read(p)["state"] == "uncertain"
                                   for p in (m.W / "outbox").glob("*.json")))
         except Exception:
             issue("Доставка", True)
-        if not hist.get("active") and not paused:
-            if (m.W / "calendar-enabled").is_file() and now >= hist.get("next_file", 0):
+        if not hist.get("active"):
+            if not paused and (m.W / "calendar-enabled").is_file() and now >= hist.get("next_file", 0):
                 try:
                     m.process_files()
                     issue("Календарь", any(m.read(p)["state"] == "uncertain"

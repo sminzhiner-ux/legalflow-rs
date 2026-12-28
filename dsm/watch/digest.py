@@ -19,6 +19,12 @@ def render(m, turn, scope, progress):
              f"Проверено дел - {len(active) - len(gaps)} из {len(active)}."]
     if not gaps:
         lines.append("Все пропуски устранены.")
+    elif "history" in turn:
+        lines.append("На конец этого обхода оставались пропуски.")
+    elif turn.get("paused"):
+        lines.append("Проверка остановлена. Подтвердите доступ к КАД.")
+    elif turn.get("interrupted"):
+        lines.append("Обход прерван. Сверьте дела вручную.")
     elif turn.get("due"):
         lines.append("Повторная проверка в " + m.ts(turn["due"]) + " МСК.")
     else:
@@ -26,7 +32,11 @@ def render(m, turn, scope, progress):
     for i, uid in enumerate(gaps):
         last = progress.get(uid, {}).get("success")
         when = m.ts(last) + " МСК" if last else "ещё не было"
-        line = f"{scope[uid]['number']} · последняя полная проверка - {when}"
+        reason = {"network": "сеть", "script": "сценарий страницы", "history": "неполная история",
+                  "missing": "нет записи", "pause": "ограничение доступа",
+                  "hearing": "сверьте дату с актом", "skipped": "не проверено"}
+        why = reason.get(progress.get(uid, {}).get("status"), "нужна сверка")
+        line = f"{scope[uid]['number']} · {why} · последняя полная проверка - {when}"
         if sum(map(len, lines)) + len(lines) + len(line) > 3800:
             lines.append(f"Ещё дел с пропусками - {len(gaps) - i}.")
             break
@@ -71,26 +81,30 @@ def edit(m, owner, message, text):
         conn.close()
 
 
-def deliver(m, hist):
-    turn = hist.get("digest")
-    if not turn or not turn.get("pending"):
-        return
-    if turn.get("uncertain"):
-        raise RuntimeError("Сверьте получение сводки")
-    if (m.W / "pause.json").exists():
-        return
-
-    # В очереди нет готового текста. Заново сверяем состав и результат при выдаче.
+def prepare(m, turn):
     owner = m.verifybot()
     cfg = m.control()
-    if (owner != cfg["owner"] or owner != turn["owner"] or cfg["since"] != turn["since"]):
+    if (owner != cfg["owner"] or owner != turn["owner"] or cfg["since"] != turn["since"]
+            or cfg["bot_sha"] != turn["bot_sha"]
+            or ((m.W / "pause.json").exists() and not turn.get("paused"))):
         raise ValueError("Привязка изменилась")
-    text = render(m, turn, cfg["portfolio"], m.read(m.W / "progress.json"))
-    digest = hashlib.sha256((text or "").encode()).hexdigest()
+    progress = turn["history"] if "history" in turn else m.read(m.W / "progress.json")
+    text = render(m, turn, cfg["portfolio"], progress)
+    return owner, text, hashlib.sha256((text or "").encode()).hexdigest()
+
+
+def transmit(m, hist, turn):
+    if turn.get("uncertain"):
+        raise RuntimeError("Сверьте получение сводки")
+    owner, text, digest = prepare(m, turn)
     state = m.W / "monitor.json"
     if text and digest != turn.get("delivered"):
         mid = turn.get("message")
-        if not mid or not edit(m, owner, mid, text):
+        sent = mid and edit(m, owner, mid, text)
+        if mid and not sent:
+            # Пока Telegram отвечал, владелец мог отозвать доступ к делу.
+            owner, text, digest = prepare(m, turn)
+        if text and not sent:
             # При потере квитанции второй sendMessage мог бы создать дубль.
             turn["uncertain"] = True
             m.save(state, hist)
@@ -100,3 +114,19 @@ def deliver(m, hist):
         turn["delivered"] = digest
     turn["pending"] = False
     m.save(state, hist)
+
+
+def deliver(m, hist):
+    current = hist.get("digest", {})
+    older = hist.get("unfinished", [])
+    failed = False
+    for turn in [current, *older]:
+        if not turn.get("pending"):
+            continue
+        try:
+            transmit(m, hist, turn)
+        except Exception:
+            failed = True
+    hist["unfinished"] = [t for t in older if t["pending"]]
+    if failed:
+        raise RuntimeError("Сверьте состояние доставки сводки")
