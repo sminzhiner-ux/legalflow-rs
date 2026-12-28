@@ -235,6 +235,7 @@ module.exports = (mode, root) => {
                 if (mode === "manual" && step() === "opening")
                     return reply("<!doctype html><body></body>", 200, {"content-type": "text/html"});
                 if (mode === "manual" && step() === "limited") return reply("", 429, {"retry-after": "600"});
+                if (mode === "manual" && step() === "denied") return reply("", 403);
                 if (mode === "manual" && ["delayed", "moved"].includes(step())) {
                     await new Promise(resolve => setTimeout(resolve, 14000));
                     const body = step() === "moved" ? page("moved") :
@@ -244,8 +245,12 @@ module.exports = (mode, root) => {
                     return reply(body, 200, {"content-type": "text/html; charset=utf-8"});
                 }
                 if (mode === "manual" && step() === "broken") return reply("", 500);
-                if (mode === "manual" && ["late", "lost", "short"].includes(step())) {
-                    const body = page("first").replace("container.innerHTML = await result.text();", `
+                if (mode === "manual" && ["late", "lost", "short", "replace"].includes(step())) {
+                    const body = page("first").replace("container.innerHTML = await result.text();", step() === "replace" ? `
+                        container.innerHTML = await result.text();
+                        const copy = container.cloneNode(true);
+                        copy.querySelectorAll('[data-page_num]').forEach(button => button.remove());
+                        container.replaceWith(copy);` : `
                         container.innerHTML = await result.text();
                         const pager = [...container.querySelectorAll('[data-page_num]')];
                         pager.forEach(item => item.remove());

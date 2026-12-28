@@ -24,7 +24,7 @@ async function check() {
     process.env.DISPLAY = display;
     let context = await reader.connect();
     const read = () => reader.read(context, input, dir);
-    const step = name => fs.writeFileSync("step", name);
+    const step = name => fs.writeFileSync(path.join(dir, "step"), name);
     async function challenge() {
         assert.equal((await read()).block.reason, "challenge");
         const tab = context.pages().find(page => page.url() === input.address);
@@ -52,8 +52,15 @@ async function check() {
     try {
         const other = await context.newPage();
         await other.setContent("<p>Другая вкладка</p>");
-        assert.equal((await replaceDuringRead("short")).cards[0].kad.complete, false);
-        const moved = (await replaceDuringRead("moved")).cards[0].kad;
+        async function cold(name) {
+            // Проверяем каждый вариант без знания о страницах из других примеров.
+            process.chdir(fs.mkdtempSync(path.join(dir, "cold-")));
+            try { return (await replaceDuringRead(name)).cards[0].kad; }
+            finally { process.chdir(dir); }
+        }
+        assert.equal((await cold("short")).complete, false);
+        assert.equal((await cold("replace")).complete, false);
+        const moved = await cold("moved");
         assert.ok(moved.complete && moved.sections.length === 2 && moved.events.length === 4);
         assert.ok(moved.events.some(event => event.hearing?.decision.local === "2030-01-30T11:00:00"));
         step("late");
@@ -84,7 +91,8 @@ async function check() {
         // старый вызов. Второй документ приходит с того же адреса.
         async function replaceDuringRead(...steps) {
             step("opening");
-            fs.writeFileSync("requests", "");
+            const requests = path.join(dir, "requests");
+            fs.writeFileSync(requests, "");
             context.once("page", page => {
                 const evaluate = page.evaluate.bind(page);
                 page.evaluate = async (...args) => {
@@ -98,8 +106,8 @@ async function check() {
             });
             const answer = await read();
             assert.equal(steps.length, 0);
-            assert.equal(fs.readFileSync("requests", "utf8"), "card\ncard\n");
-            fs.unlinkSync("requests");
+            assert.equal(fs.readFileSync(requests, "utf8"), "card\ncard\n");
+            fs.unlinkSync(requests);
             return answer;
         }
         assert.deepEqual(await replaceDuringRead("done"), result);
@@ -108,6 +116,7 @@ async function check() {
         const limited = await replaceDuringRead("limited");
         assert.equal(limited.block.reason, "rate");
         assert.equal(limited.block.retry, 600);
+        assert.equal((await replaceDuringRead("denied")).block.reason, "denied");
         assert.equal((await replaceDuringRead("first")).block.reason, "challenge");
         assert.equal((await replaceDuringRead("broken")).status, "network");
         assert.equal((await replaceDuringRead("opening", "done")).status, "network");
