@@ -89,6 +89,14 @@ async function check() {
         assert.equal(result.cards[0].kad.events.length, 3);
         assert.equal(result.cards[0].kad.sections.length, 2);
         assert.ok(tab.isClosed() && !other.isClosed());
+        // У сети ещё есть время получить вторую страницу без повторного открытия.
+        step("slowComplete");
+        const requests = path.join(dir, "requests");
+        fs.writeFileSync(requests, "");
+        assert.deepEqual(await read(), result, "Пропущена страница, полученная за 14 секунд");
+        assert.equal(fs.readFileSync(requests, "utf8"), "card\n");
+        fs.unlinkSync(requests);
+        step("done");
         assert.deepEqual(await read(), result);
         // Сайт меняет документ ровно во время чтения. Chromium сам прерывает
         // старый вызов. Второй документ приходит с того же адреса.
