@@ -35,11 +35,22 @@ function observe(check) {
     }
 }
 
-async function snapshot(page, expected, section, target, action, end = Date.now() + 13000) {
+// Загрузка ответа и появление строк в DOM - разные этапы. У запроса
+// есть до 18 с. При медленной сети оставляем время и на сверку строк,
+// но ни новые запросы, ни смена страниц не продлевают этот запас повторно.
+function readingWindow() {
+    const start = Date.now();
+    return {end: start + 13000, limit: start + 31000};
+}
+
+async function snapshot(page, expected, section, target, action, clock = readingWindow()) {
     do {
         requireValid(!active.block && page.url() === active.address);
         const generation = active.committed;
         const waiting = active.loading || active.network || active.documents !== generation;
+        if (active.loading && !active.network) {
+            clock.end = Math.min(clock.limit, Date.now() + 13000);
+        }
         let result;
         try {
             result = await page.evaluate(inspect, waiting ? {} : {section, target, action, expected});
@@ -63,7 +74,7 @@ async function snapshot(page, expected, section, target, action, end = Date.now(
             }
         }
         await delay(220);
-    } while (Date.now() < (expected ? end : active.replacementEnd ?? end));
+    } while (Date.now() < (expected ? clock.end : active.replacementEnd ?? clock.end));
     throw Error();
 }
 
@@ -173,10 +184,10 @@ function coverage(profile) {
 }
 
 async function stablePage(page, expected, section, n, checkPages) {
-    const end = Date.now() + 13000;
+    const clock = readingWindow();
     let previous, repeats = 0;
     do {
-        const current = await snapshot(page, expected, section, n, "read", end);
+        const current = await snapshot(page, expected, section, n, "read", clock);
         const digest = hash(current);
         const enough = checkPages(section, current);
         repeats = enough && previous === digest ? repeats + 1 : 0;
@@ -185,7 +196,7 @@ async function stablePage(page, expected, section, n, checkPages) {
         if (repeats >= (current.pages.length ? 1 : 3)) return current;
         previous = enough ? digest : undefined;
         await delay(300);
-    } while (Date.now() < end);
+    } while (Date.now() < clock.end);
     throw Error("incomplete");
 }
 
@@ -259,10 +270,15 @@ async function card(page) {
     });
     try {
         await page.addInitScript(watchPages);
-        await page.goto(active.address, {waitUntil: "domcontentloaded", timeout: 20000}).catch(error => {
+        try {
+            // На первом открытии скрипты ещё не в кеше. Не вычитаем из
+            // времени их загрузки ожидание начального документа.
+            await page.goto(active.address, {waitUntil: "commit", timeout: 20000});
+            await page.waitForLoadState("domcontentloaded", {timeout: 20000});
+        } catch (error) {
             active.network = true;
             throw error;
-        });
+        }
         const cards = await load(page);
         return {status: "ok", cards};
     } catch (cause) {

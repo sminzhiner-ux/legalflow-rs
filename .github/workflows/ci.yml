@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
       - name: Check boundary rules on synthetic examples
         run: python3 -B -m unittest discover -s tools -p test_architecture.py
+      - name: Проверить сводку обхода, потерю подтверждения и повтор после перезапуска
+        run: python3 -I -B tools/test_watch.py -v
       - name: Check workspace dependencies and source file sizes
         run: python3 -B tools/check_architecture.py
       - run: rustup toolchain install stable --profile minimal --component rustfmt

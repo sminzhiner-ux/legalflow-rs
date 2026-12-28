@@ -95,6 +95,9 @@ async function check() {
         fs.writeFileSync(requests, "");
         assert.deepEqual(await read(), result, "Пропущена страница, полученная за 14 секунд");
         assert.equal(fs.readFileSync(requests, "utf8"), "card\n");
+        step("coldAssets");
+        assert.deepEqual(await read(), result, "Документ и первый сценарий загружаются по 11 секунд");
+        assert.equal(fs.readFileSync(requests, "utf8"), "card\ncard\n");
         fs.unlinkSync(requests);
         step("done");
         assert.deepEqual(await read(), result);
