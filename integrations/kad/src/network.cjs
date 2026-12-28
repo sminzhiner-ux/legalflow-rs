@@ -50,13 +50,16 @@ async function remember(file, response, from) {
         {flag: "wx", mode: 0o600});
 }
 
-function restriction(status, headers, stage) {
+function restriction(status, headers, stage, manual = false) {
     let reason = {401: "denied", 403: "denied", 429: "rate"}[status];
 
     const value = headers["retry-after"]?.trim() || "";
     const retry = /^\d+$/.test(value) ? Number(value) :
         Math.ceil((Date.parse(value) - (Date.parse(headers.date) || Date.now())) / 1000);
-    if (status === 503 && Number.isSafeInteger(retry) && retry > 0) reason = "temporary";
+    if (Number.isSafeInteger(retry) && retry > 0) {
+        if (status === 503) reason = "temporary";
+        if (manual) reason ??= "challenge";
+    }
     if (!reason) return;
     return {stage, reason, code: status, retry: Number.isSafeInteger(retry) && retry > 0 ? retry : null};
 }
@@ -89,7 +92,7 @@ async function install(context, current, owner) {
                     const response = await route.fetch({maxRedirects: 0, timeout: 18000});
                     try {
                         const status = response.status();
-                        remember(restriction(status, response.headers(), "card"));
+                        remember(restriction(status, response.headers(), "card", true));
                         if (status >= 300 && status < 400) return false;
                         await route.fulfill({response});
                         return true;
@@ -119,7 +122,9 @@ async function install(context, current, owner) {
                 const status = response.status();
                 if (!asset) {
                     const block = restriction(status, response.headers(), top ? "card" : "history");
-                    if (block) state.block = block;
+                    if (block && state.block?.reason === "challenge") {
+                        if (block.retry > (state.block.retry || 0)) state.block.retry = block.retry;
+                    } else if (block) state.block = block;
                     if (status >= 300) state.network = true;
                 } else {
                     await remember(file, response, start).catch(() => {});
@@ -135,6 +140,7 @@ async function install(context, current, owner) {
             }
         }
         queue = queue.then(handle, handle);
+        state.settled = queue;
         return queue;
     });
 }

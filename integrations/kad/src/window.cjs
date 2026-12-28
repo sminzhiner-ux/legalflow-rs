@@ -9,25 +9,33 @@ function screen() {
     const {LEGALFLOW_KAD_WINDOW: enabled, DISPLAY, XAUTHORITY} = process.env;
     if (enabled === undefined || enabled === "0") return null;
     if (enabled !== "1" || !/^:\d{1,5}(?:\.\d{1,3})?$/.test(DISPLAY) ||
-        !XAUTHORITY?.startsWith("/") || !fs.statSync(XAUTHORITY).isFile()) throw Error();
+        !XAUTHORITY?.startsWith("/")) throw Error();
+    const auth = fs.lstatSync(XAUTHORITY);
+    if (!auth.isFile() || auth.uid !== process.getuid() || (auth.mode & 0o077)) throw Error();
     return ["DISPLAY", "XAUTHORITY"];
 }
 
 // При ручном переходе сайт тоже может назначить срок. Сохраняем только
 // ограничение в каталоге профиля до следующей команды, даже при смене режима.
 function waitForSite(block) {
-    if (!block?.retry) return;
+    if (!block?.retry) return fs.unlinkSync(hold);
     const temp = hold + "-" + randomUUID();
     fs.writeFileSync(temp, JSON.stringify({block, at: Date.now()}), {flag: "wx", mode: 0o600});
     fs.renameSync(temp, hold);
 }
 
 function remaining() {
-    if (!fs.existsSync(hold)) return;
-    const {block, at} = JSON.parse(fs.readFileSync(hold, "utf8"));
-    const retry = block.retry - Math.floor((Date.now() - at) / 1000);
-    if (retry > 0) return {...block, retry};
-    fs.unlinkSync(hold);
+    try {
+        const {block, at} = JSON.parse(fs.readFileSync(hold, "utf8"));
+        if (Number.isSafeInteger(at) && Number.isSafeInteger(block?.retry) && block.retry > 0) {
+            const retry = block.retry - Math.floor((Date.now() - at) / 1000);
+            if (retry > 0) return {...block, retry};
+            return fs.unlinkSync(hold);
+        }
+    } catch (error) {
+        if (error.code === "ENOENT") return;
+    }
+    return {reason: "interrupted", stage: "card"};
 }
 
 function owner(context) {
@@ -73,14 +81,19 @@ function owner(context) {
     }
     const session = {
         keepOpen,
-        async offer({page, block}) {
-            if (!enabled || page.isClosed()) return;
-            if (block.stage !== "pdf") offered = {page, after: Date.now() + (block.retry || 0) * 1000};
+        async offer(state) {
+            const {page, block} = state;
+            if (!enabled || page.isClosed() || state.sent) return;
+            state.after ??= Date.now() + (block.retry || 0) * 1000;
+            if (block.stage !== "pdf") offered = state;
             await page.bringToFront().catch(() => {});
         },
-        async resume() {
+        async drain() {
             offered = null;
             await pending;
+        },
+        async resume() {
+            await session.drain();
             return remaining();
         },
         async manual(request, send) {
@@ -90,9 +103,11 @@ function owner(context) {
             pending = (async () => {
                 if (!await approve(ticket, request.method()) || offered !== ticket || ticket.page.isClosed())
                     return false;
+                fs.writeFileSync(hold, "{}", {flag: "wx", mode: 0o600});
+                ticket.sent = true;
                 offered = null;
                 return await send(waitForSite);
-            })();
+            })().catch(() => false);
             try { return await pending; } finally { pending = null; }
         }
     };

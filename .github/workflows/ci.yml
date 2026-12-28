@@ -131,7 +131,8 @@ jobs:
         run: npm ci --ignore-scripts --no-fund --no-audit
       - name: Подготовить отдельный экран и чтение сохранённых оригиналов
         run: |
-          if ! command -v pdftotext Xvfb xvfb-run xauth >/dev/null; then
+          if ! [ -x /usr/bin/pdftotext ] || ! [ -x /usr/bin/Xvfb ] ||
+             ! [ -x /usr/bin/xvfb-run ] || ! [ -x /usr/bin/xauth ]; then
             sudo apt-get update && sudo apt-get install -y poppler-utils xvfb xauth
           fi
       - name: Открыть бланк без сети, заполнить, сохранить, прочитать и подготовить к печати

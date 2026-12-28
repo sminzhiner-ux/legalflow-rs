@@ -116,7 +116,11 @@ fn window_waits_for_the_number_and_preserves_history_on_script_failure() {
     assert!(missing["paused_since"].is_null());
     assert_eq!(case["kad_success"], first["kad_success"]);
     assert_eq!(case["kad_history"], first["kad_history"]);
-    assert!(case["warning"].to_string().contains("не появилась карточка"));
+    assert!(
+        case["warning"]
+            .to_string()
+            .contains("не появилась карточка")
+    );
 }
 
 #[test]

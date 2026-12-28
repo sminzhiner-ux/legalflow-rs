@@ -72,8 +72,11 @@ fn browse(request: &Value, path: &Path, home: &Path) -> std::io::Result<String> 
         .env("TMP", home)
         .env("LEGALFLOW_CHROMIUM", program("LEGALFLOW_CHROMIUM")?)
         .env("LEGALFLOW_PLAYWRIGHT", program("LEGALFLOW_PLAYWRIGHT")?);
-    if std::env::var_os("LEGALFLOW_KAD_WINDOW").is_some() {
-        for key in ["LEGALFLOW_KAD_WINDOW", "DISPLAY", "XAUTHORITY"] {
+    if let Some(mode) = std::env::var_os("LEGALFLOW_KAD_WINDOW")
+        && mode != "0"
+    {
+        node.env("LEGALFLOW_KAD_WINDOW", mode);
+        for key in ["DISPLAY", "XAUTHORITY"] {
             if let Some(value) = std::env::var_os(key) {
                 node.env(key, value);
             }
@@ -95,6 +98,7 @@ fn restriction(block: &Value) -> Restriction {
     };
     let reason = match block["reason"].as_str() {
         Some("challenge") => "КАД запросил подтверждение",
+        Some("interrupted") => "проверьте срок ожидания после ручного перехода в КАД",
         Some("denied") => "КАД ограничил доступ",
         Some("temporary") => "КАД временно недоступен",
         Some("rate") => "КАД ограничил частоту запросов",

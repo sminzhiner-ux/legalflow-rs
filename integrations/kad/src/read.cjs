@@ -4,6 +4,7 @@ const { chromium } = require(process.env.LEGALFLOW_PLAYWRIGHT);
 const { install, restriction, pace, origin } = require("./network.cjs");
 const windowMode = require("./window.cjs");
 const { createHash } = require("node:crypto");
+const fs = require("node:fs");
 const { setTimeout: delay } = require("node:timers/promises");
 const inspect = require("./page.cjs");
 const { events, linkAppointments } = require("./events.cjs");
@@ -83,6 +84,33 @@ function profiles(profile) {
     });
 }
 
+// При первом чтении в базе может ещё не быть событий. До перехода дальше
+// запоминаем, сколько страниц уже показал каждый раздел, даже при перезапуске.
+function coverage(profile) {
+    const file = "pages-" + hash(profile.card);
+    let known = {};
+    try {
+        known = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e) { if (e.code !== "ENOENT") throw e; }
+    const ids = new Set(profile.groups.map(group => hash(group.id)));
+    requireValid(Object.keys(known).every(id => ids.has(id)));
+    return {
+        check(group, last) {
+            const key = hash(group.id);
+            const minimum = known[key] ?? 1;
+            requireValid(last >= minimum);
+            if (last === minimum) return;
+            known[key] = last;
+            const temp = file + "-next";
+            fs.writeFileSync(temp, JSON.stringify(known), {mode: 0o600});
+            fs.renameSync(temp, file);
+        },
+        finish() {
+            if (Object.keys(known).length) fs.unlinkSync(file);
+        }
+    };
+}
+
 async function load(page) {
     const {profile} = await snapshot(page);
     const expected = JSON.stringify(profile);
@@ -97,7 +125,10 @@ async function load(page) {
     const card = options[index];
     active.checkedCard = card;
     active.stage = "history";
+    const pages = coverage(profile);
     const history = [];
+    const ends = [];
+    let implicitEnd = false;
     const zones = active.zones;
     for (const group of groups) {
         await delay(250);
@@ -109,24 +140,37 @@ async function load(page) {
             await delay(300);
             const check = await snapshot(page, expected, group.id, n, "read");
             requireValid(hash(current) === hash(check));
+            if (!current.pages.length) implicitEnd = true;
             last ??= Math.max(1, ...current.pages);
             requireValid((!current.pages.length && last === 1) ||
                 (current.pages.length === last && Math.max(...current.pages) === last));
+            if (n === 1) pages.check(group, last);
             const part = events(current.rows, group, selected, zones[group.code], hash);
             for (const row of part) {
                 requireValid(!seen.has(row.id) && history.length < 10000);
                 seen.add(row.id);
                 history.push(row);
             }
-            if (n === last) break;
+            if (n === last) {
+                ends.push({section: group.id, n, digest: hash(check)});
+                break;
+            }
             await snapshot(page, expected, group.id, n, "next");
         }
     }
-    await snapshot(page, expected);
-    requireValid(!active.block && !active.network);
+    // Пока читали следующий раздел, в предыдущем могли появиться новые страницы.
+    for (const {section, n, digest} of ends) {
+        const result = await page.evaluate(inspect, {section, target: n, action: "read", expected});
+        observe(result);
+        requireValid(hash(result) === digest);
+    }
+    requireValid(page.url() === active.address && !active.loading && !active.block && !active.network);
+    // После ошибки сценария отсутствие переключателя не доказывает, что страница единственная.
+    requireValid(!implicitEnd || !active.scriptError);
     linkAppointments(history);
     const sections = groups.map(({id, stage, court}) => ({id, stage, court})).reverse();
     card.kad = {complete: true, events: history, sections};
+    pages.finish();
     return [card];
 }
 
@@ -237,6 +281,7 @@ async function read(context, input, dir) {
     const page = await context.newPage();
     await owner.keepOpen();
     const state = active = {...input, page, stage: input.pdf ? "pdf" : "card", loading: 0};
+    let answer;
     page.on("pageerror", () => { state.scriptError = true; });
     page.on("popup", popup => { state.network = true; void popup.close().catch(() => {}); });
     page.on("dialog", dialog => {
@@ -244,18 +289,22 @@ async function read(context, input, dir) {
         void dialog.dismiss().catch(() => {});
     });
     try {
-        return input.pdf ? await pdf(page, input.pdf, dir) : await card(page);
+        answer = input.pdf ? await pdf(page, input.pdf, dir) : await card(page);
+        return answer;
     } catch {
         return state.block ? {status: "blocked", block: state.block} : {status: "network"};
     } finally {
+        if (state.block && windowMode.screen()) await state.settled;
         active = null;
         await owner.keepOpen();
-        if (retained) await retained.close().catch(() => {});
-        retained = null;
-        if (state.block?.reason === "challenge") {
-            retained = page;
-            await owner.offer(state);
-        } else await page.close().catch(() => {});
+        const challenge = state.block?.reason === "challenge";
+        const complete = answer?.status === "ok" && !answer.cards?.some(c => c.kad?.complete === false);
+        if (challenge || complete) {
+            if (retained) await retained.page.close().catch(() => {});
+            retained = challenge ? {page, block: state.block} : null;
+        }
+        if (!challenge) await page.close().catch(() => {});
+        if (retained && (challenge || !state.block)) await owner.offer(retained);
     }
 }
 

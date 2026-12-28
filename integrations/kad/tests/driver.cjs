@@ -173,8 +173,13 @@ module.exports = (mode, root) => {
                 if (path === "foreign") fs.writeFileSync(join(root, "unsafe"), "request");
                 if (path === "confirm") {
                     fs.appendFileSync(join(root, "confirmed"), route.request().method() + "\n");
-                    return step() === "rate" ? reply("", 429, {"retry-after": "600"}) :
-                        reply("<p>OK</p>", 200, {"content-type": "text/html"});
+                    if (step() === "redirect")
+                        return reply("", 302, {"retry-after": "600", location: "/foreign"});
+                    if (step() === "rate") {
+                        await new Promise(resolve => setTimeout(resolve, 1000));
+                        return reply("", 429, {"retry-after": "600"});
+                    }
+                    return reply("<p>OK</p>", 200, {"content-type": "text/html"});
                 }
                 if (path === "wait") return new Promise(() => {});
                 if (path === "ok") return reply("x");
@@ -187,6 +192,8 @@ module.exports = (mode, root) => {
                 }
                 if (path === "history") {
                     count("history");
+                    if (mode === "manual" && n === "2" && step() === "second")
+                        return reply(history("challenge", key, 2));
                     if (n === "2" && mode === "temporary_prompt")
                         return reply("<form id='captcha'>Подтвердите, что вы не робот</form>", 503, {"retry-after": "600"});
                     if (n === "2" && mode === "temporary") return reply("", 503, {"retry-after": "600"});
@@ -212,7 +219,17 @@ module.exports = (mode, root) => {
                 if (path !== "Card" || (!rounds && key !== id && url.search !== "?number=A00-001/2030")) throw Error();
                 current = rounds ? key : id;
                 count("card");
-                if (mode === "manual" && step() !== "done") {
+                if (mode === "manual" && step() === "broken") return reply("", 500);
+                if (mode === "manual" && ["late", "lost", "short"].includes(step())) {
+                    const body = page("first").replace("container.innerHTML = await result.text();", `
+                        container.innerHTML = await result.text();
+                        const pager = [...container.querySelectorAll('[data-page_num]')];
+                        pager.forEach(item => item.remove());
+                        ${step() === "late" ? "setTimeout(() => container.append(...pager), 450);" :
+                            step() === "lost" ? "if (pager.length) throw Error('sample');" : ""}`);
+                    return reply(body, 200, {"content-type": "text/html; charset=utf-8"});
+                }
+                if (mode === "manual" && !["done", "second"].includes(step())) {
                     return reply(`<!doctype html><meta charset="utf-8">
                         <form id="captcha" action="/confirm"><p>Подтвердите, что вы не робот</p>
                         <button>Продолжить</button></form>`, 200, {"content-type": "text/html"});

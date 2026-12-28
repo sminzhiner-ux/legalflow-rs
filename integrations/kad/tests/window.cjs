@@ -10,6 +10,8 @@ process.env.LEGALFLOW_KAD_WINDOW = "1";
 process.env.LEGALFLOW_PLAYWRIGHT = __filename;
 module.exports = require("./driver.cjs")("manual", dir);
 const reader = require("../src/read.cjs");
+const {owner} = require("../src/window.cjs");
+const {setTimeout: wait} = require("node:timers/promises");
 const input = {
     address: "https://kad.arbitr.ru/Card/00000000-0000-4000-8000-000000000015",
     selected: "00000000-0000-4000-8000-000000000016", zones: {}
@@ -29,7 +31,7 @@ async function check() {
         assert.ok(tab);
         return tab;
     }
-    async function confirm(tab) {
+    async function confirm(tab, drain = false) {
         const opening = context.waitForEvent("page", {timeout: 5000});
         const click = tab.locator("button").click({timeout: 10000});
         const local = await opening;
@@ -37,6 +39,12 @@ async function check() {
         assert.equal(local.url(), "about:blank");
         assert.equal(fs.existsSync("confirmed"), false);
         await local.getByText("Разрешить", {exact: true}).click({timeout: 5000});
+        if (drain) {
+            for (let i = 0; i < 100 && !fs.existsSync("confirmed"); i++) await wait(25);
+            assert.equal(fs.readFileSync("owner-wait", "utf8"), "{}");
+            await owner(context).drain();
+            assert.equal(JSON.parse(fs.readFileSync("owner-wait")).block.retry, 600);
+        }
         await click;
         assert.equal(fs.readFileSync("confirmed", "utf8"), "GET\n");
         fs.unlinkSync("confirmed");
@@ -46,6 +54,9 @@ async function check() {
         await other.setContent("<p>Другая вкладка</p>");
         await (await challenge()).close();
         const tab = await challenge();
+        step("broken");
+        assert.equal((await read()).status, "network");
+        assert.ok(!tab.isClosed());
         assert.ok(!other.isClosed());
         await tab.evaluate(() => Promise.all(["/foreign", "/confirm", "/PdfDocument/a"].map(url =>
             fetch(url).catch(() => {}))));
@@ -58,17 +69,50 @@ async function check() {
         assert.equal(result.cards[0].kad.sections.length, 2);
         assert.ok(tab.isClosed() && !other.isClosed());
         assert.deepEqual(await read(), result);
+        step("late");
+        const late = (await read()).cards[0].kad;
+        assert.ok(!late.complete || late.events.length === 3);
+        step("lost");
+        const lost = (await read()).cards[0].kad;
+        assert.equal(lost.complete, false);
+        assert.match(lost.error, /сценария/);
+        step("second");
+        await challenge();
         await context.close();
         context = await reader.connect();
+        step("short");
+        assert.equal((await read()).cards[0].kad.complete, false);
+        step("done");
         assert.deepEqual(await read(), result);
         step("rate");
-        await confirm(await challenge());
+        await confirm(await challenge(), true);
         await context.close();
+        process.env.LEGALFLOW_KAD_WINDOW = "0";
         context = await reader.connect();
         step("done");
         const paused = await read();
         assert.equal(paused.block.reason, "rate");
         assert.ok(paused.block.retry > 0);
+        await context.close();
+        fs.unlinkSync("owner-wait");
+        process.env.LEGALFLOW_KAD_WINDOW = "1";
+        context = await reader.connect();
+        step("redirect");
+        await confirm(await challenge());
+        assert.ok((await read()).block.retry > 0);
+        assert.ok(!fs.existsSync("unsafe"));
+        fs.unlinkSync("owner-wait");
+        step("rate");
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+            if (to === "owner-wait") throw Error("Нет места");
+            return rename(from, to);
+        };
+        try { await confirm(await challenge()); } finally { fs.renameSync = rename; }
+        assert.equal((await read()).block.reason, "interrupted");
+        await context.close();
+        context = await reader.connect();
+        assert.equal((await read()).block.reason, "interrupted");
     } finally {
         await context.close();
     }

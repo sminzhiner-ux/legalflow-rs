@@ -34,7 +34,7 @@ async function client() {
     let id = active();
     if (id && !id.startsWith(build + "-")) {
         atomic(inbox, JSON.stringify({id, stop: true}));
-        for (let n = 0; n < 100 && active() === id; n++) await wait(100);
+        for (let n = 0; n < 300 && active() === id; n++) await wait(100);
         id = active();
         if (id) throw Error();
     }
@@ -73,6 +73,7 @@ async function serve(id) {
     async function stop() {
         if (closed) return;
         closed = true;
+        await require("./window.cjs").owner(context).drain();
         await context.close().catch(() => {});
         retire();
     }
