@@ -104,6 +104,21 @@ function watchPages() {
     });
     new MutationObserver(changes => {
         for (const change of changes) {
+            if (change.type === "attributes") {
+                // К моменту обработки удалённый узел уже мог потерять класс
+                // кнопки или номер. Его прежнее положение не угадываем.
+                const wasButton = change.attributeName === "class" &&
+                    change.oldValue?.split(/\s+/).includes(selector.slice(1));
+                const lostNumber = change.attributeName === "data-page_num" &&
+                    Number(change.oldValue) > 1 &&
+                    !(Number(change.target.dataset.page_num) >= Number(change.oldValue));
+                if ((wasButton && !change.target.matches(selector)) ||
+                    (lostNumber && change.target.matches(selector))) {
+                    unassigned = true;
+                    return;
+                }
+                continue;
+            }
             const sibling = change.previousSibling;
             let previous = sibling?.nodeType === Node.ELEMENT_NODE ? sibling : sibling?.previousElementSibling;
             for (const node of change.removedNodes) {
@@ -127,7 +142,9 @@ function watchPages() {
                 previous = node;
             }
         }
-    }).observe(document, {childList: true, subtree: true});
+    }).observe(document, {
+        childList: true, subtree: true, attributeOldValue: true, attributeFilter: ["class", "data-page_num"]
+    });
 }
 
 // При первом чтении в базе может ещё не быть событий. До перехода дальше

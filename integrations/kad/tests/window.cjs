@@ -61,6 +61,8 @@ async function check() {
         assert.equal((await cold("short")).complete, false);
         assert.equal((await cold("replace")).complete, false);
         assert.equal((await cold("all")).complete, false);
+        assert.equal((await cold("class")).complete, false);
+        assert.equal((await cold("number")).complete, false);
         const moved = await cold("moved");
         assert.ok(moved.complete && moved.sections.length === 2 && moved.events.length === 4);
         assert.ok(moved.events.some(event => event.hearing?.decision.local === "2030-01-30T11:00:00"));

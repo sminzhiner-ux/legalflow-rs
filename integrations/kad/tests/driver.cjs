@@ -245,7 +245,7 @@ module.exports = (mode, root) => {
                     return reply(body, 200, {"content-type": "text/html; charset=utf-8"});
                 }
                 if (mode === "manual" && step() === "broken") return reply("", 500);
-                if (mode === "manual" && ["late", "lost", "short", "replace", "all"].includes(step())) {
+                if (mode === "manual" && ["late", "lost", "short", "replace", "all", "class", "number"].includes(step())) {
                     const whole = step() === "all";
                     const body = page("first").replace("container.innerHTML = await result.text();", whole || step() === "replace" ? `
                         container.innerHTML = await result.text();
@@ -255,6 +255,8 @@ module.exports = (mode, root) => {
                         ${whole ? "old.replaceChildren(...copy.childNodes);" : "old.replaceWith(copy);"}` : `
                         container.innerHTML = await result.text();
                         const pager = [...container.querySelectorAll('[data-page_num]')];
+                        ${step() === "class" ? "pager.forEach(b => b.removeAttribute('class'));" : ""}
+                        ${step() === "number" ? "pager.forEach(b => b.removeAttribute('data-page_num'));" : ""}
                         pager.forEach(item => item.remove());
                         ${step() === "late" ? "setTimeout(() => container.append(...pager), 450);" :
                             step() === "lost" ? "if (pager.length) throw Error('sample');" : ""}`);
