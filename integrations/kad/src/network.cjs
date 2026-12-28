@@ -67,10 +67,10 @@ async function pace() {
     previous = Date.now();
 }
 
-async function install(context, current) {
+async function install(context, current, owner) {
     await context.routeWebSocket("**/*", socket => socket.close());
     let queue = Promise.resolve();
-    await context.route("**/*", route => {
+    await context.route("**/*", async route => {
         const state = current();
         const request = route.request();
         const url = new URL(request.url());
@@ -79,9 +79,26 @@ async function install(context, current) {
         const read = ["xhr", "fetch"].includes(type);
         const asset = assets.has(type);
         const abort = () => route.abort().catch(() => {});
-        if (!state || state.block || url.origin !== origin || url.username || url.password ||
-            !(top || read || asset) || request.method() !== "GET" ||
-            /\/(?:PdfDocument|PrintCard|Download)\//i.test(url.pathname)) return abort();
+        if (url.origin !== origin || url.username || url.password ||
+            /\/(?:PdfDocument|PrintCard|Download)(?:\/|$)/i.test(url.pathname)) return abort();
+        if (!state) {
+            try {
+                if (type === "document" && await owner.manual(request, async remember => {
+                    await queue;
+                    await pace();
+                    const response = await route.fetch({maxRedirects: 0, timeout: 18000});
+                    try {
+                        const status = response.status();
+                        remember(restriction(status, response.headers(), "card"));
+                        if (status >= 300 && status < 400) return false;
+                        await route.fulfill({response});
+                        return true;
+                    } finally { await response.dispose(); }
+                })) return;
+            } catch {}
+            return abort();
+        }
+        if (state.block || !(top || read || asset) || request.method() !== "GET") return abort();
         try {
             if (request.frame().page() !== state.page) return abort();
         } catch { return abort(); }

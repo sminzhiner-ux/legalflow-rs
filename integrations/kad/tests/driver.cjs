@@ -7,6 +7,8 @@ const buyer = "00000000-0000-4000-8000-000000000018";
 const seller = "00000000-0000-4000-8000-000000000019";
 
 function page(mode) {
+    if (mode === "blank") return '<!doctype html><body><script>throw Error("sample")</script>';
+    if (mode === "empty") return '<!doctype html><body><form><input type="hidden"></form>';
     if (mode === "picture_timeout") return '<meta charset="utf-8"><p>Введите текст с картинки</p>';
     const header = (key, date) => `<div class="js-chrono-item-header" data-id="${key}" data-court="demo">
         <div class="js-collapse" onclick="expand(this.parentElement)"><div class="l-col">
@@ -169,6 +171,11 @@ module.exports = (mode, root) => {
                         body: async () => Buffer.from(body), payload: {status, body, headers}};
                 }
                 if (path === "foreign") fs.writeFileSync(join(root, "unsafe"), "request");
+                if (path === "confirm") {
+                    fs.appendFileSync(join(root, "confirmed"), route.request().method() + "\n");
+                    return step() === "rate" ? reply("", 429, {"retry-after": "600"}) :
+                        reply("<p>OK</p>", 200, {"content-type": "text/html"});
+                }
                 if (path === "wait") return new Promise(() => {});
                 if (path === "ok") return reply("x");
                 if (path === "image") return reply("", 403);
@@ -205,6 +212,11 @@ module.exports = (mode, root) => {
                 if (path !== "Card" || (!rounds && key !== id && url.search !== "?number=A00-001/2030")) throw Error();
                 current = rounds ? key : id;
                 count("card");
+                if (mode === "manual" && step() !== "done") {
+                    return reply(`<!doctype html><meta charset="utf-8">
+                        <form id="captcha" action="/confirm"><p>Подтвердите, что вы не робот</p>
+                        <button>Продолжить</button></form>`, 200, {"content-type": "text/html"});
+                }
                 if (mode === "card_prompt") {
                     return reply(`<!doctype html><body>Подождите<script>
                         setTimeout(() => { document.body.textContent = "Введите текст с картинки"; }, 800);
@@ -223,6 +235,12 @@ module.exports = (mode, root) => {
                     '<div style="opacity:0"><span>Пройдите капчу</span></div>' :
                     mode === "image" ? '<img src="/image">' : "";
                 let body = page(mode).replace(id, current);
+                if (mode === "window") {
+                    // Разделы уже есть, номер появляется позднее. Раньше чтение обрывалось сразу.
+                    body = body.replace("А00-001/2030", "") +
+                        `<script>setTimeout(() => document.querySelector('.js-case-header-case_num')
+                            .textContent = 'А00-001/2030', 950)</script>`;
+                }
                 if (mode === "temporary_prompt") {
                     body = body.replace("container.innerHTML =", "await new Promise(r => setTimeout(r, 270)); container.innerHTML =");
                 }
@@ -233,6 +251,8 @@ module.exports = (mode, root) => {
     }
     return {chromium: {
         async launchPersistentContext(dir, options) {
+            if (mode === "window" && (options.headless !== false || !options.env.DISPLAY ||
+                options.chromiumSandbox !== true)) throw Error("Требуется окно Chromium с защитой");
             count("browser");
             const context = await chromium.launchPersistentContext(dir, {
                 ...options, args: ["--host-resolver-rules=MAP * ~NOTFOUND"]

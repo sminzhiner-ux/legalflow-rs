@@ -27,7 +27,8 @@ async function client() {
     // Меняется при обновлении драйвера или программы.
     const version = require("node:crypto").createHash("sha256");
     for (const key of ["LEGALFLOW_PLAYWRIGHT", "LEGALFLOW_CHROMIUM"]) version.update(process.env[key]);
-    for (const file of ["session", "read", "page", "events", "cancellation", "network", "prompt"])
+    version.update(JSON.stringify(["LEGALFLOW_KAD_WINDOW", "DISPLAY", "XAUTHORITY"].map(k => process.env[k])));
+    for (const file of ["session", "read", "page", "events", "cancellation", "network", "prompt", "window"])
         version.update(fs.readFileSync(file + ".cjs"));
     const build = version.digest("hex");
     let id = active();

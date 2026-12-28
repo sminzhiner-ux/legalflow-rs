@@ -20,6 +20,9 @@ fn read(dir: &Path, input: &Value, mode: &str) -> Value {
     fs::write(&path, input.to_string()).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
     command.env_remove("LEGALFLOW_KAD_ZONES");
+    if mode == "window" {
+        command.env("LEGALFLOW_KAD_WINDOW", "1");
+    }
     if mode == "configured" {
         command.env("LEGALFLOW_KAD_ZONES", r#"{"demo":"Europe/Moscow"}"#);
     }
@@ -92,6 +95,28 @@ fn pdf_limit_pauses_all_kad_checks_and_alerts_once() {
     assert!(done["cases"][0]["documents"][0]["path"].is_string());
     assert!(!dir.join("unsafe").exists());
     assert_eq!(read(dir, &open, "pdf")["calls"], json!([]));
+}
+
+#[test]
+#[ignore = "Отдельный шаг GitHub Actions с Chromium"]
+fn window_waits_for_the_number_and_preserves_history_on_script_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let first = read(root, &selected(), "window");
+    assert_eq!(first["kad_count"], 3);
+    let gap = read(root, &schedule("2030-01-15T09:00:00Z"), "blank");
+    let case = &gap["cases"][0];
+    assert!(gap["paused_since"].is_null());
+    assert_eq!(case["kad_success"], first["kad_success"]);
+    assert_eq!(case["kad_history"], first["kad_history"]);
+    assert!(case["gap"].is_object());
+    assert!(case["warning"].to_string().contains("сценария"));
+    let missing = read(root, &schedule("2030-01-15T09:05:00Z"), "empty");
+    let case = &missing["cases"][0];
+    assert!(missing["paused_since"].is_null());
+    assert_eq!(case["kad_success"], first["kad_success"]);
+    assert_eq!(case["kad_history"], first["kad_history"]);
+    assert!(case["warning"].to_string().contains("не появилась карточка"));
 }
 
 #[test]

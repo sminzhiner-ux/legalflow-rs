@@ -129,10 +129,10 @@ jobs:
       - name: Install pinned Chromium driver
         working-directory: integrations/kad
         run: npm ci --ignore-scripts --no-fund --no-audit
-      - name: Подготовить чтение сохранённых оригиналов
+      - name: Подготовить отдельный экран и чтение сохранённых оригиналов
         run: |
-          if [ ! -x /usr/bin/pdftotext ]; then
-            sudo apt-get update && sudo apt-get install -y poppler-utils
+          if ! command -v pdftotext Xvfb xvfb-run xauth >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y poppler-utils xvfb xauth
           fi
       - name: Открыть бланк без сети, заполнить, сохранить, прочитать и подготовить к печати
         run: |
@@ -144,7 +144,8 @@ jobs:
           export LEGALFLOW_NODE="$(command -v node)"
           export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
           "$LEGALFLOW_CHROMIUM" --version
-          cargo +stable test --locked -p legalflow --test chromium -- --ignored --test-threads=1
+          xvfb-run -a node integrations/kad/tests/window.cjs
+          xvfb-run -a cargo +stable test --locked -p legalflow --test chromium -- --ignored --test-threads=1
 
   dsm:
     needs: architecture
