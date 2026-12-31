@@ -4,8 +4,10 @@ use super::{Catalog, Location, Managed, Path, Result, Scope, digest};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const CHECK: &str = "Не подтверждены прежние папки архива. Сверьте их с копией. Запись остановлена.";
-const LEGACY: &str = "Опись создана без проверки папок. Сохраните её и отдельно проверьте архив только для чтения.";
+const CHECK: &str =
+    "Не подтверждены прежние папки архива. Сверьте их с копией. Запись остановлена.";
+const LEGACY: &str =
+    "Опись создана без проверки папок. Сохраните её и отдельно проверьте архив только для чтения.";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
