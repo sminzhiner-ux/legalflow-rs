@@ -170,6 +170,11 @@ fn a_rename_cannot_confirm_an_interrupted_receipt() {
     assert_eq!(p.success("status", None)["receipts_pending"], 1);
 
     fs::rename(&renamed, &file).unwrap();
+    let restored = p.success("sync", None);
+    let files = restored["cases"][1]["files"].as_array().unwrap();
+    assert!(files.iter().any(|d| d["id"] == decision["document"]
+        && d["current"]["file"]["path"] == complete["current"]));
+    let before = fs::read(&p.index).unwrap();
     fs::write(&file, b"edited").unwrap();
     let mut edited = decision.clone();
     edited["sha256"] = json!(format!("{:x}", Sha256::digest(b"edited")));
