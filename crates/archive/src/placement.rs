@@ -99,13 +99,34 @@ fn unique_spelling(parent: &Path, name: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub fn same(base: &Path, file: &Original, data: &[u8]) -> io::Result<bool> {
+fn contents(base: &Path, file: &Original) -> io::Result<Vec<u8>> {
     let Some(parent) = file.path.parent() else {
         return Err(invalid());
     };
     let dir = directory(base, parent, false)?;
     let name = file.path.file_name().ok_or_else(invalid)?;
-    Ok(file.matches(data) && read_single(&dir.join(name), MAX)? == data)
+    read_single(&dir.join(name), MAX)
+}
+
+pub fn same(base: &Path, file: &Original, data: &[u8]) -> io::Result<bool> {
+    Ok(file.matches(data) && contents(base, file)? == data)
+}
+
+/// Исходники приёма лежат под именем контрольной суммы в каталоге дела.
+pub fn original(base: &Path, file: &Original) -> io::Result<Vec<u8>> {
+    if file.sha256.len() != 64
+        || !file.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || file.path.file_name().and_then(|n| n.to_str()) != Some(file.sha256.as_str())
+        || file.size == 0
+        || file.size > MAX
+    {
+        return Err(invalid());
+    }
+    let bytes = contents(base, file)?;
+    if !file.matches(&bytes) {
+        return Err(invalid());
+    }
+    Ok(bytes)
 }
 
 /// Выбираем свободное имя ещё до регистрации намерения.
@@ -188,4 +209,50 @@ pub fn form_path(base: &Path, vault: &Path, path: &Path) -> io::Result<PathBuf> 
     }
     archive_root(form.parent().ok_or_else(invalid)?)?;
     Ok(form)
+}
+
+/// В отдельной папке могут быть только уже извлечённые исходные
+/// экземпляры с теми же именами и байтами. Ничего не удаляем.
+pub fn extract(
+    target: &super::creation::Location,
+    files: &[(&str, Vec<u8>)],
+) -> io::Result<usize> {
+    let check = || -> io::Result<usize> {
+        if super::creation::Location::open(&target.path)? != *target {
+            return Err(invalid());
+        }
+        let mut existing = 0;
+        for entry in fs::read_dir(&target.path)? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(invalid)?;
+            let (_, bytes) = files.iter().find(|(n, _)| *n == name).ok_or_else(invalid)?;
+            if read_single(&path, MAX)? != *bytes {
+                return Err(invalid());
+            }
+            existing += 1;
+        }
+        Ok(existing)
+    };
+    let mut keys = std::collections::BTreeSet::new();
+    for (name, data) in files {
+        if !allowed_name(name)
+            || !fits(&target.path.join(name))
+            || !keys.insert(key(name))
+            || data.len() as u64 > MAX
+        {
+            return Err(invalid());
+        }
+    }
+    let existing = check()?;
+    for (name, bytes) in files {
+        if super::creation::Location::open(&target.path)? != *target {
+            return Err(invalid());
+        }
+        let copy = describe(PathBuf::from(name), bytes);
+        publish(&target.path, &copy, bytes)?;
+    }
+    if check()? != files.len() {
+        return Err(invalid());
+    }
+    Ok(existing)
 }

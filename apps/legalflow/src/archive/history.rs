@@ -131,6 +131,17 @@ fn current_path(path: &Path, old: &str, earlier: &[String], now: &str) -> PathBu
 }
 
 impl Case {
+    pub fn recorded(&self, id: u64, original: &Original) -> bool {
+        self.files.iter().find(|d| d.id == id).is_some_and(|doc| {
+            doc.history.iter().chain([&doc.current]).any(|v| {
+                v.kind != Kind::Missing
+                    && v.file.path == original.path
+                    && v.file.size == original.size
+                    && v.file.sha256 == original.sha256
+            })
+        })
+    }
+
     pub fn reserved(&self) -> impl Iterator<Item = PathBuf> {
         self.files.iter().flat_map(|d| {
             d.history

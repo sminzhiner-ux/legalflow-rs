@@ -1,6 +1,6 @@
 use super::{Practice, Value, archive, fs, json};
 
-fn package(p: &Practice) -> Value {
+pub(super) fn package(p: &Practice) -> Value {
     let form: Value = serde_json::from_slice(include_bytes!(
         "../../../../../examples/archive/with-attachments.json"
     ))
