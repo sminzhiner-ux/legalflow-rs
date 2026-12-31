@@ -59,9 +59,7 @@ impl Blueprint {
             ]);
             let mut titles = BTreeSet::new();
             for (i, title) in item.cases.into_iter().enumerate() {
-                if !allowed_name(&title)
-                    || code(&title).is_some()
-                    || !titles.insert(label(&title))
+                if !allowed_name(&title) || code(&title).is_some() || !titles.insert(label(&title))
                 {
                     return Err(NAMES);
                 }
@@ -74,7 +72,13 @@ impl Blueprint {
         if clients.is_empty() {
             return Err(NAMES);
         }
-        Ok((Scope { clients, exclude: vec![] }, folders))
+        Ok((
+            Scope {
+                clients,
+                exclude: vec![],
+            },
+            folders,
+        ))
     }
 }
 
@@ -137,12 +141,21 @@ impl Preview {
                 (index, None)
             }
             Err(_) => {
-                let index = inventory::index_path(Some(&root.path), file, false).map_err(|_| EMPTY)?;
+                let index =
+                    inventory::index_path(Some(&root.path), file, false).map_err(|_| EMPTY)?;
                 let saved = archive::load(&index).map_err(|_| EMPTY)?;
                 (index, Some(saved))
             }
         };
-        Ok((Self { root, index, folders, scope }, saved))
+        Ok((
+            Self {
+                root,
+                index,
+                folders,
+                scope,
+            },
+            saved,
+        ))
     }
 }
 
@@ -189,7 +202,9 @@ fn complete(plan: Preview, saved: Snapshot, code: String) -> Result<()> {
     plan.root.resume(&plan.folders).map_err(|_| RETRY)?;
     let mut catalog = Catalog::empty(reconcile::identity(path, &plan.scope)?);
     let listing = scan(path, plan.scope).map_err(|_| RETRY)?;
-    catalog.refresh(listing, reconcile::now()).map_err(|_| RETRY)?;
+    catalog
+        .refresh(listing, reconcile::now())
+        .map_err(|_| RETRY)?;
     managed.verify(path)?;
     managed.confirmed = catalog.identifiers();
     catalog.managed = Some(managed);
@@ -232,7 +247,9 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let saved = match saved {
         Some(saved) => saved,
         None => {
-            let pending = Pending { creating: code.clone() };
+            let pending = Pending {
+                creating: code.clone(),
+            };
             let text = serde_json::to_string(&pending).map_err(|_| RETRY)?;
             archive::create(&plan.index, &text).map_err(|_| EMPTY)?;
             archive::load(&plan.index).map_err(|_| RETRY)?

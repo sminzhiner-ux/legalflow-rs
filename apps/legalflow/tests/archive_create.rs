@@ -18,7 +18,11 @@ impl Practice {
         let root = dir.path().join("Работа");
         let source = dir.path().join("new.json");
         fs::create_dir(&root).unwrap();
-        fs::write(&source, include_bytes!("../../../examples/archive/new.json")).unwrap();
+        fs::write(
+            &source,
+            include_bytes!("../../../examples/archive/new.json"),
+        )
+        .unwrap();
         Self {
             root,
             source,

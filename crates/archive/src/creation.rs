@@ -1,6 +1,6 @@
 //! Начало нового архива только в выбранной пустой папке владельца.
-use super::inventory::{archive_root, component, hidden, key, local_disk, root};
 use super::invalid;
+use super::inventory::{archive_root, component, hidden, key, local_disk, root};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,7 +19,10 @@ impl Location {
     pub fn open(base: &Path) -> io::Result<Self> {
         let path = archive_root(base)?;
         if !local_disk(&path)
-            || !path.file_name().and_then(|n| n.to_str()).is_some_and(allowed_name)
+            || !path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(allowed_name)
         {
             return Err(invalid());
         }
@@ -100,7 +103,11 @@ impl Location {
     }
 }
 
-fn inspect(path: &Path, allowed: &BTreeSet<PathBuf>, found: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+fn inspect(
+    path: &Path,
+    allowed: &BTreeSet<PathBuf>,
+    found: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
     for entry in fs::read_dir(path)? {
         let child = entry?.path();
         if !allowed.contains(&child) || root(&child)? != child || !found.insert(child.clone()) {
@@ -118,20 +125,30 @@ pub fn allowed_name(name: &str) -> bool {
         || hidden(name)
         || name.starts_with("~$")
         || name.contains(['*', '?', '"', '<', '>', '|'])
-        || name.chars().any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        || name
+            .chars()
+            .any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         || name.chars().count() > 100
         || !name.nfc().eq(name.chars())
     {
         return false;
     }
-    let base = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
-    !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        && !["COM", "LPT"].into_iter().any(|p| {
-            base.strip_prefix(p)
-                .is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
-        })
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_uppercase();
+    !matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !["COM", "LPT"].into_iter().any(|p| {
+        base.strip_prefix(p)
+            .is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
+    })
 }
 
 pub fn fits(path: &Path) -> bool {
-    path.to_str().is_some_and(|s| s.encode_utf16().count() <= 247)
+    path.to_str()
+        .is_some_and(|s| s.encode_utf16().count() <= 247)
 }
