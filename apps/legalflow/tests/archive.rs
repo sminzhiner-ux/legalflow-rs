@@ -350,6 +350,9 @@ fn status_stays_available_after_an_interruption_or_a_wrong_choice_of_source() {
     put(&root, "Маяк/Дела/Д-001/2.pdf");
     let call = |action| update(&root, &scope(), action, &db);
     refused(update(&root, &scope(), "attach", &root.join("db")));
+    let side = temp.path().join("service-WAL");
+    refused(update(&root, &scope(), "attach", &side));
+    assert!(!side.exists());
     refused(call("sync"));
     let before = result(call("attach"));
     refused(call("attach"));
@@ -359,7 +362,14 @@ fn status_stays_available_after_an_interruption_or_a_wrong_choice_of_source() {
     assert!(!status.to_string().contains("Маяк"));
     let other = temp.path().join("Другое");
     fs::rename(root.join("Маяк"), &other).unwrap();
-    refused(call("sync"));
+    let reason = |output: Output| {
+        let message = String::from_utf8(output.stderr.clone()).unwrap();
+        assert!(!message.contains("Маяк"));
+        assert!(!message.contains("owner"));
+        refused(output);
+        message
+    };
+    assert!(reason(call("sync")).contains("Обход"));
     assert_eq!(result(call("status")), status);
     fs::rename(&other, root.join("Маяк")).unwrap();
     fs::rename(&root, &other).unwrap();
@@ -369,10 +379,10 @@ fn status_stays_available_after_an_interruption_or_a_wrong_choice_of_source() {
     fs::rename(&other, &root).unwrap();
     let mut wrong = scope();
     wrong["clients"][0]["name"] = json!("Новый клиент");
-    refused(update(&root, &wrong, "sync", &db));
+    assert!(reason(update(&root, &wrong, "sync", &db)).contains("список разделов"));
     let journal = temp.path().join("owner-journal");
     fs::write(&journal, b"unrelated").unwrap();
-    refused(call("sync"));
+    assert!(reason(call("sync")).contains("журналов"));
     assert_eq!(fs::read(&journal).unwrap(), b"unrelated");
     fs::remove_file(journal).unwrap();
     assert_eq!(result(call("status")), status);
@@ -384,4 +394,55 @@ fn status_stays_available_after_an_interruption_or_a_wrong_choice_of_source() {
     let warning = result(call("status"));
     assert_eq!(warning["missing_cases"], 1);
     assert_eq!(warning["missing_files"], 1);
+}
+
+#[test]
+fn a_similar_client_name_and_equal_files_do_not_transfer_a_case_between_sections() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("index");
+    let mut selection = scope();
+    selection["clients"][0]["name"] = json!("МАЯК");
+    let place = "Линия/Дела/Д-001";
+    put(&root.join(place), "Шаблон.pdf");
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    let before = result(update(&root, &selection, "attach", &db));
+    fs::rename(root.join(place), root.join("Маяк/Дела/Д-001")).unwrap();
+    let current = result(update(&root, &selection, "sync", &db));
+    let cases = &current["cases"];
+    assert_eq!(cases.as_array().unwrap().len(), 2);
+    assert_eq!(cases[0]["id"], before["cases"][0]["id"]);
+    assert!(cases[0]["missing_since"].is_string());
+    assert_ne!(cases[0]["files"][0]["id"], cases[1]["files"][0]["id"]);
+    assert_eq!(cases[1]["client"], "Маяк");
+    assert_eq!(cases[1]["previous_paths"], json!([]));
+}
+
+#[test]
+fn renaming_a_case_keeps_last_known_path_for_a_previously_missing_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("index");
+    let old = root.join("Линия/Дела/Д-001 Спор");
+    let new = old.with_file_name("Д-001 Иск");
+    put(&old, "a");
+    fs::write(old.join("b"), b"other").unwrap();
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    let run = |action| result(update(&root, &scope(), action, &db));
+    let original = run("attach");
+    fs::remove_file(old.join("b")).unwrap();
+    let lost = run("sync");
+    fs::rename(&old, &new).unwrap();
+    let seen = run("sync");
+    assert_eq!(seen["cases"].as_array().unwrap().len(), 1);
+    let files = &seen["cases"][0]["files"];
+    assert_eq!(files[0]["id"], original["cases"][0]["files"][0]["id"]);
+    assert_eq!(files[0]["current"]["kind"], "moved");
+    assert_eq!(files[1], lost["cases"][0]["files"][1]);
+    assert_eq!(run("sync")["cases"], seen["cases"]);
+    fs::write(new.join("b"), b"other").unwrap();
+    let back = run("sync");
+    let found = &back["cases"][0]["files"][1];
+    assert_eq!(found["id"], files[1]["id"]);
+    assert_eq!(found["current"]["kind"], "returned");
 }

@@ -138,6 +138,9 @@ pub fn index_path(base: Option<&Path>, file: &Path, new: bool) -> io::Result<Pat
         return Err(invalid());
     }
     for suffix in ["-journal", "-shm", "-wal"] {
+        if path.to_string_lossy().to_ascii_lowercase().ends_with(suffix) {
+            return Err(invalid());
+        }
         let mut side = path.as_os_str().to_owned();
         side.push(suffix);
         if !matches!(Path::new(&side).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {

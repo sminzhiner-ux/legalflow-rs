@@ -1,6 +1,6 @@
 //! История относится к месту в деле. Сходство двух документов
 //! из разных дел или из разных комплектов не переносит связи.
-use super::{Area, Candidate, Listing, LooseFile, Original, Result, key, package};
+use super::{Area, Candidate, Listing, LooseFile, Original, Result, client_code, package};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -142,10 +142,12 @@ impl Case {
         let mut absent = Vec::new();
         for doc in &mut self.files {
             let file = &doc.current.file;
-            let path = match file.path.strip_prefix(&old) {
-                Ok(suffix) if old != self.path => Path::new(&self.path).join(suffix),
-                _ => file.path.clone(),
-            };
+            let suffix = std::iter::once(&old)
+                .chain(self.previous_paths.iter().rev())
+                .find_map(|base| file.path.strip_prefix(base).ok());
+            let path = suffix
+                .map(|p| Path::new(&self.path).join(p))
+                .unwrap_or_else(|| file.path.clone());
             if let Some(found) = fresh.remove(&path) {
                 doc.seen(at, found);
             } else {
@@ -191,23 +193,28 @@ impl Case {
 
 impl Case {
     fn pair(&self) -> Option<(String, String)> {
-        Some((key(&self.client), key(self.code.as_ref()?)))
+        client_code(&self.client, self.code.as_deref())
     }
 
     fn same_files(&self, entry: &Candidate) -> bool {
-        if self.files.is_empty() || self.files.len() != entry.files.len() {
+        let mut present = self.files.iter().filter(|d| d.current.kind != Kind::Missing);
+        if self.client != entry.client
+            || Path::new(&self.path).parent() != Path::new(&entry.path).parent()
+            || self.missing_since.is_some()
+            || entry.files.is_empty()
+            || present.clone().count() != entry.files.len()
+        {
             return false;
         }
         let proposed: BTreeMap<_, _> = entry.files.iter().map(|f| (&f.path, f)).collect();
-        self.files.iter().all(|d| {
+        present.all(|d| {
             let f = &d.current.file;
-            d.current.kind != Kind::Missing
-                && f.path.strip_prefix(&self.path).is_ok_and(|p| {
-                    let path = Path::new(&entry.path).join(p);
-                    proposed
-                        .get(&path)
-                        .is_some_and(|g| g.size == f.size && g.sha256 == f.sha256)
-                })
+            f.path.strip_prefix(&self.path).is_ok_and(|p| {
+                let path = Path::new(&entry.path).join(p);
+                proposed
+                    .get(&path)
+                    .is_some_and(|g| g.size == f.size && g.sha256 == f.sha256)
+            })
         })
     }
 

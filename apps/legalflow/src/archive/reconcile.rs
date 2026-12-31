@@ -1,5 +1,5 @@
 use super::history::Catalog;
-use super::{Result, Scope, inventory, scan, settings};
+use super::{Scope, inventory, scan, settings};
 use legalflow_storage::archive;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -7,8 +7,17 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::SystemTime;
 
+type Result<T> = std::result::Result<T, &'static str>;
+
+const SCOPE: &str = "Проверьте корень и список разделов. Для новой области нужен отдельный индекс.";
+const INDEX: &str = "Проверьте индекс, права и наличие журналов SQLite. Не удаляйте журналы.";
+const READ: &str = "Обход не закончен. Сверьте доступ к папкам, состав разделов и исключения.";
+const WRITE: &str = "Опись не сохранена. Проверьте права, место и завершение другой сверки.";
+const ARGS: &str = "Сверьте параметры команды архива.";
+
 fn identity(root: &Path, scope: &Scope) -> Result<String> {
-    let bytes = serde_json::to_vec(&(inventory::root(root)?, scope))?;
+    let dir = inventory::root(root).map_err(|_| READ)?;
+    let bytes = serde_json::to_vec(&(dir, scope)).map_err(|_| SCOPE)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -24,50 +33,59 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         && action == "status"
         && flag == "--db"
     {
-        let path = inventory::index_path(None, db.as_ref(), false)?;
-        let saved = archive::load(&path)?;
-        let catalog: Catalog = serde_json::from_str(&saved.state)?;
-        return Ok(serde_json::to_vec_pretty(&catalog.status(saved.revision))?);
+        let path = inventory::index_path(None, db.as_ref(), false).map_err(|_| INDEX)?;
+        let saved = archive::load(&path).map_err(|_| INDEX)?;
+        let catalog: Catalog = serde_json::from_str(&saved.state).map_err(|_| INDEX)?;
+        return serde_json::to_vec_pretty(&catalog.status(saved.revision)).map_err(|_| INDEX);
     }
     let [action, root, source, flag, db] = args else {
-        return Err("Сверьте параметры архива.".into());
+        return Err(ARGS);
     };
     let new = action == "attach";
     if flag != "--db" || (!new && action != "sync") {
-        return Err("Сверьте команду архива.".into());
+        return Err(ARGS);
     }
-    let root = Path::new(root);
+    let root = inventory::root(root.as_ref()).map_err(|_| READ)?;
+    let root = root.as_path();
     let source = Path::new(source);
-    let path = inventory::index_path(Some(root), db.as_ref(), new)?;
-    let previous = if new { None } else { Some(archive::load(&path)?) };
-    let scope = settings(root, source)?;
+    let scope = settings(root, source).map_err(|_| SCOPE)?;
     let bound = identity(root, &scope)?;
+    let index = || inventory::index_path(Some(root), db.as_ref(), new).map_err(|_| INDEX);
+    let path = index()?;
+    let previous = if new {
+        None
+    } else {
+        Some(archive::load(&path).map_err(|_| INDEX)?)
+    };
     let (mut catalog, revision) = match &previous {
         Some(saved) => (
-            serde_json::from_str::<Catalog>(&saved.state)?,
-            saved.revision.checked_add(1).ok_or("Проверьте индекс.")?,
+            serde_json::from_str::<Catalog>(&saved.state).map_err(|_| INDEX)?,
+            saved.revision.checked_add(1).ok_or(INDEX)?,
         ),
         None => (Catalog::empty(bound.clone()), 1),
     };
     if catalog.scope != bound {
-        return Err("Состав разделов изменился.".into());
+        return Err(SCOPE);
     }
-    let listing = scan(root, scope)?;
-    if bound != identity(root, &settings(root, source)?)?
-        || path != inventory::index_path(Some(root), db.as_ref(), new)?
-    {
-        return Err("Проверьте границы сверки.".into());
+    let listing = scan(root, scope).map_err(|_| READ)?;
+    if bound != identity(root, &settings(root, source).map_err(|_| SCOPE)?)? {
+        return Err(SCOPE);
     }
     let at = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339();
-    catalog.refresh(listing, at)?;
+    catalog.refresh(listing, at).map_err(|_| INDEX)?;
     let output = serde_json::to_vec_pretty(&Report {
         revision,
         catalog: &catalog,
-    })?;
-    let state = serde_json::to_string(&catalog)?;
-    match previous {
-        Some(saved) => archive::replace(&path, &saved, &state)?,
-        None => archive::create(&path, &state)?,
+    })
+    .map_err(|_| INDEX)?;
+    let state = serde_json::to_string(&catalog).map_err(|_| INDEX)?;
+    if path != index()? {
+        return Err(INDEX);
     }
+    match previous {
+        Some(saved) => archive::replace(&path, &saved, &state),
+        None => archive::create(&path, &state),
+    }
+    .map_err(|_| WRITE)?;
     Ok(output)
 }

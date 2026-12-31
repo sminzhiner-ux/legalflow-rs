@@ -1,6 +1,7 @@
 //! Локальный индекс учебных папок. Никогда не открываем его как базу службы.
 use super::Result;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use std::io::Read;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
@@ -10,6 +11,21 @@ const SCHEMA: i64 = 1;
 pub struct Snapshot {
     pub revision: i64,
     pub state: String,
+}
+
+// Не даём SQLite открыть постороннюю базу даже для чтения.
+// Для WAL оно само может потребовать служебные файлы рядом с источником.
+fn header(path: &Path) -> Result<()> {
+    let mut bytes = [0; 72];
+    std::fs::File::open(path)?.read_exact(&mut bytes)?;
+    if &bytes[..16] != b"SQLite format 3\0"
+        || bytes[18..20] != [1, 1]
+        || bytes[60..64] != (SCHEMA as u32).to_be_bytes()
+        || bytes[68..72] != (ARCHIVE as u32).to_be_bytes()
+    {
+        return Err("Нужен индекс этой версии архива.".into());
+    }
+    Ok(())
 }
 
 fn connect(path: &Path, writable: bool) -> Result<Connection> {
@@ -41,6 +57,7 @@ fn validate(db: &Connection) -> Result<()> {
 }
 
 pub fn load(path: &Path) -> Result<Snapshot> {
+    header(path)?;
     let db = connect(path, false)?;
     validate(&db)?;
     Ok(db.query_row(
@@ -81,6 +98,7 @@ pub fn create(path: &Path, state: &str) -> Result<()> {
 /// Между чтением и записью проходит обход диска без блокировки SQLite.
 /// Не позволяем старому обходу отменить более свежий, в том числе после возврата копии.
 pub fn replace(path: &Path, previous: &Snapshot, state: &str) -> Result<()> {
+    header(path)?;
     let mut db = connect(path, true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     validate(&tx)?;

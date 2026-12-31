@@ -12,6 +12,9 @@ fn unfinished_or_stale_survey_does_not_replace_a_confirmed_one() {
     assert!(Store::open(&path).is_err());
     let old = archive::load(&path).unwrap();
     assert_eq!(old.state, "[1]");
+    let mut other = archive::load(&path).unwrap();
+    other.state = "[0]".to_owned();
+    assert!(archive::replace(&path, &other, "[9]").is_err());
     assert!(archive::replace(&path, &old, "broken").is_err());
     assert_eq!(archive::load(&path).unwrap().revision, 1);
     archive::replace(&path, &old, "[2]").unwrap();
@@ -31,10 +34,20 @@ fn archive_never_replaces_service_or_foreign_files() {
     drop(Store::open(&path).unwrap());
     let empty = tmp.path().join("empty");
     fs::write(&empty, []).unwrap();
-    for target in [path, empty] {
+    let wal = tmp.path().join("foreign");
+    let foreign = rusqlite::Connection::open(&wal).unwrap();
+    let mode: String = foreign
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    foreign.execute_batch("CREATE TABLE data(id)").unwrap();
+    drop(foreign);
+    for target in [path, empty, wal] {
         let before = fs::read(&target).unwrap();
+        let members = fs::read_dir(tmp.path()).unwrap().count();
         assert!(archive::create(&target, "{}").is_err());
         assert!(archive::load(&target).is_err());
         assert_eq!(fs::read(&target).unwrap(), before);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), members);
     }
 }

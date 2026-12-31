@@ -73,6 +73,10 @@ fn code(path: &str) -> Option<String> {
     .then(|| token.to_owned())
 }
 
+fn client_code(client: &str, code: Option<&str>) -> Option<(String, String)> {
+    Some((key(client), key(code?)))
+}
+
 fn package(path: &str) -> bool {
     matches!(
         inventory::section_name(name(path)).as_str(),
@@ -110,7 +114,7 @@ impl Candidate {
     }
 
     fn pair(&self) -> Option<(String, String)> {
-        Some((key(&self.client), key(self.code.as_ref()?)))
+        client_code(&self.client, self.code.as_deref())
     }
 
     fn matches(&self, words: &[&str]) -> bool {
@@ -206,10 +210,14 @@ fn settings(root: &Path, source: &Path) -> Result<Scope> {
     )?)
 }
 
-pub fn run(args: &[OsString]) -> Result<Vec<u8>> {
+pub fn run(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
     if !matches!(args.first(), Some(a) if a == "scan") {
         return reconcile::run(args);
     }
+    query(args).map_err(|_| "Опись не готова. Сверьте команду, доступ, исключения и папки архива.")
+}
+
+fn query(args: &[OsString]) -> Result<Vec<u8>> {
     let [_, root, scope, tail @ ..] = args else {
         return Err("Проверьте команду.".into());
     };
