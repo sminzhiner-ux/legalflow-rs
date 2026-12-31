@@ -4,6 +4,8 @@ mod checks;
 mod copies;
 mod correction;
 mod deadlines;
+#[cfg(test)]
+mod handover_tests;
 use super::{Action, Card, Case, Mode, Request, Result};
 use crate::notifications::{Part, Sender, authorized, result};
 use crate::telegram::api::Api;
