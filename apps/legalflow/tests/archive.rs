@@ -248,3 +248,229 @@ fn links_and_special_files_do_not_expand_the_selected_scope() {
     let _socket = UnixListener::bind(&alias).unwrap();
     refused(scan(&root, &scope(), &[]));
 }
+
+fn update(root: &Path, config: &Value, action: &str, db: &Path) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_legalflow"));
+    cmd.args(["archive", action]);
+    if action != "status" {
+        let source = root.with_file_name("scope.json");
+        fs::write(&source, config.to_string()).unwrap();
+        cmd.arg(root).arg(source);
+    }
+    cmd.arg("--db").arg(db).output().unwrap()
+}
+
+#[test]
+fn a_rename_keeps_the_same_record_in_only_one_case() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("Индекс");
+    let case = "Линия/Дела/Д-001 Иск";
+    let path = format!("{case}/Отзыв.pdf");
+    put(&root, &path);
+    put(&root, "Маяк/Дела/Д-001 Иск/Отзыв.pdf");
+    let run = |action| result(update(&root, &scope(), action, &db));
+    let original = run("attach");
+    let first = &original["cases"][0];
+    let file = &first["files"][0];
+    assert_ne!(file["id"], original["cases"][1]["files"][0]["id"]);
+    let revised = format!("{case}/Отзыв ответчика.pdf");
+    fs::rename(root.join(&path), root.join(&revised)).unwrap();
+    let moved = run("sync");
+    let doc = &moved["cases"][0]["files"][0];
+    assert_eq!(file["id"], doc["id"]);
+    assert_eq!(doc["history"][0]["file"]["path"], path);
+    assert_eq!(doc["current"]["kind"], "moved");
+    assert_eq!(doc["current"]["file"]["path"], revised);
+    assert_eq!(moved["cases"][1], original["cases"][1]);
+    assert_eq!(run("sync")["cases"], moved["cases"]);
+
+    fs::write(root.join(&revised), b"xyz").unwrap();
+    let changed = run("sync");
+    let doc = &changed["cases"][0]["files"][0];
+    assert_eq!(doc["current"]["kind"], "changed");
+    assert_eq!(doc["history"][1], moved["cases"][0]["files"][0]["current"]);
+    let hash = &doc["current"]["file"]["sha256"];
+    assert_ne!(hash, &doc["history"][1]["file"]["sha256"]);
+
+    let new = "Линия/Дела/Д-001 Взыскание";
+    fs::rename(root.join(case), root.join(new)).unwrap();
+    let renamed = run("sync");
+    let current = &renamed["cases"][0];
+    assert_eq!(current["path"], new);
+    assert_eq!(current["previous_paths"], json!([case]));
+    assert_eq!(current["id"], first["id"]);
+    assert_eq!(current["files"][0]["id"], file["id"]);
+    assert_eq!(run("sync")["cases"], renamed["cases"]);
+    assert_eq!(
+        fs::read(root.join(new).join("Отзыв ответчика.pdf")).unwrap(),
+        b"xyz"
+    );
+}
+
+#[test]
+fn ambiguous_moves_or_a_copy_over_another_original_do_not_transfer_the_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("index");
+    let folder = root.join("Линия/Дела/Д-001");
+    put(&folder, "1.pdf");
+    put(&folder, "2.pdf");
+    fs::write(folder.join("2.pdf"), b"def").unwrap();
+    put(&root, "Маяк/Дела/Д-001/1.pdf");
+    let run = |action| result(update(&root, &scope(), action, &db));
+    let before = run("attach");
+    fs::remove_file(folder.join("1.pdf")).unwrap();
+    fs::write(folder.join("2.pdf"), b"abc").unwrap();
+    let changed = run("sync");
+    let pair = &changed["cases"][0]["files"];
+    assert_eq!(pair[0]["current"]["kind"], "missing");
+    assert_eq!(pair[1]["current"]["kind"], "changed");
+    assert_eq!(pair[1]["id"], before["cases"][0]["files"][1]["id"]);
+
+    put(&folder, "3.pdf");
+    put(&folder, "4.pdf");
+    fs::remove_file(folder.join("2.pdf")).unwrap();
+    let after = run("sync");
+    let files = &after["cases"][0]["files"];
+    assert_eq!(files.as_array().unwrap().len(), 4);
+    for i in 0..2 {
+        assert_eq!(files[i]["current"]["kind"], "missing");
+        assert_eq!(files[i]["verify"].as_array().unwrap().len(), 2);
+    }
+    assert_eq!(run("sync")["cases"], after["cases"]);
+    put(&folder, "1.pdf");
+    let returned = run("sync");
+    assert_eq!(
+        returned["cases"][0]["files"][0]["current"]["kind"],
+        "returned"
+    );
+}
+
+#[test]
+fn status_stays_available_after_an_interruption_or_a_wrong_choice_of_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("owner");
+    put(&root, "Линия/Дела/Д-001/1.pdf");
+    put(&root, "Маяк/Дела/Д-001/2.pdf");
+    let call = |action| update(&root, &scope(), action, &db);
+    refused(update(&root, &scope(), "attach", &root.join("db")));
+    let side = temp.path().join("service-WAL");
+    refused(update(&root, &scope(), "attach", &side));
+    assert!(!side.exists());
+    refused(call("sync"));
+    let before = result(call("attach"));
+    refused(call("attach"));
+    let status = result(call("status"));
+    assert_eq!(status["checked"], before["checked"]);
+    assert_eq!(status["revision"], 1);
+    assert!(!status.to_string().contains("Маяк"));
+    let other = temp.path().join("Другое");
+    fs::rename(root.join("Маяк"), &other).unwrap();
+    let reason = |output: Output| {
+        let message = String::from_utf8(output.stderr.clone()).unwrap();
+        assert!(!message.contains("Маяк"));
+        assert!(!message.contains("owner"));
+        refused(output);
+        message
+    };
+    assert!(reason(call("sync")).contains("Обход"));
+    assert_eq!(result(call("status")), status);
+    fs::rename(&other, root.join("Маяк")).unwrap();
+    fs::rename(&root, &other).unwrap();
+    refused(update(&other, &scope(), "sync", &db));
+    refused(call("sync"));
+    assert_eq!(result(call("status")), status);
+    fs::rename(&other, &root).unwrap();
+    let mut wrong = scope();
+    wrong["clients"][0]["name"] = json!("Новый клиент");
+    assert!(reason(update(&root, &wrong, "sync", &db)).contains("список разделов"));
+    let journal = temp.path().join("owner-journal");
+    fs::write(&journal, b"unrelated").unwrap();
+    assert!(reason(call("sync")).contains("журналов"));
+    assert_eq!(fs::read(&journal).unwrap(), b"unrelated");
+    fs::remove_file(journal).unwrap();
+    assert_eq!(result(call("status")), status);
+    let current = result(call("sync"));
+    assert_eq!(current["revision"], 2);
+    assert_eq!(current["cases"], before["cases"]);
+    fs::rename(root.join("Маяк/Дела/Д-001"), &other).unwrap();
+    result(call("sync"));
+    let warning = result(call("status"));
+    assert_eq!(warning["missing_cases"], 1);
+    assert_eq!(warning["missing_files"], 1);
+}
+
+#[test]
+fn a_similar_client_name_and_equal_files_do_not_transfer_a_case_between_sections() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("index");
+    let mut selection = scope();
+    selection["clients"][0]["name"] = json!("МАЯК");
+    let place = "Линия/Дела/Д-001";
+    put(&root.join(place), "Шаблон.pdf");
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    let before = result(update(&root, &selection, "attach", &db));
+    fs::rename(root.join(place), root.join("Маяк/Дела/Д-001")).unwrap();
+    let current = result(update(&root, &selection, "sync", &db));
+    let cases = &current["cases"];
+    assert_eq!(cases.as_array().unwrap().len(), 2);
+    assert_eq!(cases[0]["id"], before["cases"][0]["id"]);
+    assert!(cases[0]["missing_since"].is_string());
+    assert_ne!(cases[0]["files"][0]["id"], cases[1]["files"][0]["id"]);
+    assert_eq!(cases[1]["client"], "Маяк");
+    assert_eq!(cases[1]["previous_paths"], json!([]));
+}
+
+#[test]
+fn renaming_a_case_keeps_last_known_path_for_a_previously_missing_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("index");
+    let old = root.join("Линия/Дела/Д-001 Спор");
+    let new = old.with_file_name("Д-001 Иск");
+    put(&old, "a");
+    fs::write(old.join("b"), b"other").unwrap();
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    let run = |action| result(update(&root, &scope(), action, &db));
+    let original = run("attach");
+    fs::remove_file(old.join("b")).unwrap();
+    let lost = run("sync");
+    fs::rename(&old, &new).unwrap();
+    let seen = run("sync");
+    assert_eq!(seen["cases"].as_array().unwrap().len(), 1);
+    let files = &seen["cases"][0]["files"];
+    assert_eq!(files[0]["id"], original["cases"][0]["files"][0]["id"]);
+    assert_eq!(files[0]["current"]["kind"], "moved");
+    assert_eq!(files[1], lost["cases"][0]["files"][1]);
+    assert_eq!(run("sync")["cases"], seen["cases"]);
+    fs::write(new.join("b"), b"other").unwrap();
+    let back = run("sync");
+    let found = &back["cases"][0]["files"][1];
+    assert_eq!(found["id"], files[1]["id"]);
+    assert_eq!(found["current"]["kind"], "returned");
+}
+
+#[test]
+fn sync_must_not_silently_discard_metadata_from_a_newer_version() {
+    use legalflow_storage::archive;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("index");
+    put(&root, "Линия/Дела/Д-001/1.pdf");
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    result(update(&root, &scope(), "attach", &db));
+    let saved = archive::load(&db).unwrap();
+    for name in ["next", "folders", "sha256"] {
+        let field = format!("\"{name}\":");
+        let extra = format!("\"extra\":2,{field}");
+        let changed = saved.state.replacen(&field, &extra, 1);
+        assert_ne!(changed, saved.state);
+        archive::replace(&db, &archive::load(&db).unwrap(), &changed).unwrap();
+        refused(update(&root, &scope(), "sync", &db));
+        refused(update(&root, &scope(), "status", &db));
+        assert_eq!(archive::load(&db).unwrap().state, changed);
+    }
+}

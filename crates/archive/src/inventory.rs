@@ -103,19 +103,81 @@ fn archive_root(path: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-pub fn settings(base: &Path, file: &Path) -> io::Result<Vec<u8>> {
-    let base = archive_root(base)?;
+fn external(file: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(file)?;
     let parent = root(path.parent().ok_or_else(invalid)?)?;
     let path = parent.join(path.file_name().ok_or_else(invalid)?);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(invalid)?;
+    if !component(name) {
+        return Err(invalid());
+    }
+    Ok(path)
+}
+
+fn outside(base: &Path, file: &Path) -> io::Result<PathBuf> {
+    let base = archive_root(base)?;
+    let path = external(file)?;
+    if base.parent().is_none() || path.starts_with(base) {
+        return Err(invalid());
+    }
+    Ok(path)
+}
+
+/// Индекс владельца хранится отдельно от каталога документов.
+pub fn index_path(base: Option<&Path>, file: &Path, new: bool) -> io::Result<PathBuf> {
+    let path = match base {
+        Some(base) => outside(base, file)?,
+        None if !new => external(file)?,
+        _ => return Err(invalid()),
+    };
+    #[cfg(windows)]
+    if !matches!(
+        path.components().next(),
+        Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::Disk(_))
+    ) {
+        return Err(invalid());
+    }
+    for suffix in ["-journal", "-shm", "-wal"] {
+        if path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(suffix)
+        {
+            return Err(invalid());
+        }
+        let mut side = path.as_os_str().to_owned();
+        side.push(suffix);
+        if !matches!(Path::new(&side).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
+            return Err(invalid());
+        }
+    }
+    if new {
+        if !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            return Err(invalid());
+        }
+    } else {
+        let info = regular_external(&path)?;
+        unchanged(&info, &open_single(&path)?.metadata()?)?;
+    }
+    Ok(path)
+}
+
+fn regular_external(path: &Path) -> io::Result<Metadata> {
     let info = path.symlink_metadata()?;
-    if base.parent().is_none()
-        || path.starts_with(base)
-        || !info.is_file()
-        || !plain(&info)
-        || path.canonicalize()? != path
-        || info.len() > 1_048_576
-    {
+    if !info.is_file() || !plain(&info) || path.canonicalize()? != path {
+        return Err(invalid());
+    }
+    Ok(info)
+}
+
+pub fn settings(base: &Path, file: &Path) -> io::Result<Vec<u8>> {
+    let path = outside(base, file)?;
+    let info = regular_external(&path)?;
+    if info.len() > 1_048_576 {
         return Err(invalid());
     }
     let mut bytes = Vec::new();

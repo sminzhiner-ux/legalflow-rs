@@ -1,5 +1,8 @@
 //! Опись для владельца. Кандидат из имени папки не означает
 //! подтверждения связи с производством или с записью в другой базе.
+mod history;
+mod reconcile;
+
 use legalflow_archive::Original;
 use legalflow_archive::inventory::{self, Folder, key};
 use serde::{Deserialize, Serialize};
@@ -9,14 +12,14 @@ use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Client {
     name: String,
     cases: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Scope {
     clients: Vec<Client>,
@@ -32,14 +35,14 @@ struct Listing {
     unassigned: Vec<LooseFile>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Area {
     client: String,
     path: String,
     folders: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct LooseFile {
     client: String,
     #[serde(flatten)]
@@ -68,6 +71,10 @@ fn code(path: &str) -> Option<String> {
         && !number.is_empty()
         && number.bytes().all(|b| b.is_ascii_digit()))
     .then(|| token.to_owned())
+}
+
+fn client_code(client: &str, code: Option<&str>) -> Option<(String, String)> {
+    Some((key(client), key(code?)))
 }
 
 fn package(path: &str) -> bool {
@@ -107,7 +114,7 @@ impl Candidate {
     }
 
     fn pair(&self) -> Option<(String, String)> {
-        Some((key(&self.client), key(self.code.as_ref()?)))
+        client_code(&self.client, self.code.as_deref())
     }
 
     fn matches(&self, words: &[&str]) -> bool {
@@ -196,8 +203,22 @@ fn scan(root: &Path, scope: Scope) -> Result<Listing> {
     })
 }
 
-pub fn run(args: &[OsString]) -> Result<Vec<u8>> {
-    let [action, root, scope, tail @ ..] = args else {
+fn settings(root: &Path, source: &Path) -> Result<Scope> {
+    let config = inventory::settings(root, source)?;
+    Ok(serde_json::from_slice(
+        config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config),
+    )?)
+}
+
+pub fn run(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
+    if !matches!(args.first(), Some(a) if a == "scan") {
+        return reconcile::run(args);
+    }
+    query(args).map_err(|_| "Опись не готова. Сверьте команду, доступ, исключения и папки архива.")
+}
+
+fn query(args: &[OsString]) -> Result<Vec<u8>> {
+    let [_, root, scope, tail @ ..] = args else {
         return Err("Проверьте команду.".into());
     };
     let query = match tail {
@@ -205,12 +226,10 @@ pub fn run(args: &[OsString]) -> Result<Vec<u8>> {
         [flag, value] if flag == "--find" => value.to_str().filter(|v| !v.trim().is_empty()),
         _ => return Err("Проверьте параметры поиска.".into()),
     };
-    if action != "scan" || (!tail.is_empty() && query.is_none()) {
+    if !tail.is_empty() && query.is_none() {
         return Err("Проверьте запрос.".into());
     }
-    let config = inventory::settings(root.as_ref(), scope.as_ref())?;
-    let settings = serde_json::from_slice(config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config))?;
-    let mut listing = scan(root.as_ref(), settings)?;
+    let mut listing = scan(root.as_ref(), settings(root.as_ref(), scope.as_ref())?)?;
     if let Some(text) = query {
         let normalized = key(text);
         let words: Vec<_> = normalized.split_whitespace().collect();

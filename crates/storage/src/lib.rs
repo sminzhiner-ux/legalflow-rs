@@ -1,5 +1,6 @@
 //! Хранение подготовленных сведений о заседании в SQLite.
 mod ai;
+pub mod archive;
 mod cases;
 mod delivery;
 mod dispatch;

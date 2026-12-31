@@ -16,9 +16,12 @@ fn main() -> ExitCode {
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
         (Some("archive"), args) => {
-            let Ok(output) = archive::run(args) else {
-                eprintln!("Опись не готова. Сверьте команду, доступ, исключения и папки архива.");
-                return ExitCode::FAILURE;
+            let output = match archive::run(args) {
+                Ok(value) => value,
+                Err(message) => {
+                    eprintln!("{message}");
+                    return ExitCode::FAILURE;
+                }
             };
             if io::stdout().lock().write_all(&output).is_err() {
                 eprintln!("Не удалось записать опись.");
@@ -156,6 +159,9 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!("  archive scan КОРЕНЬ ОБЛАСТЬ.json [--find СЛОВА]  Прочитать архив дел");
+            println!("  archive attach КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС  Сохранить первую опись");
+            println!("  archive sync КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС    Сверить изменения");
+            println!("  archive status --db ИНДЕКС   Узнать время последней успешной сверки");
             println!("  trial-originals --db БАЗА --case-dir ПАПКА  Проверить копию актов");
             println!(
                 "  service-info --db БАЗА  Пауза КАД, позиция чата, очередь и спорные передачи"
