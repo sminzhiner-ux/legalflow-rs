@@ -38,6 +38,25 @@ pub(super) fn now() -> String {
     chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339()
 }
 
+/// Повторная проверка перед решениями по делам утверждённого плана.
+pub(super) fn refresh_managed(
+    catalog: &mut Catalog,
+    root: &Path,
+    source: &Path,
+    index: &Path,
+) -> Result<()> {
+    let managed = catalog.managed.as_ref().ok_or(INDEX)?;
+    let scope = managed.for_write(root, source, index)?;
+    if identity(root, &scope)? != catalog.scope {
+        return Err(SCOPE);
+    }
+    catalog.before_scan(root)?;
+    let listing = scan(root, scope).map_err(|_| READ)?;
+    managed.verify(root)?;
+    catalog.refresh(listing, now()).map_err(|_| INDEX)?;
+    catalog.check_folders(root)
+}
+
 #[derive(Serialize)]
 struct Report<'a> {
     revision: i64,

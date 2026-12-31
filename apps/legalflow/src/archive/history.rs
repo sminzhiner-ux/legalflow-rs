@@ -16,6 +16,8 @@ pub(super) struct Catalog {
     pub originals: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<super::receive::Receipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_history: Vec<super::links::Change>,
     next: u64,
     areas: Vec<Area>,
     pub cases: Vec<Case>,
@@ -271,6 +273,7 @@ impl Catalog {
             managed: None,
             originals: None,
             receipts: vec![],
+            link_history: vec![],
             next: 1,
             areas: vec![],
             cases: vec![],

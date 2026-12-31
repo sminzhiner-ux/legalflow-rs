@@ -7,6 +7,8 @@ use std::process::{Command, Output};
 mod bundle;
 #[path = "receive/folders.rs"]
 mod folders;
+#[path = "receive/links.rs"]
+mod links;
 
 fn example() -> Value {
     serde_json::from_slice(include_bytes!("../../../../examples/archive/receipt.json")).unwrap()

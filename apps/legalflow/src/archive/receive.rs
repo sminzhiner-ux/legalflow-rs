@@ -4,7 +4,7 @@ mod bundle;
 
 use super::history::{Case, Catalog};
 use super::initialize::digest;
-use super::{Original, inventory, reconcile, scan};
+use super::{Original, inventory, reconcile};
 use bundle::{Member, Related};
 use chrono::NaiveDate;
 use legalflow_archive::creation::{Location, allowed_name, fits};
@@ -174,17 +174,7 @@ impl Intake<'_> {
 
     fn refresh(&mut self) -> Result<()> {
         self.verify()?;
-        let managed = self.catalog.managed.as_ref().ok_or(INDEX)?;
-        let scope = managed.for_write(&self.root, self.source, &self.index)?;
-        if reconcile::identity(&self.root, &scope)? != self.catalog.scope {
-            return Err(INDEX);
-        }
-        self.catalog.before_scan(&self.root)?;
-        let listing = scan(&self.root, scope).map_err(|_| CASE)?;
-        self.catalog
-            .refresh(listing, reconcile::now())
-            .map_err(|_| INDEX)?;
-        self.catalog.check_folders(&self.root)
+        reconcile::refresh_managed(&mut self.catalog, &self.root, self.source, &self.index)
     }
 
     fn commit(&mut self) -> Result<()> {
@@ -221,7 +211,7 @@ impl Intake<'_> {
             r.pending()
                 && r.case_id == case.id
                 && r.members()
-                    .any(|old| receipt.members().any(|m| m.conflicts(old)))
+                    .any(|old| receipt.members().any(|m| m.conflicts(&old.placed)))
         }) {
             return Err(AGAIN);
         }

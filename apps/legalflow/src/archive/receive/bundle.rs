@@ -119,10 +119,10 @@ impl Member {
         original
     }
 
-    pub fn conflicts(&self, other: &Self) -> bool {
+    pub fn conflicts(&self, other: &Original) -> bool {
         inventory::key(&self.placed.path.to_string_lossy())
-            == inventory::key(&other.placed.path.to_string_lossy())
-            || self.placed.sha256 == other.placed.sha256
+            == inventory::key(&other.path.to_string_lossy())
+            || self.placed.sha256 == other.sha256
     }
 }
 
@@ -181,6 +181,14 @@ impl Receipt {
 
     pub(in crate::archive) fn pending(&self) -> bool {
         self.members().any(|m| m.document.is_none())
+    }
+
+    pub(in crate::archive) fn awaiting(&self, case: u64, file: &Original) -> bool {
+        self.case_id == case
+            && self.pending()
+            && self
+                .members()
+                .any(|part| !part.reused && part.conflicts(file))
     }
 
     pub(super) fn verified(
