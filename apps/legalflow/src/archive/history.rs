@@ -286,7 +286,7 @@ impl Catalog {
         let files = self.cases.iter().flat_map(|c| &c.files);
         serde_json::json!({
             "revision": revision,
-            "receipts_pending": self.receipts.iter().filter(|r| r.document.is_none()).count(),
+            "receipts_pending": self.receipts.iter().filter(|r| r.pending()).count(),
             "checked": self.checked,
             "present_cases": self.cases.iter().filter(|c| c.missing_since.is_none()).count(),
             "missing_cases": self.cases.iter().filter(|c| c.missing_since.is_some()).count(),

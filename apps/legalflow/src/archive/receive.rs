@@ -1,8 +1,11 @@
 //! Одна регистрация на каждое поступление. Совпадение файла
 //! не отменяет сведений о другом источнике.
+mod bundle;
+
 use super::history::{Case, Catalog};
 use super::initialize::digest;
 use super::{Original, inventory, reconcile, scan};
+use bundle::{Member, Related};
 use chrono::NaiveDate;
 use legalflow_archive::creation::{Location, allowed_name, fits};
 use legalflow_archive::placement;
@@ -31,15 +34,18 @@ struct Form {
     date: Option<NaiveDate>,
     title: String,
     section: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    related: Vec<Related>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Receipt {
     form: Form,
     case_id: u64,
-    placed: Original,
-    reused: bool,
-    pub document: Option<u64>,
+    #[serde(flatten)]
+    main: Member,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<Member>,
 }
 
 impl Form {
@@ -65,17 +71,8 @@ impl Form {
         if !allowed_name(&item.title) || !allowed_name(&item.file) {
             return Err(FORM);
         }
-        item.ext()?;
+        item.validate_files()?;
         Ok(item)
-    }
-
-    fn ext(&self) -> Result<&str> {
-        let (_, ext) = self.file.rsplit_once('.').ok_or(FORM)?;
-        match ext.to_ascii_lowercase().as_str() {
-            "pdf" | "doc" | "docx" | "odt" | "txt" | "rtf" | "xls" | "xlsx" | "ods" | "png"
-            | "tif" | "tiff" | "jpg" | "jpeg" | "xml" | "sig" | "eml" | "zip" => Ok(ext),
-            _ => Err(FORM),
-        }
     }
 
     fn case<'a>(&self, catalog: &'a Catalog) -> Result<&'a Case> {
@@ -152,36 +149,6 @@ fn prior<'a>(root: &Path, case: &'a Case, bytes: &[u8]) -> Result<Option<&'a Ori
     Ok(seen)
 }
 
-impl Receipt {
-    fn new(form: Form, case: &Case, root: &Path, bytes: &[u8]) -> Result<Self> {
-        let folder = form.folder(case)?;
-        let existing = prior(root, case, bytes)?;
-        let placed = if let Some(file) = existing {
-            file.clone()
-        } else {
-            let day = form
-                .date
-                .map_or_else(|| "Без даты".to_owned(), |date| date.to_string());
-            let title = format!("{day} {}", form.title);
-            placement::free(root, &folder, &title, form.ext()?, bytes, case.reserved())
-                .map_err(|_| FORM)?
-        };
-        Ok(Self {
-            form,
-            case_id: case.id,
-            placed,
-            reused: existing.is_some(),
-            document: None,
-        })
-    }
-
-    fn original(&self) -> Original {
-        let mut original = self.placed.clone();
-        original.path = format!("Дело {}/{}", self.case_id, original.sha256).into();
-        original
-    }
-}
-
 struct Intake<'a> {
     root: PathBuf,
     vault: Location,
@@ -189,7 +156,7 @@ struct Intake<'a> {
     index: PathBuf,
     catalog: Catalog,
     saved: Snapshot,
-    bytes: Vec<u8>,
+    bytes: Vec<Vec<u8>>,
 }
 
 impl Intake<'_> {
@@ -236,22 +203,18 @@ impl Intake<'_> {
             .position(|r| r.form.id == form.id)
         {
             let prior = &self.catalog.receipts[i];
-            if prior.form != form || prior.case_id != case.id || !prior.placed.matches(&self.bytes)
-            {
+            if prior.form != form || prior.case_id != case.id || !prior.matches(&self.bytes) {
                 return Err(CONFLICT);
             }
             return Ok(i);
         }
         let receipt = Receipt::new(form, case, &self.root, &self.bytes)?;
-        if !fits(&self.vault.path.join(receipt.original().path)) {
+        if receipt.members().any(|m| !fits(&self.vault.path.join(m.original(case.id).path))) {
             return Err(INDEX);
         }
         if self.catalog.receipts.iter().any(|r| {
-            r.document.is_none()
-                && r.case_id == case.id
-                && (inventory::key(&r.placed.path.to_string_lossy())
-                    == inventory::key(&receipt.placed.path.to_string_lossy())
-                    || r.placed.sha256 == receipt.placed.sha256)
+            r.pending() && r.case_id == case.id
+                && r.members().any(|old| receipt.members().any(|m| m.conflicts(old)))
         }) {
             return Err(AGAIN);
         }
@@ -261,57 +224,71 @@ impl Intake<'_> {
         Ok(position)
     }
 
+    fn replay(&self, receipt: &Receipt, case: &Case) -> Result<&'static str> {
+        let mut changed = false;
+        for (part, bytes) in receipt.members().zip(&self.bytes) {
+            let original = part.original(case.id);
+            if !placement::same(&self.vault.path, &original, bytes).map_err(|_| MANUAL)? {
+                return Err(MANUAL);
+            }
+            let id = part.document.ok_or(MANUAL)?;
+            let Some((_, file)) = case.available().find(|(n, _)| *n == id) else {
+                changed = true;
+                continue;
+            };
+            if !placement::same(&self.root, file, bytes).map_err(|_| MANUAL)? {
+                changed = true;
+            }
+        }
+        Ok(if changed { "recorded_file_changed" } else { "already_recorded" })
+    }
+
     fn publish(&mut self, i: usize) -> Result<&'static str> {
         self.verify()?;
         let receipt = &self.catalog.receipts[i];
         let case = receipt.form.case(&self.catalog)?;
-        let original = receipt.original();
-        let vault = &self.vault.path;
-        if let Some(id) = receipt.document {
-            if !placement::same(vault, &original, &self.bytes).map_err(|_| MANUAL)? {
-                return Err(MANUAL);
+        if !receipt.pending() {
+            return self.replay(receipt, case);
+        }
+        let mut work = Vec::new();
+        for (index, (part, bytes)) in receipt.members().zip(&self.bytes).enumerate() {
+            let target = &part.placed;
+            if let Some(earlier) = self.bytes[..index].iter().position(|data| data == bytes) {
+                if receipt.members().nth(earlier).ok_or(MANUAL)?.placed.path != target.path {
+                    return Err(MANUAL);
+                }
+                continue;
             }
-            if let Some((_, file)) = case.available().find(|(n, _)| *n == id)
-                && placement::same(&self.root, file, &self.bytes).map_err(|_| MANUAL)?
+            let existing = prior(&self.root, case, bytes)?;
+            if existing.is_some_and(|file| file.path != target.path)
+                || part.reused && existing.is_none()
+                || !target.path.starts_with(&case.path)
             {
-                return Ok("already_recorded");
-            }
-            return Ok("recorded_file_changed");
-        }
-        let target = &receipt.placed;
-        let existing = prior(&self.root, case, &self.bytes)?;
-        if existing.is_some_and(|file| file.path != target.path)
-            || receipt.reused && existing.is_none()
-            || !target.path.starts_with(&case.path)
-        {
-            return Err(MANUAL);
-        }
-        if existing.is_none() {
-            let check = PathBuf::from(receipt.form.folder(case)?);
-            if target.path.parent() != Some(&check) {
                 return Err(MANUAL);
             }
+            if existing.is_none() {
+                let folder = PathBuf::from(receipt.form.folder(case)?);
+                if target.path.parent() != Some(&folder) {
+                    return Err(MANUAL);
+                }
+                work.push((target, bytes));
+            }
         }
-        placement::publish(vault, &original, &self.bytes).map_err(|_| AGAIN)?;
-        if existing.is_none() {
-            placement::publish(&self.root, target, &self.bytes).map_err(|_| AGAIN)?;
+        for (member, bytes) in receipt.members().zip(&self.bytes) {
+            placement::publish(&self.vault.path, &member.original(case.id), bytes)
+                .map_err(|_| AGAIN)?;
+        }
+        for (target, bytes) in work {
+            placement::publish(&self.root, target, bytes).map_err(|_| AGAIN)?;
         }
         self.refresh()?;
         let receipt = &self.catalog.receipts[i];
         let case = receipt.form.case(&self.catalog)?;
-        if receipt.case_id != case.id {
-            return Err(AGAIN);
+        let ids = receipt.verified(case, &self.root, &self.vault.path, &self.bytes)?;
+        let receipt = &mut self.catalog.receipts[i];
+        for (member, id) in std::iter::once(&mut receipt.main).chain(&mut receipt.parts).zip(ids) {
+            member.document = Some(id);
         }
-        let (document, file) = case
-            .available()
-            .find(|(_, f)| f.path == receipt.placed.path)
-            .ok_or(AGAIN)?;
-        if !placement::same(&self.root, file, &self.bytes).map_err(|_| AGAIN)?
-            || !placement::same(&self.vault.path, &original, &self.bytes).map_err(|_| AGAIN)?
-        {
-            return Err(AGAIN);
-        }
-        self.catalog.receipts[i].document = Some(document);
         self.commit()?;
         Ok("recorded")
     }
@@ -348,8 +325,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let form_path = placement::form_path(&root, &vault.path, form.as_ref()).map_err(|_| FORM)?;
     let form = Form::read(&root, &form_path)?;
     let source = Path::new(source);
-    let bytes = placement::input(&root, &vault.path, &form_path, &form.file, &index, source)
-        .map_err(|_| FORM)?;
+    let bytes = form.read_all(&root, &vault.path, &form_path, &index, source)?;
     let mut work = Intake {
         root,
         vault,
@@ -363,14 +339,19 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let pos = work.reserve(form)?;
     let state = work.publish(pos)?;
     let receipt = &work.catalog.receipts[pos];
-    let current = receipt
-        .form
-        .case(&work.catalog)?
-        .available()
-        .find(|(id, file)| Some(*id) == receipt.document && file.matches(&work.bytes))
-        .map(|(_, file)| &file.path);
+    let case = receipt.form.case(&work.catalog)?;
+    let current = |member: &Member, input: &[u8]| {
+        case.available()
+            .find(|(id, file)| Some(*id) == member.document && file.matches(input))
+            .map(|(_, file)| file.path.clone())
+    };
+    let related: Vec<_> = receipt.parts.iter().zip(&receipt.form.related).enumerate()
+        .map(|(i, (part, description))| serde_json::json!({
+            "description": description, "document": part.document,
+            "current": current(part, &work.bytes[i + 1]), "original": part.original(case.id)
+        })).collect();
     serde_json::to_vec_pretty(&serde_json::json!({
-        "state": state, "receipt": receipt, "original": receipt.original(), "current": current
-    }))
-    .map_err(|_| AGAIN)
+        "state": state, "receipt": receipt, "original": receipt.main.original(case.id),
+        "current": current(&receipt.main, &work.bytes[0]), "related": related
+    })).map_err(|_| AGAIN)
 }
