@@ -65,6 +65,21 @@ fn sequence(id: &str) -> Result<Option<u64>> {
         .transpose()
 }
 
+fn occupied(folder: &str, title: &str) -> Result<Option<u64>> {
+    let id = code(folder);
+    let subject = match &id {
+        Some(prefix) => folder.trim_start().strip_prefix(prefix.as_str()).ok_or(EXISTS)?,
+        None => folder,
+    };
+    if label(subject) == title {
+        return Err(EXISTS);
+    }
+    match id {
+        Some(id) => sequence(&id),
+        None => Ok(None),
+    }
+}
+
 fn next_name(catalog: &Catalog, form: &Form) -> Result<String> {
     let seen = catalog.cases.iter().filter(|c| c.client == form.client).map(|c| name(&c.path));
     let reserved = catalog.openings.iter()
@@ -73,16 +88,7 @@ fn next_name(catalog: &Catalog, form: &Form) -> Result<String> {
     let title = label(&form.title);
     let mut last = 0;
     for folder in seen.chain(reserved) {
-        let Some(id) = code(folder) else {
-            if label(folder) == title {
-                return Err(EXISTS);
-            }
-            continue;
-        };
-        if label(&folder[id.len()..]) == title {
-            return Err(EXISTS);
-        }
-        if let Some(number) = sequence(&id)? {
+        if let Some(number) = occupied(folder, &title)? {
             last = last.max(number);
         }
     }
@@ -99,7 +105,7 @@ fn propose(
         if prior.form != form {
             return Err(EXISTS);
         }
-        if prior.pending() && managed.approve_case(&(parent, &form, &prior.folder))? != prior.approve {
+        if managed.approve_case(&(parent, &form, &prior.folder))? != prior.approve {
             return Err(AGAIN);
         }
         return Ok((i, false));
@@ -127,11 +133,12 @@ fn reserve(index: &Path, previous: Snapshot, catalog: &Catalog, parent: &Locatio
 fn check_number(catalog: &Catalog, order: &Order, path: &str) -> Result<String> {
     let assigned = code(&order.folder).ok_or(INDEX)?;
     let number = sequence(&assigned)?.ok_or(INDEX)?;
+    let title = label(&order.form.title);
     for case in &catalog.cases {
         if case.client != order.form.client || case.path == path {
             continue;
         }
-        if let Some(id) = &case.code && sequence(id)? == Some(number) {
+        if occupied(name(&case.path), &title)? == Some(number) {
             return Err(EXISTS);
         }
     }
@@ -190,7 +197,8 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     }
     if let Some(id) = order.case_id {
         let case = catalog.confirmed(id, &order.form.client).ok_or(INDEX)?;
-        let state = if case.missing_since.is_none() && !case.duplicate_code {
+        let state = if case.missing_since.is_none() && !case.duplicate_code
+            && check_number(&catalog, order, &case.path).is_ok() {
             "already_open"
         } else {
             "check_existing"

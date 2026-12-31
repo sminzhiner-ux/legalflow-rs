@@ -63,6 +63,10 @@ fn missing_codes_stay_taken_and_the_new_case_can_receive_an_original() {
     fs::write(path.join("План.txt"), b"edited").unwrap();
     let repeated = open(&p, &request, Some(&preview), "already_open");
     assert_eq!(repeated["case_id"], id);
+    let alias = path.with_file_name("д-3 Чужое");
+    fs::create_dir(&alias).unwrap();
+    open(&p, &request, Some(&preview), "check_existing");
+    fs::remove_dir(&alias).unwrap();
     assert_eq!(fs::read(path.join("План.txt")).unwrap(), b"edited");
     assert!(!prior.exists());
 
@@ -143,6 +147,10 @@ fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
     fs::create_dir(&alias).unwrap();
     refuse(&p, &a, Some(&first));
     fs::remove_dir(alias).unwrap();
+    let same = folder.with_file_name(format!("Д-004 {}", a["title"].as_str().unwrap()));
+    fs::create_dir(&same).unwrap();
+    refuse(&p, &a, Some(&first));
+    fs::remove_dir(same).unwrap();
     let extra = folder.join("Письмо.txt");
     fs::write(&extra, b"manual").unwrap();
     refuse(&p, &a, Some(&first));
@@ -168,6 +176,18 @@ fn the_same_tree_attached_for_reading_does_not_allow_opening_cases() {
     refuse(&p, &order(), None);
     refuse(&p, &order(), Some(&preview));
     assert!(!p.root.join(preview["path"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn leading_unicode_whitespace_in_a_manual_name_preserves_the_number() {
+    let p = Practice::office();
+    let extra = p.root.join("Северная линия/Дела/\u{2003}Д-3 Чужое");
+    fs::create_dir(&extra).unwrap();
+    let preview = open(&p, &order(), None, "preview");
+    assert_eq!(preview["code"], "Д-004");
+    let mut other = order();
+    other["title"] = json!("Чужое");
+    refuse(&p, &other, None);
 }
 
 #[test]
