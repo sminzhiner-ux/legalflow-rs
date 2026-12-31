@@ -147,9 +147,17 @@ fn an_attachment_is_not_a_closed_directory_or_a_new_dispute() {
     put(&root, &format!("{nested}/Страница.jpg"));
     let package = "Маяк/Дела/Комплекты отправлений/Д-005 Иск/00 Иск.pdf";
     put(&root, package);
+    let empty = "Маяк/Дела/Комплекты отправлений/Д-006 Пусто";
+    fs::create_dir_all(root.join(empty)).unwrap();
     let full = result(scan(&root, &scope(), &[]));
     assert_eq!(full["case_folders"], 2);
     assert_eq!(full["unassigned"][0]["path"], package);
+    let area = &full["areas"][1];
+    assert_eq!(area["path"], "Маяк/Дела");
+    assert_eq!(area["folders"][0], "Маяк/Дела/Комплекты отправлений");
+    assert_eq!(area["folders"][2], empty);
+    let found = result(scan(&root, &scope(), &["--find", "Маяк Пусто"]));
+    assert_eq!(found["areas"][0]["folders"], json!([empty]));
     let cases = &full["cases"];
     assert_eq!(cases[0]["files"].as_array().unwrap().len(), 2);
     assert_eq!(cases[0]["files"][0]["path"], attachment);

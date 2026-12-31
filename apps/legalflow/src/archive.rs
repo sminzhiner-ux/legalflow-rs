@@ -27,8 +27,16 @@ struct Scope {
 struct Listing {
     case_folders: usize,
     client_codes: usize,
+    areas: Vec<Area>,
     cases: Vec<Candidate>,
     unassigned: Vec<LooseFile>,
+}
+
+#[derive(Serialize)]
+struct Area {
+    client: String,
+    path: String,
+    folders: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -121,17 +129,23 @@ fn contains(text: &str, words: &[&str]) -> bool {
     words.iter().all(|word| text.contains(word))
 }
 
-fn loose(client: &str, folder: Folder, files: &mut Vec<LooseFile>) {
-    files.extend(folder.files.into_iter().map(|file| LooseFile {
-        client: client.to_owned(),
-        file,
-    }));
-    for child in folder.children {
-        loose(client, child, files);
+impl Area {
+    fn loose(&mut self, folder: Folder, files: &mut Vec<LooseFile>) {
+        if folder.path != self.path {
+            self.folders.push(folder.path);
+        }
+        files.extend(folder.files.into_iter().map(|file| LooseFile {
+            client: self.client.clone(),
+            file,
+        }));
+        for child in folder.children {
+            self.loose(child, files);
+        }
     }
 }
 
 fn scan(root: &Path, scope: Scope) -> Result<Listing> {
+    let root = inventory::root(root)?;
     if root.iter().any(|part| part.to_str().is_some_and(package)) {
         return Err("Сверьте корень архива.".into());
     }
@@ -145,18 +159,25 @@ fn scan(root: &Path, scope: Scope) -> Result<Listing> {
         }
         areas.push(client.cases.as_str());
     }
-    let trees = inventory::scan(root, &areas, &scope.exclude)?;
+    let trees = inventory::scan(&root, &areas, &scope.exclude)?;
+    let mut sections = Vec::new();
     let mut cases = Vec::new();
     let mut unassigned = Vec::new();
     for (client, mut tree) in scope.clients.iter().zip(trees) {
+        let mut area = Area {
+            client: client.name.clone(),
+            path: tree.path.clone(),
+            folders: vec![],
+        };
         for folder in std::mem::take(&mut tree.children) {
             if package(&folder.path) {
-                loose(&client.name, folder, &mut unassigned);
+                area.loose(folder, &mut unassigned);
             } else {
                 Candidate::take(&client.name, folder, &mut cases);
             }
         }
-        loose(&client.name, tree, &mut unassigned);
+        area.loose(tree, &mut unassigned);
+        sections.push(area);
     }
     cases.sort_by(|a, b| a.path.cmp(&b.path));
     let mut counts = BTreeMap::new();
@@ -169,6 +190,7 @@ fn scan(root: &Path, scope: Scope) -> Result<Listing> {
     Ok(Listing {
         case_folders: cases.len(),
         client_codes: counts.len(),
+        areas: sections,
         cases,
         unassigned,
     })
@@ -193,6 +215,12 @@ pub fn run(args: &[OsString]) -> Result<Vec<u8>> {
         let normalized = key(text);
         let words: Vec<_> = normalized.split_whitespace().collect();
         listing.cases.retain(|c| c.matches(&words));
+        listing.areas.retain_mut(|area| {
+            let client = &area.client;
+            area.folders
+                .retain(|p| contains(&format!("{client} {p}"), &words));
+            !area.folders.is_empty() || contains(&format!("{client} {}", area.path), &words)
+        });
         listing.unassigned.retain(|f| {
             let path = f.file.path.display();
             contains(&format!("{} {path}", f.client), &words)
