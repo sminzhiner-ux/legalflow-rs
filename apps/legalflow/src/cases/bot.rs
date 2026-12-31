@@ -1,9 +1,14 @@
 //! Один исполнитель команд на установку. До подтверждения позиции храним
 //! действие, до обращения в сеть - неопределённый исход. Тексты чата не нужны.
+mod access;
 mod checks;
 mod copies;
 mod correction;
 mod deadlines;
+#[cfg(test)]
+mod handover_tests;
+pub(super) use access::{may_queue, reserve};
+
 use super::{Action, Card, Case, Mode, Request, Result};
 use crate::notifications::{Part, Sender, authorized, result};
 use crate::telegram::api::Api;
@@ -113,21 +118,6 @@ pub(super) fn handover(tx: &CaseSession<'_>) -> Result<(Value, bool)> {
     Ok((chat, retry))
 }
 
-pub(super) fn reserve(db: &mut Store, mock: bool) -> Result<()> {
-    let tx = db.case_session()?;
-    if tx.telegram()?.is_none() {
-        let state = State {
-            mock,
-            ..State::default()
-        };
-        return state.save(tx);
-    }
-    if State::load(&tx)?.mock != mock {
-        return Err("Используйте отдельную базу для проверки Telegram.".into());
-    }
-    Ok(())
-}
-
 impl State {
     fn load(tx: &CaseSession<'_>) -> Result<Self> {
         match tx.telegram()? {
@@ -181,50 +171,6 @@ impl State {
             }
         }
         Ok(rows)
-    }
-
-    fn synchronize(&mut self, tx: CaseSession<'_>, policy: &Policy) -> Result<()> {
-        if let Some(old) = &self.policy {
-            if old.owner != policy.owner || old.since > policy.since {
-                return Err("Сверьте привязку владельца.".into());
-            }
-            let changed = |link: &str| {
-                !policy.allows(link, false)
-                    || link.is_empty() && old.cases != policy.cases
-                    || !old.bound()
-                    || old.since != policy.since
-                    || old.cases.get(link).map(|g| g.since)
-                        != policy.cases.get(link).map(|g| g.since)
-            };
-            self.buttons.retain(|_, task| !changed(&task.link));
-            self.prompts.retain(|_, task| !changed(&task.link));
-            self.waiting.retain(|_, task| !changed(&task.link));
-            if self.pending.as_ref().is_some_and(|t| changed(&t.link)) {
-                self.pending = None;
-            }
-        }
-        for link in tx.keys()? {
-            if policy.allows(&link, true)
-                && self.policy.as_ref().is_none_or(|old| {
-                    old.allows(&link, true)
-                        && old.since == policy.since
-                        && old.cases.get(&link) == policy.cases.get(&link)
-                })
-            {
-                continue;
-            }
-            for notice in tx.notices(&link)? {
-                tx.dismiss(notice.id)?;
-            }
-            if let Some(case) = Case::read(&tx, &link)? {
-                for id in case.hearings(&tx)? {
-                    tx.retire(&id)?;
-                }
-            }
-            tx.skip_files(&link)?;
-        }
-        self.policy = Some(policy.clone());
-        self.save(tx)
     }
 
     fn incoming(&mut self, update: &Value, policy: &Policy, req: &Request) -> Option<Task> {
@@ -352,9 +298,7 @@ impl Channel {
         };
         req.chat.owner_channel()
             && (!automatic || link.is_empty() || req.chat.permitted())
-            && self.policy.since <= at
-            && self.policy.cases.get(link).is_none_or(|g| g.since <= at)
-            && self.policy.allows(link, automatic)
+            && self.policy.active(link, automatic, at)
             && Policy::read(&self.path).is_ok_and(|p| p == self.policy)
     }
 
