@@ -74,13 +74,18 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         let catalog = decode(&saved.state)?;
         return serde_json::to_vec_pretty(&catalog.status(saved.revision)).map_err(|_| INDEX);
     }
-    let [action, root, source, flag, db] = args else {
+    let [action, root, source, flag, db, extra @ ..] = args else {
         return Err(ARGS);
     };
     let new = action == "attach";
-    if flag != "--db" || (!new && action != "sync") {
+    if flag != "--db" {
         return Err(ARGS);
     }
+    let report = match extra {
+        [] if new || action == "sync" => None,
+        [option, name] if action == "overview" && option == "--out" => Some(name),
+        _ => return Err(ARGS),
+    };
     let root = inventory::root(root.as_ref()).map_err(|_| READ)?;
     let root = root.as_path();
     let source = Path::new(source);
@@ -116,6 +121,15 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     }
     catalog.refresh(listing, now()).map_err(|_| INDEX)?;
     catalog.check_folders(root)?;
+    if let Some(name) = report {
+        if let Some(managed) = &catalog.managed {
+            managed.for_write(root, source, &path)?;
+        }
+        if path != index()? {
+            return Err(INDEX);
+        }
+        return super::overview::save(root, &path, name, &catalog, previous.as_ref().ok_or(INDEX)?);
+    }
     let output = serde_json::to_vec_pretty(&Report {
         revision,
         catalog: &catalog,

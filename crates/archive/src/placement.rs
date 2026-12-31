@@ -1,6 +1,6 @@
 //! Проверка исходных байтов и запись без замены в личный архив.
 use super::creation::{allowed_name, fits};
-use super::inventory::{archive_root, key, outside, read_single, root};
+use super::inventory::{archive_root, key, local_disk, outside, read_single, root};
 use super::{Original, checksum, invalid};
 use std::fs;
 use std::io::{self, Write};
@@ -8,6 +8,25 @@ use std::path::{Component, Path, PathBuf};
 use tempfile::NamedTempFile;
 
 const MAX: u64 = 32 * 1024 * 1024;
+
+/// Имя без пути. Отчёт остаётся в той же закрытой папке, что и индекс.
+pub fn report(base: &Path, index: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if !allowed_name(name)
+        || !name.ends_with(".html")
+        || bytes.len() as u64 > MAX
+        || !local_disk(base)
+    {
+        return Err(invalid());
+    }
+    let path = outside(base, &index.with_file_name(name))?;
+    let dir = archive_root(path.parent().ok_or_else(invalid)?)?;
+    if !local_disk(&dir)
+        || !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(invalid());
+    }
+    publish(&dir, &describe(name.into(), bytes), bytes)
+}
 
 pub fn input(
     base: &Path,

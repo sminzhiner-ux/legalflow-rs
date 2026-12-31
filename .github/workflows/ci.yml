@@ -154,6 +154,19 @@ jobs:
           xvfb-run -a -n 99 cargo +stable test --locked -p legalflow --test chromium -- --ignored --test-threads=1 || result=1
           wait "$window" || result=1
           exit "$result"
+      - name: Открыть опись, найти прежнее имя и сверить содержание файла без сети
+        run: |
+          export LEGALFLOW_CHROMIUM="$(command -v chromium || command -v chromium-browser)"
+          cargo +stable build --locked -p legalflow
+          node tools/check_archive.cjs ./target/debug/legalflow "$RUNNER_TEMP"
+      - name: Сохранить вид описи на вымышленных делах
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: archive-preview
+          path: ${{ runner.temp }}/archive-*.png
+          if-no-files-found: error
+          retention-days: 3
 
   dsm:
     needs: architecture

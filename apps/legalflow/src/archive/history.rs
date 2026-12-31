@@ -19,9 +19,9 @@ pub(super) struct Catalog {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_history: Vec<super::links::Change>,
     next: u64,
-    areas: Vec<Area>,
+    pub areas: Vec<Area>,
     pub cases: Vec<Case>,
-    unassigned: Vec<LooseFile>,
+    pub unassigned: Vec<LooseFile>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -106,7 +106,7 @@ impl Document {
     }
 }
 
-fn in_package(file: &Path) -> bool {
+pub(super) fn in_package(file: &Path) -> bool {
     file.parent()
         .is_some_and(|p| p.iter().any(|s| s.to_str().is_some_and(package)))
 }
@@ -140,11 +140,15 @@ impl Case {
         })
     }
 
-    pub fn available(&self) -> impl Iterator<Item = (u64, &Original)> {
+    pub fn present(&self) -> impl Iterator<Item = (u64, &Original)> {
         self.files.iter().filter_map(|d| {
             let file = &d.current.file;
-            (d.current.kind != Kind::Missing && !in_package(&file.path)).then_some((d.id, file))
+            (d.current.kind != Kind::Missing).then_some((d.id, file))
         })
+    }
+
+    pub fn available(&self) -> impl Iterator<Item = (u64, &Original)> {
+        self.present().filter(|(_, file)| !in_package(&file.path))
     }
 
     fn new(next: &mut u64, entry: &Candidate) -> Self {

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{{tag}}'; style-src 'nonce-{{tag}}'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Опись дел | LegalFlow</title>
+<style nonce="{{tag}}">{{style}}</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg aria-hidden="true" width="34" height="34" viewBox="0 0 32 32" fill="none">
+      <path d="M4 25V6h9l3 4h12v15H4Z" stroke="currentColor" stroke-width="2"/>
+      <path d="M8 15h16M8 20h11" stroke="#e7bb75" stroke-width="2"/>
+    </svg>
+    LegalFlow
+  </div>
+  <div id="dates"></div>
+</header>
+<div class="layout">
+  <nav aria-label="Папки и дела">
+    <div class="line"><h1>Опись дел</h1><button id="reset" class="minor">Сбросить</button></div>
+    <label class="search">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+        <circle cx="8" cy="8" r="5.5"/><path d="m12 12 6 6"/>
+      </svg>
+      <input type="search" id="words" placeholder="Код, предмет, документ" aria-label="Поиск">
+    </label>
+    <select id="client" aria-label="Клиент"><option value="">Все клиенты</option></select>
+    <label class="check"><input id="review" type="checkbox"> Требуют проверки</label>
+    <div id="count" role="status"></div>
+    <div id="list"></div>
+  </nav>
+  <main id="detail" tabindex="-1"></main>
+</div>
+<footer>Личная опись на момент сверки. Для проверки изменений сформируйте новый файл. Ссылки ведут к путям на диске, содержимое могло измениться.</footer>
+<noscript>Для просмотра локальной описи разрешите JavaScript для этого файла.</noscript>
+<script type="application/json" id="snapshot">{{snapshot}}</script>
+<script nonce="{{tag}}">{{script}}</script>
+</body>
+</html>
