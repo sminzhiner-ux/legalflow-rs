@@ -95,12 +95,19 @@ fn preview_before_creating_two_clients_and_three_distinct_cases() {
     assert_eq!(fs::read(notes).unwrap(), b"manual");
     let report = p.success("sync", None);
     assert_eq!(report["cases"].as_array().unwrap().len(), 3);
+    let known = &report["managed"]["confirmed"];
+    assert_eq!(known.as_array().unwrap().len(), 3);
+    assert_eq!(known[1], report["cases"][1]["id"]);
+    fs::create_dir(p.root.join(first).join("Д-099 Другое")).unwrap();
+    let changed = p.success("sync", None);
+    assert_eq!(changed["cases"].as_array().unwrap().len(), 4);
+    assert_eq!(changed["managed"]["confirmed"], *known);
     assert_eq!(report["cases"][1]["files"][0]["current"]["file"]["size"], 6);
     let mut change: Value = serde_json::from_slice(&fs::read(&p.source).unwrap()).unwrap();
     change["clients"][0]["cases"][0] = json!("Другое название");
     fs::write(&p.source, change.to_string()).unwrap();
     p.refused("sync", None);
-    assert_eq!(p.success("status", None)["revision"], report["revision"]);
+    assert_eq!(p.success("status", None)["revision"], changed["revision"]);
 }
 
 #[test]

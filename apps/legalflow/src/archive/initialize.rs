@@ -80,6 +80,7 @@ impl Blueprint {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Managed {
+    pub confirmed: Vec<u64>,
     location: String,
     layout: String,
     approval: String,
@@ -179,7 +180,8 @@ fn complete(plan: Preview, saved: Snapshot, code: String) -> Result<()> {
         return Err(RETRY);
     }
     let path = &plan.root.path;
-    let managed = Managed {
+    let mut managed = Managed {
+        confirmed: vec![],
         location: digest(&plan.root)?,
         layout: digest(&(&plan.scope, &plan.folders))?,
         approval: code,
@@ -189,6 +191,7 @@ fn complete(plan: Preview, saved: Snapshot, code: String) -> Result<()> {
     let listing = scan(path, plan.scope).map_err(|_| RETRY)?;
     catalog.refresh(listing, reconcile::now()).map_err(|_| RETRY)?;
     managed.verify(path)?;
+    managed.confirmed = catalog.identifiers();
     catalog.managed = Some(managed);
     let index = inventory::index_path(Some(path), &plan.index, false).map_err(|_| RETRY)?;
     let data = serde_json::to_string(&catalog).map_err(|_| RETRY)?;

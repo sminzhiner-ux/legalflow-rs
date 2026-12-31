@@ -239,6 +239,10 @@ impl Case {
 }
 
 impl Catalog {
+    pub fn identifiers(&self) -> Vec<u64> {
+        self.cases.iter().map(|case| case.id).collect()
+    }
+
     pub fn empty(scope: String) -> Self {
         Self {
             scope,
