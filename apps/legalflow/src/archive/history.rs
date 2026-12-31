@@ -71,7 +71,8 @@ impl Document {
             kind,
             file,
         };
-        self.history.push(std::mem::replace(&mut self.current, latest));
+        self.history
+            .push(std::mem::replace(&mut self.current, latest));
     }
 
     fn absent(&mut self, at: &str) {
@@ -201,7 +202,10 @@ impl Case {
     }
 
     fn same_files(&self, entry: &Candidate) -> bool {
-        let mut present = self.files.iter().filter(|d| d.current.kind != Kind::Missing);
+        let mut present = self
+            .files
+            .iter()
+            .filter(|d| d.current.kind != Kind::Missing);
         if self.client != entry.client
             || Path::new(&self.path).parent() != Path::new(&entry.path).parent()
             || self.missing_since.is_some()

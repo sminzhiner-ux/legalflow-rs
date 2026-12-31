@@ -302,7 +302,10 @@ fn a_rename_keeps_the_same_record_in_only_one_case() {
     assert_eq!(current["id"], first["id"]);
     assert_eq!(current["files"][0]["id"], file["id"]);
     assert_eq!(run("sync")["cases"], renamed["cases"]);
-    assert_eq!(fs::read(root.join(new).join("Отзыв ответчика.pdf")).unwrap(), b"xyz");
+    assert_eq!(
+        fs::read(root.join(new).join("Отзыв ответчика.pdf")).unwrap(),
+        b"xyz"
+    );
 }
 
 #[test]
@@ -338,7 +341,10 @@ fn ambiguous_moves_or_a_copy_over_another_original_do_not_transfer_the_record() 
     assert_eq!(run("sync")["cases"], after["cases"]);
     put(&folder, "1.pdf");
     let returned = run("sync");
-    assert_eq!(returned["cases"][0]["files"][0]["current"]["kind"], "returned");
+    assert_eq!(
+        returned["cases"][0]["files"][0]["current"]["kind"],
+        "returned"
+    );
 }
 
 #[test]
