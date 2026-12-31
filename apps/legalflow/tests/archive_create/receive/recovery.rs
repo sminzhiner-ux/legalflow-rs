@@ -66,7 +66,11 @@ fn recover_after_changes_from_an_isolated_copy_without_source_or_working_tree() 
     assert_eq!(single["created"], 1);
     assert_eq!(single["whole_receipt"], false);
     assert_eq!(fs::read(dest.join("Скан 17.pdf")).unwrap(), b"main");
+    // Прерывание до переименования следующего временного файла.
+    let orphan = copy.path().join(".tmp-unfinished");
+    fs::write(&orphan, b"partial").unwrap();
     let all = report(call(&index, &vault, FULL), true);
+    assert_eq!(fs::read(orphan).unwrap(), b"partial");
     assert_eq!(all["created"], 4);
     assert_eq!(all["matched"], 1);
     assert_eq!(all["whole_receipt"], true);
@@ -160,4 +164,48 @@ fn an_unfinished_receipt_cannot_be_reported_as_verified() {
     let verified = report(call(&p.index, &vault, &[]), true);
     assert_eq!(verified["unique_files"], 6);
     assert_eq!(verified["pending"], json!([]));
+}
+
+#[test]
+fn empty_registered_roots_and_their_subfolders_are_not_extraction_spaces() {
+    let p = Practice::office();
+    p.accepted(&package(&p), "recorded");
+    let vault = p.vault();
+    let db = p.root.join("Копия индекса");
+    fs::copy(&p.index, &db).unwrap();
+    let mut args = FULL.to_vec();
+    args[3] = "00 Входящие";
+    stopped(call(&db, &vault, &args));
+    assert_eq!(fs::read_dir(p.root.join(args[3])).unwrap().count(), 0);
+
+    let elsewhere = p.index.with_file_name("Сохранённые папки");
+    fs::create_dir(&elsewhere).unwrap();
+    for entry in fs::read_dir(&p.root).unwrap() {
+        let entry = entry.unwrap();
+        fs::rename(entry.path(), elsewhere.join(entry.file_name())).unwrap();
+    }
+    let copy = p.index.with_file_name("Копия исходников");
+    fs::create_dir(&copy).unwrap();
+    fs::rename(vault.join("Дело 2"), copy.join("Дело 2")).unwrap();
+    report(call(&p.index, &copy, &[]), true);
+    for name in ["Работа", "Оригиналы"] {
+        args[3] = name;
+        let folder = p.index.with_file_name(name);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        stopped(call(&p.index, &copy, &args));
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn do_not_label_the_contract_with_another_case_code_from_a_damaged_receipt() {
+    let p = Practice::office();
+    p.accepted(&package(&p), "recorded");
+    let old = super::archive::load(&p.index).unwrap();
+    let state = old.state.replace(r#""case":"Д-001""#, r#""case":"Д-002""#);
+    assert_ne!(old.state, state);
+    super::archive::replace(&p.index, &old, &state).unwrap();
+    fs::create_dir(p.index.with_file_name("Возврат")).unwrap();
+    stopped(call(&p.index, &p.vault(), FULL));
+    assert_eq!(fs::read_dir(p.index.with_file_name("Возврат")).unwrap().count(), 0);
 }

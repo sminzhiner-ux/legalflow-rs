@@ -23,12 +23,11 @@ struct Backup {
 
 impl Receipt {
     fn items<'a>(&'a self, catalog: &Catalog) -> Result<Vec<(&'a str, Original)>> {
-        let case = catalog.cases.iter().find(|c| c.id == self.case_id).ok_or(INDEX)?;
+        let case = catalog.confirmed(self.case_id, &self.form.client).ok_or(INDEX)?;
         if self.pending() {
             return Err(PENDING);
         }
-        if !catalog.managed.as_ref().ok_or(INDEX)?.confirmed.contains(&case.id)
-            || case.client != self.form.client
+        if !case.code.as_ref().is_some_and(|c| inventory::key(c) == inventory::key(&self.form.case))
             || self.form.related.len() != self.parts.len()
         {
             return Err(INDEX);
@@ -96,7 +95,7 @@ impl Backup {
         }), ok))
     }
 
-    fn recover(&self, id: &str, to: &str, one: Option<&str>) -> Result<(Value, bool)> {
+    fn separate_target(&self, to: &str) -> Result<Location> {
         if !allowed_name(to) {
             return Err(TARGET);
         }
@@ -107,6 +106,23 @@ impl Backup {
         {
             return Err(TARGET);
         }
+        let managed = self.catalog.managed.as_ref().ok_or(INDEX)?;
+        let vault = self.catalog.originals.as_ref().ok_or(INDEX)?;
+        // Даже если индекс перенесён, не выдаём в зарегистрированные
+        // папки и их вложенные разделы, в том числе после потери файлов.
+        for parent in target.path.ancestors() {
+            if parent.file_name().and_then(|s| s.to_str()).is_some_and(allowed_name) {
+                let key = digest(&Location::open(parent).map_err(|_| TARGET)?)?;
+                if managed.is_root(&key) || &key == vault {
+                    return Err(TARGET);
+                }
+            }
+        }
+        Ok(target)
+    }
+
+    fn recover(&self, id: &str, to: &str, one: Option<&str>) -> Result<(Value, bool)> {
+        let target = self.separate_target(to)?;
         let receipt = self.catalog.receipts.iter().find(|r| r.form.id == id).ok_or(ARGS)?;
         let mut files = vec![];
         let mut total = 0;

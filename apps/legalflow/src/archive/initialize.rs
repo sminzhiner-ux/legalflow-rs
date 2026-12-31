@@ -100,6 +100,10 @@ pub(super) fn digest<T: Serialize>(value: &T) -> Result<String> {
 }
 
 impl Managed {
+    pub fn is_root(&self, location: &str) -> bool {
+        self.location == location
+    }
+
     pub fn for_write(&self, root: &Path, source: &Path, index: &Path) -> Result<Scope> {
         let (plan, _) = Preview::read(root, source, index)?;
         if plan.approval()? != self.approval {
@@ -120,7 +124,7 @@ impl Managed {
     }
 
     pub fn verify(&self, root: &Path) -> Result<()> {
-        if digest(&Location::open(root).map_err(|_| EMPTY)?)? != self.location {
+        if !self.is_root(&digest(&Location::open(root).map_err(|_| EMPTY)?)?) {
             return Err(APPROVE);
         }
         Ok(())

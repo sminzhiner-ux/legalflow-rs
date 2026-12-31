@@ -281,6 +281,13 @@ impl Case {
 }
 
 impl Catalog {
+    pub fn confirmed(&self, id: u64, client: &str) -> Option<&Case> {
+        if !self.managed.as_ref()?.confirmed.contains(&id) {
+            return None;
+        }
+        self.cases.iter().find(|c| c.id == id && c.client == client)
+    }
+
     pub fn empty(scope: String) -> Self {
         Self {
             scope,

@@ -176,11 +176,16 @@ pub fn free(
 }
 
 pub fn publish(base: &Path, file: &Original, bytes: &[u8]) -> io::Result<()> {
-    let name = file
-        .path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(invalid)?;
+    publish_in(base, file, bytes, None)
+}
+
+fn publish_in(
+    base: &Path,
+    file: &Original,
+    bytes: &[u8],
+    temporary: Option<&Path>,
+) -> io::Result<()> {
+    let name = file.path.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
     if !file.matches(bytes) || !allowed_name(name) || !fits(&base.join(&file.path)) {
         return Err(invalid());
     }
@@ -188,7 +193,7 @@ pub fn publish(base: &Path, file: &Original, bytes: &[u8]) -> io::Result<()> {
     unique_spelling(&dir, name)?;
     let path = dir.join(name);
     if matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-        let mut tmp = NamedTempFile::new_in(dir)?;
+        let mut tmp = NamedTempFile::new_in(temporary.unwrap_or(&dir))?;
         tmp.write_all(bytes)?;
         tmp.as_file().sync_all()?;
         if read_single(tmp.path(), MAX)? != bytes {
@@ -244,12 +249,15 @@ pub fn extract(
         }
     }
     let existing = check()?;
+    // При остановке во время записи временный файл останется рядом
+    // с индексом. В папке извлечения появятся только готовые экземпляры.
+    let temporary = target.path.parent().ok_or_else(invalid)?;
     for (name, bytes) in files {
         if super::creation::Location::open(&target.path)? != *target {
             return Err(invalid());
         }
         let copy = describe(PathBuf::from(name), bytes);
-        publish(&target.path, &copy, bytes)?;
+        publish_in(&target.path, &copy, bytes, Some(temporary))?;
     }
     if check()? != files.len() {
         return Err(invalid());
