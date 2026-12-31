@@ -2,6 +2,7 @@ use super::{Case, Policy, Request, Result, State, Store};
 use crate::cases::{Page, service};
 use legalflow_hearings::Source;
 use serde_json::json;
+use std::path::Path;
 
 fn opened(db: &mut Store, proceeding: &str) -> Result<String> {
     let data = include_str!("../../../../../examples/case.json");
@@ -91,6 +92,80 @@ fn regrant_does_not_release_mail_waiting_for_its_attachment() -> Result<()> {
     Ok(())
 }
 
+fn pending(path: &Path) -> Result<bool> {
+    let view = service::information(path)?;
+    let automatic = &view["автоматическая_доставка"];
+    Ok(automatic["есть_задания_на_текст"].as_bool().unwrap())
+}
+
+fn check_rollback(
+    db: &mut Store,
+    policy: &Policy,
+    revoked: &Policy,
+    link: &str,
+    other: &str,
+) -> Result<()> {
+    // Ошибка в последней карточке должна откатить и предыдущие
+    // изменения, включая снятие текста и обновление прав.
+    let tx = db.case_session()?;
+    tx.put("zzz", &tx.load(other)?.unwrap())?;
+    let mut interrupted = State::load(&tx)?;
+    let error = interrupted.synchronize(tx, revoked).unwrap_err();
+    let expected = "Сверьте ключ сохранённого производства.";
+    assert_eq!(error.to_string(), expected);
+    let tx = db.case_session()?;
+    assert!(State::load(&tx)?.policy.as_ref() == Some(policy));
+    assert_eq!(Case::read(&tx, link)?.unwrap().mail_updates.len(), 1);
+    assert!(tx.load("zzz")?.is_none());
+    tx.finish()
+}
+
+fn check_bad_files(db: &mut Store, path: &Path, policy: &Policy, link: &str) -> Result<()> {
+    let unchanged = |db: &mut Store| -> Result<()> {
+        let tx = db.case_session()?;
+        assert!(State::load(&tx)?.policy.as_ref() == Some(policy));
+        assert_eq!(Case::read(&tx, link)?.unwrap().mail_updates.len(), 1);
+        tx.finish()?;
+        assert!(pending(path)?);
+        Ok(())
+    };
+    let rights = path.with_extension("rights");
+    super::reserve(db, &rights, true)?;
+    unchanged(db)?;
+    std::fs::write(&rights, b"{")?;
+    super::reserve(db, &rights, true)?;
+    unchanged(db)?;
+    let mut foreign = policy.clone();
+    foreign.owner = 18;
+    foreign.private_chat = 18;
+    foreign.cases.clear();
+    let mut old = policy.clone();
+    old.since = 99;
+    let mut earlier = policy.clone();
+    // Позже начала привязки (100), но раньше действующей подписки (150).
+    earlier.cases.get_mut(link).unwrap().since = 120;
+    for input in [json!({}), json!(foreign), json!(old), json!(earlier)] {
+        std::fs::write(&rights, input.to_string())?;
+        super::reserve(db, &rights, true)?;
+        unchanged(db)?;
+    }
+    let mut current = State::load(&db.case_session()?)?;
+    let backward = current.synchronize(db.case_session()?, &earlier);
+    let error = backward.unwrap_err();
+    assert_eq!(error.to_string(), "Сверьте привязку владельца.");
+    unchanged(db)
+}
+
+fn check_once(db: &mut Store, inbox: &Request, link: &str, text: Option<&str>) -> Result<()> {
+    let messages = finish(db, inbox, link)?;
+    assert_eq!(messages.len(), usize::from(text.is_some()));
+    if let Some(title) = text {
+        assert!(messages[0].contains(title));
+    }
+    assert!(finish(db, inbox, link)?.is_empty());
+    Ok(())
+}
+
 fn check_regrant(change: &str) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("db");
@@ -100,7 +175,7 @@ fn check_regrant(change: &str) -> Result<()> {
     let mut policy: Policy = serde_json::from_value(json!({
         "owner":17, "private_chat":17, "since":100,
         "cases":{
-            (&link):{"since":100,"subscribed":true},
+            (&link):{"since":150,"subscribed":true},
             (&other):{"since":100,"subscribed":true}
         }
     }))?;
@@ -115,55 +190,18 @@ fn check_regrant(change: &str) -> Result<()> {
     let first = intake(&mut db, &inbox, &link, 42, "Определение об ознакомлении")?;
     let second = intake(&mut db, &inbox, &other, 43, "Определение по второму спору")?;
     assert_eq!((first, second), (1, 1));
-    let pending = || -> Result<bool> {
-        let view = service::information(&path)?;
-        let automatic = &view["автоматическая_доставка"];
-        Ok(automatic["есть_задания_на_текст"].as_bool().unwrap())
-    };
-    assert!(pending()?);
+    assert!(pending(&path)?);
 
     let mut revoked = policy.clone();
     match change {
         "case" => {
             revoked.cases.remove(&link);
-            // Ошибка в последней карточке должна откатить и предыдущие
-            // изменения, включая снятие текста и обновление прав.
-            let tx = db.case_session()?;
-            tx.put("zzz", &tx.load(&other)?.unwrap())?;
-            let mut interrupted = State::load(&tx)?;
-            assert!(interrupted.synchronize(tx, &revoked).is_err());
-            let tx = db.case_session()?;
-            assert!(State::load(&tx)?.policy.as_ref() == Some(&policy));
-            assert_eq!(Case::read(&tx, &link)?.unwrap().mail_updates.len(), 1);
-            assert!(tx.load("zzz")?.is_none());
-            tx.finish()?;
+            check_rollback(&mut db, &policy, &revoked, &link, &other)?;
         }
         "subscription" => revoked.cases.get_mut(&link).unwrap().subscribed = false,
         "period" => revoked.cases.get_mut(&link).unwrap().since = 200,
         "binding" => revoked.private_chat = 0,
-        "unchanged" => {
-            let path = tmp.path().join("rights");
-            super::reserve(&mut db, &path, true)?;
-            let mut foreign = policy.clone();
-            foreign.owner = 18;
-            foreign.private_chat = 18;
-            foreign.cases.clear();
-            let mut old = policy.clone();
-            old.since = 99;
-            let mut earlier = policy.clone();
-            earlier.cases.get_mut(&link).unwrap().since = 99;
-            for input in [json!({}), json!(foreign), json!(old), json!(earlier)] {
-                std::fs::write(&path, input.to_string())?;
-                super::reserve(&mut db, &path, true)?;
-                let saved = State::load(&db.case_session()?)?;
-                assert!(saved.policy.as_ref() == Some(&policy));
-                assert!(pending()?);
-            }
-            let mut current = State::load(&db.case_session()?)?;
-            let backward = current.synchronize(db.case_session()?, &earlier);
-            assert!(backward.is_err());
-            assert!(pending()?);
-        }
+        "unchanged" => check_bad_files(&mut db, &path, &policy, &link)?,
         _ => unreachable!(),
     }
     state.synchronize(db.case_session()?, &revoked)?;
@@ -171,7 +209,7 @@ fn check_regrant(change: &str) -> Result<()> {
     let case = Case::read(&tx, &link)?.unwrap();
     assert_eq!(case.mail_updates.is_empty(), change != "unchanged");
     tx.finish()?;
-    assert_eq!(pending()?, change != "binding");
+    assert_eq!(pending(&path)?, change != "binding");
     drop(db);
 
     let mut db = Store::open(&path)?;
@@ -192,27 +230,17 @@ fn check_regrant(change: &str) -> Result<()> {
     assert_eq!(case.mail.success(), Some(inbox.as_of));
     assert_eq!(case.mail_updates.is_empty(), change != "unchanged");
     tx.finish()?;
-    let messages = finish(&mut db, &inbox, &link)?;
-    assert_eq!(messages.len(), usize::from(change == "unchanged"));
-    if change == "unchanged" {
-        assert!(messages[0].contains("об ознакомлении"));
-    }
-    assert!(finish(&mut db, &inbox, &link)?.is_empty());
-    let independent = finish(&mut db, &inbox, &other)?;
-    assert_eq!(independent.len(), usize::from(change != "binding"));
-    if change != "binding" {
-        assert!(independent[0].contains("по второму спору"));
-    }
-    assert!(finish(&mut db, &inbox, &other)?.is_empty());
-    assert!(!pending()?);
+    let original = (change == "unchanged").then_some("об ознакомлении");
+    let independent = (change != "binding").then_some("по второму спору");
+    check_once(&mut db, &inbox, &link, original)?;
+    check_once(&mut db, &inbox, &other, independent)?;
+    assert!(!pending(&path)?);
 
     inbox.as_of = "2030-01-15T10:01:00Z".parse()?;
     let queued = intake(&mut db, &inbox, &link, 44, "Новое определение")?;
     assert_eq!(queued, 1);
-    let messages = finish(&mut db, &inbox, &link)?;
-    assert_eq!(messages.len(), 1);
-    assert!(messages[0].contains("Новое определение"));
-    assert!(finish(&mut db, &inbox, &link)?.is_empty());
-    assert!(!pending()?);
+    let title = "Новое определение";
+    check_once(&mut db, &inbox, &link, Some(title))?;
+    assert!(!pending(&path)?);
     Ok(())
 }
