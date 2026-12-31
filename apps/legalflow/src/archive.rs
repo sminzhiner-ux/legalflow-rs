@@ -206,12 +206,9 @@ fn scan(root: &Path, scope: Scope) -> Result<Listing> {
 
 fn settings(root: &Path, source: &Path) -> Result<Scope> {
     let config = inventory::settings(root, source)?;
-    let data = config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config);
-    if let Ok(scope) = serde_json::from_slice::<Scope>(data) {
-        return Ok(scope);
-    }
-    let blueprint: initialize::Blueprint = serde_json::from_slice(data)?;
-    Ok(blueprint.layout()?.0)
+    Ok(serde_json::from_slice(
+        config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config),
+    )?)
 }
 
 pub fn run(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {

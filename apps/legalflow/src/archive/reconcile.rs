@@ -65,8 +65,6 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let root = inventory::root(root.as_ref()).map_err(|_| READ)?;
     let root = root.as_path();
     let source = Path::new(source);
-    let scope = settings(root, source).map_err(|_| SCOPE)?;
-    let bound = identity(root, &scope)?;
     let index = || inventory::index_path(Some(root), db.as_ref(), new).map_err(|_| INDEX);
     let path = index()?;
     let previous = if new {
@@ -79,16 +77,21 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
             decode(&saved.state)?,
             saved.revision.checked_add(1).ok_or(INDEX)?,
         ),
-        None => (Catalog::empty(bound.clone()), 1),
+        None => (Catalog::empty(String::new()), 1),
     };
-    if catalog.scope != bound {
+    let selection = || match &catalog.managed {
+        Some(managed) => managed.scope(root, source),
+        None => settings(root, source).map_err(|_| SCOPE),
+    };
+    let scope = selection()?;
+    let bound = identity(root, &scope)?;
+    if new {
+        catalog.scope.clone_from(&bound);
+    } else if catalog.scope != bound {
         return Err(SCOPE);
     }
-    if let Some(managed) = &catalog.managed {
-        managed.verify(root)?;
-    }
     let listing = scan(root, scope).map_err(|_| READ)?;
-    if bound != identity(root, &settings(root, source).map_err(|_| SCOPE)?)? {
+    if bound != identity(root, &selection()?)? {
         return Err(SCOPE);
     }
     catalog.refresh(listing, now()).map_err(|_| INDEX)?;

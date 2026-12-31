@@ -1,5 +1,5 @@
 //! Начало нового архива только в выбранной пустой папке владельца.
-use super::inventory::{archive_root, component, hidden, key, root};
+use super::inventory::{archive_root, component, hidden, key, local_disk, root};
 use super::invalid;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -18,7 +18,9 @@ pub struct Location {
 impl Location {
     pub fn open(base: &Path) -> io::Result<Self> {
         let path = archive_root(base)?;
-        if !path.file_name().and_then(|n| n.to_str()).is_some_and(allowed_name) {
+        if !local_disk(&path)
+            || !path.file_name().and_then(|n| n.to_str()).is_some_and(allowed_name)
+        {
             return Err(invalid());
         }
         #[cfg(unix)]
@@ -30,12 +32,6 @@ impl Location {
         #[cfg(windows)]
         let directory = {
             use winapi_util::{Handle, file};
-            if !matches!(
-                path.components().next(),
-                Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::Disk(_))
-            ) {
-                return Err(invalid());
-            }
             let info = file::information(Handle::from_path_any(&path)?)?;
             (info.volume_serial_number(), info.file_index())
         };
@@ -43,9 +39,12 @@ impl Location {
             return Err(invalid());
         }
         let created = path.metadata()?.created().ok();
-        Ok(Self { path, directory, created })
+        Ok(Self {
+            path,
+            directory,
+            created,
+        })
     }
-}
 
     pub fn empty(&self) -> io::Result<()> {
         if Self::open(&self.path)? != *self || fs::read_dir(&self.path)?.next().is_some() {
@@ -114,6 +113,8 @@ fn inspect(path: &Path, allowed: &BTreeSet<PathBuf>, found: &mut BTreeSet<PathBu
 
 pub fn allowed_name(name: &str) -> bool {
     if !component(name)
+        || name.trim() != name
+        || name.len() > 255
         || hidden(name)
         || name.starts_with("~$")
         || name.contains(['*', '?', '"', '<', '>', '|'])

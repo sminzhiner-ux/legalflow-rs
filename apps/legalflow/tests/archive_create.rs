@@ -33,7 +33,9 @@ impl Practice {
         if action != "status" {
             command.arg(&self.root).arg(&self.source);
         }
-        command.arg("--db").arg(&self.index);
+        if action != "scan" {
+            command.arg("--db").arg(&self.index);
+        }
         if let Some(token) = token {
             command.args(["--approve", token]);
         }
@@ -94,6 +96,11 @@ fn preview_before_creating_two_clients_and_three_distinct_cases() {
     let report = p.success("sync", None);
     assert_eq!(report["cases"].as_array().unwrap().len(), 3);
     assert_eq!(report["cases"][1]["files"][0]["current"]["file"]["size"], 6);
+    let mut change: Value = serde_json::from_slice(&fs::read(&p.source).unwrap()).unwrap();
+    change["clients"][0]["cases"][0] = json!("Другое название");
+    fs::write(&p.source, change.to_string()).unwrap();
+    p.refused("sync", None);
+    assert_eq!(p.success("status", None)["revision"], report["revision"]);
 }
 
 #[test]
@@ -150,8 +157,10 @@ fn refuse_ambiguous_unsafe_or_nonportable_names_before_any_write() {
     let original: Value = serde_json::from_slice(&fs::read(&p.source).unwrap()).unwrap();
     for invalid in [
         "СЕВЕРНАЯ ЛИНИЯ",
+        "Северная\u{00a0}линия",
         "00 Входящие",
         "Узел ",
+        "Маяк\u{00a0}",
         "AUX.doc",
         "COM¹",
         "Маяк.",
@@ -171,7 +180,9 @@ fn refuse_ambiguous_unsafe_or_nonportable_names_before_any_write() {
     for cases in [
         json!(["Д-009 Скрыто"]),
         json!(["Претензия", "ПРЕТЕНЗИЯ"]),
+        json!(["Спор о долге", "Спор  о долге"]),
         json!(["Я".repeat(100)]),
+        json!(["界".repeat(84)]),
     ] {
         plan["clients"][0]["cases"] = cases;
         fs::write(&p.source, plan.to_string()).unwrap();
@@ -194,4 +205,47 @@ fn resume_does_not_follow_links_even_with_the_right_folder_name() {
     p.refused("create", Some(&token));
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&p.root).unwrap().count(), 1);
+}
+
+#[test]
+fn the_example_for_new_cases_does_not_authorize_reading_an_existing_archive() {
+    let p = Practice::new();
+    let withheld = p.root.join("Северная линия/Дела/Отложено");
+    fs::create_dir_all(&withheld).unwrap();
+    fs::write(withheld.join("Скрыто.pdf"), b"private").unwrap();
+    fs::create_dir_all(p.root.join("Маяк/Дела")).unwrap();
+    let old_plan = fs::read(&p.source).unwrap();
+    p.refused("scan", None);
+    p.refused("attach", None);
+    assert!(!p.index.exists());
+    let config = include_bytes!("../../../examples/archive/scope.json");
+    fs::write(&p.source, config).unwrap();
+    let report = p.success("scan", None);
+    assert!(!report.to_string().contains("Скрыто"));
+    fs::rename(&withheld, p.root.with_file_name("Отложено")).unwrap();
+    let mut scope: Value = serde_json::from_slice(config).unwrap();
+    scope["exclude"] = json!([]);
+    fs::write(&p.source, scope.to_string()).unwrap();
+    p.success("attach", None);
+    fs::write(&p.source, &old_plan).unwrap();
+    p.refused("sync", None);
+    assert_eq!(p.success("status", None)["revision"], 1);
+}
+
+#[test]
+fn unresolved_journal_preserves_the_initial_intent_and_every_folder() {
+    let p = Practice::new();
+    let code = p.preview();
+    archive::create(&p.index, &json!({"creating":code}).to_string()).unwrap();
+    let intent = fs::read(&p.index).unwrap();
+    let journal = p.index.with_file_name("owner.lfidx-journal");
+    fs::write(&journal, b"not verified").unwrap();
+    let first = p.root.join("Маяк");
+    fs::create_dir(&first).unwrap();
+    p.refused("create", Some(&code));
+    p.refused("plan", None);
+    assert!(first.is_dir());
+    assert_eq!(fs::read_dir(&p.root).unwrap().count(), 1);
+    assert_eq!(fs::read(&p.index).unwrap(), intent);
+    assert_eq!(fs::read(journal).unwrap(), b"not verified");
 }

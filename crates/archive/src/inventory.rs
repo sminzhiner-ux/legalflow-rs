@@ -126,6 +126,21 @@ fn outside(base: &Path, file: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+pub(super) fn local_disk(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_) | Prefix::Disk(_))
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
 /// Индекс владельца хранится отдельно от каталога документов.
 pub fn index_path(base: Option<&Path>, file: &Path, new: bool) -> io::Result<PathBuf> {
     let path = match base {
@@ -133,11 +148,7 @@ pub fn index_path(base: Option<&Path>, file: &Path, new: bool) -> io::Result<Pat
         None if !new => external(file)?,
         _ => return Err(invalid()),
     };
-    #[cfg(windows)]
-    if !matches!(
-        path.components().next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::Disk(_))
-    ) {
+    if !local_disk(&path) {
         return Err(invalid());
     }
     for suffix in ["-journal", "-shm", "-wal"] {

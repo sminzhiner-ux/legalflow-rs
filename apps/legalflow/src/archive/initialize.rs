@@ -18,7 +18,7 @@ const RETRY: &str = "Создание не завершено. Сверьте п
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Blueprint {
+struct Blueprint {
     clients: Vec<Office>,
 }
 
@@ -29,14 +29,25 @@ struct Office {
     cases: Vec<String>,
 }
 
+fn label(name: &str) -> String {
+    key(&name.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 impl Blueprint {
-    pub fn layout(self) -> Result<(Scope, Vec<String>)> {
+    fn read(root: &Path, source: &Path) -> Result<(Scope, Vec<String>)> {
+        let data = inventory::settings(root, source).map_err(|_| NAMES)?;
+        let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
+        let template: Self = serde_json::from_slice(data).map_err(|_| NAMES)?;
+        template.layout()
+    }
+
+    fn layout(self) -> Result<(Scope, Vec<String>)> {
         let mut folders = vec!["00 Входящие".to_owned()];
         let mut clients = Vec::new();
-        let mut names = BTreeSet::from([key(&folders[0])]);
+        let mut names = BTreeSet::from([label(&folders[0])]);
         for item in self.clients {
             let name = item.name;
-            if !allowed_name(&name) || package(&name) || !names.insert(key(&name)) {
+            if !allowed_name(&name) || package(&name) || !names.insert(label(&name)) {
                 return Err(NAMES);
             }
             let cases = format!("{name}/Дела");
@@ -48,7 +59,10 @@ impl Blueprint {
             ]);
             let mut titles = BTreeSet::new();
             for (i, title) in item.cases.into_iter().enumerate() {
-                if !allowed_name(&title) || code(&title).is_some() || !titles.insert(key(&title)) {
+                if !allowed_name(&title)
+                    || code(&title).is_some()
+                    || !titles.insert(label(&title))
+                {
                     return Err(NAMES);
                 }
                 let folder = format!("{cases}/Д-{:03} {title}", i + 1);
@@ -66,7 +80,8 @@ impl Blueprint {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Managed {
-    pub location: String,
+    location: String,
+    layout: String,
     approval: String,
 }
 
@@ -76,6 +91,15 @@ fn digest<T: Serialize>(value: &T) -> Result<String> {
 }
 
 impl Managed {
+    pub fn scope(&self, root: &Path, source: &Path) -> Result<Scope> {
+        self.verify(root)?;
+        let layout = Blueprint::read(root, source)?;
+        if digest(&layout)? != self.layout {
+            return Err(APPROVE);
+        }
+        Ok(layout.0)
+    }
+
     pub fn verify(&self, root: &Path) -> Result<()> {
         if digest(&Location::open(root).map_err(|_| EMPTY)?)? != self.location {
             return Err(APPROVE);
@@ -104,10 +128,7 @@ impl Preview {
         if root.path.iter().any(|p| p.to_str().is_some_and(package)) {
             return Err(EMPTY);
         }
-        let data = inventory::settings(&root.path, source).map_err(|_| NAMES)?;
-        let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
-        let template: Blueprint = serde_json::from_slice(data).map_err(|_| NAMES)?;
-        let (scope, folders) = template.layout()?;
+        let (scope, folders) = Blueprint::read(&root.path, source)?;
         root.validate(&folders).map_err(|_| NAMES)?;
         let (index, saved) = match inventory::index_path(Some(&root.path), file, true) {
             Ok(index) => {
@@ -160,6 +181,7 @@ fn complete(plan: Preview, saved: Snapshot, code: String) -> Result<()> {
     let path = &plan.root.path;
     let managed = Managed {
         location: digest(&plan.root)?,
+        layout: digest(&(&plan.scope, &plan.folders))?,
         approval: code,
     };
     plan.root.resume(&plan.folders).map_err(|_| RETRY)?;
