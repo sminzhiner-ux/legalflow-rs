@@ -55,7 +55,8 @@ fn directory(base: &Path, relative: &Path, write: bool) -> io::Result<PathBuf> {
             unique_spelling(&path, name)?;
         }
         path.push(name);
-        if write && matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        if write && matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
             if !fits(&path) {
                 return Err(invalid());
             }
@@ -100,7 +101,10 @@ pub fn free(
     let parent = Path::new(folder);
     let mut used = std::collections::BTreeSet::new();
     for path in reserved.filter(|p| p.parent() == Some(parent)) {
-        let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(invalid)?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(invalid)?;
         used.insert(key(name));
     }
     match directory(base, parent, false) {
@@ -114,7 +118,11 @@ pub fn free(
         Err(e) => return Err(e),
     }
     for i in 1..=10000 {
-        let suffix = if i == 1 { String::new() } else { format!(" - {i}") };
+        let suffix = if i == 1 {
+            String::new()
+        } else {
+            format!(" - {i}")
+        };
         let name = format!("{stem}{suffix}.{ext}");
         let path = PathBuf::from(format!("{folder}/{name}"));
         if !allowed_name(&name) || !fits(&base.join(&path)) {
@@ -128,7 +136,11 @@ pub fn free(
 }
 
 pub fn publish(base: &Path, file: &Original, bytes: &[u8]) -> io::Result<()> {
-    let name = file.path.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
+    let name = file
+        .path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(invalid)?;
     if !file.matches(bytes) || !allowed_name(name) || !fits(&base.join(&file.path)) {
         return Err(invalid());
     }

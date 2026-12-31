@@ -49,7 +49,11 @@ impl Practice {
         let output = self.receive(form);
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
-        assert!(!String::from_utf8(output.stderr).unwrap().contains("Скан 17"));
+        assert!(
+            !String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("Скан 17")
+        );
     }
 }
 
@@ -64,7 +68,10 @@ fn two_sources_one_working_file_and_a_new_edition_without_overwriting() {
     let relative = item["placed"]["path"].as_str().unwrap();
     let file = p.root.join(relative);
     let original = p.vault().join(first["original"]["path"].as_str().unwrap());
-    assert!(relative.ends_with("/01 Материалы дела/2025-03-14 Договор поставки № 17 - Северный причал.pdf"));
+    assert!(
+        relative
+            .ends_with("/01 Материалы дела/2025-03-14 Договор поставки № 17 - Северный причал.pdf")
+    );
     assert_eq!(fs::read(&original).unwrap(), b"one");
     assert_eq!(fs::read(&file).unwrap(), b"one");
     assert_eq!(fs::read(&input).unwrap(), b"one");
@@ -173,7 +180,13 @@ fn retry_on_both_sides_of_publication_reuses_the_reserved_receipt() {
     assert_eq!(p.success("status", None)["receipts_pending"], 0);
     let materials = case.join("01 Материалы дела");
     assert_eq!(fs::read_dir(materials).unwrap().count(), 1);
-    assert_eq!(p.success("sync", None)["receipts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        p.success("sync", None)["receipts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]

@@ -47,8 +47,18 @@ impl Form {
         let raw = inventory::settings(root, manifest).map_err(|_| FORM)?;
         let item: Self = serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw))
             .map_err(|_| FORM)?;
-        for text in [&item.id, &item.client, &item.case, &item.source, &item.title] {
-            if text.trim() != text || text.is_empty() || text.len() > 500 || text.chars().any(char::is_control) {
+        for text in [
+            &item.id,
+            &item.client,
+            &item.case,
+            &item.source,
+            &item.title,
+        ] {
+            if text.trim() != text
+                || text.is_empty()
+                || text.len() > 500
+                || text.chars().any(char::is_control)
+            {
                 return Err(FORM);
             }
         }
@@ -69,9 +79,10 @@ impl Form {
     }
 
     fn case<'a>(&self, catalog: &'a Catalog) -> Result<&'a Case> {
-        let mut matches = catalog.cases.iter().filter(|c| {
-            c.client == self.client && c.code.as_deref() == Some(self.case.as_str())
-        });
+        let mut matches = catalog
+            .cases
+            .iter()
+            .filter(|c| c.client == self.client && c.code.as_deref() == Some(self.case.as_str()));
         let found = matches.next().ok_or(CASE)?;
         let confirmed = &catalog.managed.as_ref().ok_or(INDEX)?.confirmed;
         if matches.next().is_some()
@@ -87,7 +98,9 @@ impl Form {
     fn folder(&self, case: &Case) -> Result<String> {
         let mut section = match self.section.as_str() {
             "Договоры" => "01 Материалы дела/Договоры".to_owned(),
-            "00 Входящие" | "01 Материалы дела" | "02 Досудебная работа" | "04 Исполнение" => self.section.clone(),
+            "00 Входящие" | "01 Материалы дела" | "02 Досудебная работа" | "04 Исполнение" => {
+                self.section.clone()
+            }
             "Первая инстанция" | "Апелляция" | "Кассация" => {
                 let position = match self.section.as_str() {
                     "Первая инстанция" => 1,
@@ -128,7 +141,8 @@ fn prior<'a>(root: &Path, case: &'a Case, bytes: &[u8]) -> Result<Option<&'a Ori
     let template = placement::describe(PathBuf::new(), bytes);
     let mut seen = None;
     for (_, file) in case.available() {
-        if file.size == template.size && file.sha256 == template.sha256
+        if file.size == template.size
+            && file.sha256 == template.sha256
             && placement::same(root, file, bytes).map_err(|_| MANUAL)?
             && seen.replace(file).is_some()
         {
@@ -145,7 +159,9 @@ impl Receipt {
         let placed = if let Some(file) = existing {
             file.clone()
         } else {
-            let day = form.date.map_or_else(|| "Без даты".to_owned(), |date| date.to_string());
+            let day = form
+                .date
+                .map_or_else(|| "Без даты".to_owned(), |date| date.to_string());
             let title = format!("{day} {}", form.title);
             placement::free(root, &folder, &title, form.ext()?, bytes, case.reserved())
                 .map_err(|_| FORM)?
@@ -181,7 +197,8 @@ impl Intake<'_> {
         let managed = self.catalog.managed.as_ref().ok_or(INDEX)?;
         managed.verify(&self.root)?;
         if Location::open(&self.vault.path).map_err(|_| INDEX)? != self.vault
-            || inventory::index_path(Some(&self.root), &self.index, false).map_err(|_| INDEX)? != self.index
+            || inventory::index_path(Some(&self.root), &self.index, false).map_err(|_| INDEX)?
+                != self.index
         {
             return Err(INDEX);
         }
@@ -196,7 +213,9 @@ impl Intake<'_> {
             return Err(INDEX);
         }
         let listing = scan(&self.root, scope).map_err(|_| CASE)?;
-        self.catalog.refresh(listing, reconcile::now()).map_err(|_| INDEX)
+        self.catalog
+            .refresh(listing, reconcile::now())
+            .map_err(|_| INDEX)
     }
 
     fn commit(&mut self) -> Result<()> {
@@ -210,9 +229,15 @@ impl Intake<'_> {
 
     fn reserve(&mut self, form: Form) -> Result<usize> {
         let case = form.case(&self.catalog)?;
-        if let Some(i) = self.catalog.receipts.iter().position(|r| r.form.id == form.id) {
+        if let Some(i) = self
+            .catalog
+            .receipts
+            .iter()
+            .position(|r| r.form.id == form.id)
+        {
             let prior = &self.catalog.receipts[i];
-            if prior.form != form || prior.case_id != case.id || !prior.placed.matches(&self.bytes) {
+            if prior.form != form || prior.case_id != case.id || !prior.placed.matches(&self.bytes)
+            {
                 return Err(CONFLICT);
             }
             return Ok(i);
@@ -222,7 +247,8 @@ impl Intake<'_> {
             return Err(INDEX);
         }
         if self.catalog.receipts.iter().any(|r| {
-            r.document.is_none() && r.case_id == case.id
+            r.document.is_none()
+                && r.case_id == case.id
                 && (inventory::key(&r.placed.path.to_string_lossy())
                     == inventory::key(&receipt.placed.path.to_string_lossy())
                     || r.placed.sha256 == receipt.placed.sha256)
@@ -276,7 +302,8 @@ impl Intake<'_> {
         if receipt.case_id != case.id {
             return Err(AGAIN);
         }
-        let (document, file) = case.available()
+        let (document, file) = case
+            .available()
             .find(|(_, f)| f.path == receipt.placed.path)
             .ok_or(AGAIN)?;
         if !placement::same(&self.root, file, &self.bytes).map_err(|_| AGAIN)?
@@ -300,7 +327,10 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let root = inventory::root(root.as_ref()).map_err(|_| INDEX)?;
     let vault = Location::open(folder.as_ref()).map_err(|_| INDEX)?;
     let index = inventory::index_path(Some(&root), index.as_ref(), false).map_err(|_| INDEX)?;
-    if vault.path.starts_with(&root) || root.starts_with(&vault.path) || index.starts_with(&vault.path) {
+    if vault.path.starts_with(&root)
+        || root.starts_with(&vault.path)
+        || index.starts_with(&vault.path)
+    {
         return Err(INDEX);
     }
     let saved = archive::load(&index).map_err(|_| INDEX)?;
@@ -333,10 +363,14 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let pos = work.reserve(form)?;
     let state = work.publish(pos)?;
     let receipt = &work.catalog.receipts[pos];
-    let current = receipt.form.case(&work.catalog)?.available()
+    let current = receipt
+        .form
+        .case(&work.catalog)?
+        .available()
         .find(|(id, file)| Some(*id) == receipt.document && file.matches(&work.bytes))
         .map(|(_, file)| &file.path);
     serde_json::to_vec_pretty(&serde_json::json!({
         "state": state, "receipt": receipt, "original": receipt.original(), "current": current
-    })).map_err(|_| AGAIN)
+    }))
+    .map_err(|_| AGAIN)
 }
