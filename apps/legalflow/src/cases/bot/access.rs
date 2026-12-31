@@ -4,8 +4,26 @@ use std::path::Path;
 
 impl Policy {
     fn can_replace(&self, old: &Self) -> bool {
-        self.owner == old.owner && self.since >= old.since
+        self.owner == old.owner
+            && self.since >= old.since
+            && self.cases.iter().all(|(key, grant)| {
+                let previous = old.cases.get(key);
+                previous.is_none_or(|prior| grant.since >= prior.since)
+            })
     }
+
+    pub(super) fn active(&self, link: &str, automatic: bool, at: i64) -> bool {
+        self.since <= at
+            && self.cases.get(link).is_none_or(|grant| grant.since <= at)
+            && self.allows(link, automatic)
+    }
+}
+
+// Приём может завершиться до первого опроса чата. Задание за период
+// без подписки не должно дожидаться начала действия нового разрешения.
+pub(in crate::cases) fn may_queue(tx: &CaseSession<'_>, link: &str, at: i64) -> Result<bool> {
+    let saved = State::load(tx)?;
+    Ok(saved.policy.is_none_or(|p| p.active(link, true, at)))
 }
 
 pub(in crate::cases) fn reserve(db: &mut Store, path: &Path, mock: bool) -> Result<()> {

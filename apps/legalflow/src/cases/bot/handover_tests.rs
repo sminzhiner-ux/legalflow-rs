@@ -106,13 +106,19 @@ fn check_regrant(change: &str) -> Result<()> {
             foreign.cases.clear();
             let mut old = policy.clone();
             old.since = 99;
-            for input in [json!({}), json!(foreign), json!(old)] {
+            let mut earlier = policy.clone();
+            earlier.cases.get_mut(&link).unwrap().since = 99;
+            for input in [json!({}), json!(foreign), json!(old), json!(earlier)] {
                 std::fs::write(&path, input.to_string())?;
                 super::reserve(&mut db, &path, true)?;
                 let saved = State::load(&db.case_session()?)?;
                 assert!(saved.policy.as_ref() == Some(&policy));
                 assert!(pending()?);
             }
+            let mut current = State::load(&db.case_session()?)?;
+            let backward = current.synchronize(db.case_session()?, &earlier);
+            assert!(backward.is_err());
+            assert!(pending()?);
         }
         _ => unreachable!(),
     }

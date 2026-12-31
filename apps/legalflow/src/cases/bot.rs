@@ -7,7 +7,7 @@ mod correction;
 mod deadlines;
 #[cfg(test)]
 mod handover_tests;
-pub(super) use access::reserve;
+pub(super) use access::{may_queue, reserve};
 
 use super::{Action, Card, Case, Mode, Request, Result};
 use crate::notifications::{Part, Sender, authorized, result};
@@ -298,9 +298,7 @@ impl Channel {
         };
         req.chat.owner_channel()
             && (!automatic || link.is_empty() || req.chat.permitted())
-            && self.policy.since <= at
-            && self.policy.cases.get(link).is_none_or(|g| g.since <= at)
-            && self.policy.allows(link, automatic)
+            && self.policy.active(link, automatic, at)
             && Policy::read(&self.path).is_ok_and(|p| p == self.policy)
     }
 

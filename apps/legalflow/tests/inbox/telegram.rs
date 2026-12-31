@@ -321,6 +321,12 @@ fn monitor(tmp: &tempfile::TempDir) -> (Service, String, String) {
 
 #[test]
 fn first_mail_after_regrant_survives_the_first_sweep_on_restart() {
+    for period in ["active", "case", "chat"] {
+        mail_on_restart(period);
+    }
+}
+
+fn mail_on_restart(period: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let (mut bot, _, _) = monitor(&tmp);
     let mut revoked = policy();
@@ -332,8 +338,15 @@ fn first_mail_after_regrant_survives_the_first_sweep_on_restart() {
     let root = bot.stop();
 
     let mut restored = policy();
-    let since = EARLY.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
-    restored["cases"][LINK]["since"] = json!(since.timestamp() + 60);
+    let received = NOON.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    let future = received.timestamp() + 120;
+    restored["cases"][LINK]["since"] = json!(received.timestamp() - 60);
+    match period {
+        "case" => restored["cases"][LINK]["since"] = json!(future),
+        "chat" => restored["since"] = json!(future),
+        "active" => (),
+        _ => unreachable!(),
+    }
     fs::write(root.join("rights"), restored.to_string()).unwrap();
     let mail = root.join("mail");
     fs::create_dir(&mail).unwrap();
@@ -346,26 +359,52 @@ fn first_mail_after_regrant_survives_the_first_sweep_on_restart() {
         .collect::<Vec<_>>()
         .join("\n")
         .replace("об отложении", "об ознакомлении");
-    fs::write(mail.join("44.txt"), letter).unwrap();
-    let letters = json!([{
+    fs::write(mail.join("44.txt"), &letter).unwrap();
+    let mut letters = vec![json!({
         "uid":44,"from":"guard@arbitr.ru","dkim":"arbitr.ru","received_at":NOON
-    }]);
-    fs::write(mail.join("inbox.json"), letters.to_string()).unwrap();
+    })];
+    fs::write(mail.join("inbox.json"), json!(letters).to_string()).unwrap();
 
     let mut bot = Service::start(root);
     bot.tick("2030-01-15T09:06:00Z");
-    bot.updates(json!([]));
-    let message = bot.text();
-    assert!(message["text"].as_str().unwrap().contains("об ознакомлении"));
-    bot.done();
+    if period == "chat" {
+        assert!(bot.report()["telegram"].is_null());
+    } else {
+        bot.updates(json!([]));
+        if period == "active" {
+            let message = bot.text();
+            let text = message["text"].as_str().unwrap();
+            assert!(text.contains("об ознакомлении"));
+        }
+        bot.done();
+    }
     let mut bot = Service::start(bot.stop());
     bot.tick("2030-01-15T09:07:00Z");
+    bot.updates(json!([]));
+    bot.done();
+    fs::copy(source.join("1.headers"), mail.join("45.headers")).unwrap();
+    let next = letter.replace("a41", "a42");
+    let next = next.replace("ознакомлении", "истребовании");
+    fs::write(mail.join("45.txt"), next).unwrap();
+    letters.push(json!({
+        "uid":45,"from":"guard@arbitr.ru","dkim":"arbitr.ru","received_at":"2030-01-15T09:07:30Z"
+    }));
+    fs::write(mail.join("inbox.json"), json!(letters).to_string()).unwrap();
+    bot.tick("2030-01-15T09:08:00Z");
+    bot.updates(json!([]));
+    let message = bot.text();
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("об истребовании"));
+    assert!(!text.contains("об ознакомлении"));
+    bot.done();
+    bot.tick("2030-01-15T09:09:00Z");
     bot.updates(json!([]));
     bot.done();
     let root = bot.stop();
     let mut db = Store::open(&root.join("db")).unwrap();
     let tx = db.case_session().unwrap();
-    assert_eq!(tx.mail_receipts().unwrap(), vec![(44, None)]);
+    let seen = tx.mail_receipts().unwrap();
+    assert_eq!(seen, vec![(44, None), (45, None)]);
 }
 
 #[test]
