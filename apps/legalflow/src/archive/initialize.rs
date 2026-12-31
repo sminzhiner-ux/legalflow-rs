@@ -96,6 +96,14 @@ pub(super) fn digest<T: Serialize>(value: &T) -> Result<String> {
 }
 
 impl Managed {
+    pub fn for_write(&self, root: &Path, source: &Path, index: &Path) -> Result<Scope> {
+        let (plan, _) = Preview::read(root, source, index)?;
+        if plan.approval()? != self.approval {
+            return Err(APPROVE);
+        }
+        Ok(plan.scope)
+    }
+
     pub fn scope(&self, root: &Path, source: &Path) -> Result<Scope> {
         self.verify(root)?;
         let layout = Blueprint::read(root, source)?;
@@ -128,6 +136,10 @@ struct Pending {
 }
 
 impl Preview {
+    fn approval(&self) -> Result<String> {
+        digest(&("legalflow-new-1", self))
+    }
+
     fn read(root: &Path, source: &Path, file: &Path) -> Result<(Self, Option<Snapshot>)> {
         let root = Location::open(root).map_err(|_| EMPTY)?;
         if root.path.iter().any(|p| p.to_str().is_some_and(package)) {
@@ -228,7 +240,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         return Err(EMPTY);
     }
     let (plan, saved) = Preview::read(root.as_ref(), source.as_ref(), file.as_ref())?;
-    let code = digest(&("legalflow-new-1", &plan))?;
+    let code = plan.approval()?;
     let phase = state(saved.as_ref(), &code)?;
     let Some(approval) = approval else {
         return serde_json::to_vec_pretty(&Prepared {

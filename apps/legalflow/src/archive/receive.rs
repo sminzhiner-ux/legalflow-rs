@@ -73,7 +73,12 @@ impl Form {
             c.client == self.client && c.code.as_deref() == Some(self.case.as_str())
         });
         let found = matches.next().ok_or(CASE)?;
-        if matches.next().is_some() || found.missing_since.is_some() || found.duplicate_code {
+        let confirmed = &catalog.managed.as_ref().ok_or(INDEX)?.confirmed;
+        if matches.next().is_some()
+            || found.missing_since.is_some()
+            || found.duplicate_code
+            || !confirmed.contains(&found.id)
+        {
             return Err(CASE);
         }
         Ok(found)
@@ -186,7 +191,7 @@ impl Intake<'_> {
     fn refresh(&mut self) -> Result<()> {
         self.verify()?;
         let managed = self.catalog.managed.as_ref().ok_or(INDEX)?;
-        let scope = managed.scope(&self.root, self.source)?;
+        let scope = managed.for_write(&self.root, self.source, &self.index)?;
         if reconcile::identity(&self.root, &scope)? != self.catalog.scope {
             return Err(INDEX);
         }
@@ -218,7 +223,9 @@ impl Intake<'_> {
         }
         if self.catalog.receipts.iter().any(|r| {
             r.document.is_none() && r.case_id == case.id
-                && (r.placed.path == receipt.placed.path || r.placed.sha256 == receipt.placed.sha256)
+                && (inventory::key(&r.placed.path.to_string_lossy())
+                    == inventory::key(&receipt.placed.path.to_string_lossy())
+                    || r.placed.sha256 == receipt.placed.sha256)
         }) {
             return Err(AGAIN);
         }

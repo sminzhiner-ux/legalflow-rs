@@ -80,10 +80,12 @@ fn client_code(client: &str, code: Option<&str>) -> Option<(String, String)> {
 }
 
 fn package(path: &str) -> bool {
+    let label = inventory::section_name(name(path)).replace(['–', '—'], "-");
     matches!(
-        inventory::section_name(name(path)).as_str(),
+        label.as_str(),
         "комплекты отправлений" | "подачи" | "ознакомление с делом" | "осмотр объекта"
-    )
+    ) || (code(path).is_none()
+        && (label.ends_with(" - для подачи в суд") || label.ends_with(" - подача в суд")))
 }
 
 impl Candidate {

@@ -51,6 +51,9 @@ fn directory(base: &Path, relative: &Path, write: bool) -> io::Result<PathBuf> {
         if !allowed_name(name) {
             return Err(invalid());
         }
+        if write {
+            unique_spelling(&path, name)?;
+        }
         path.push(name);
         if write && matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
             if !fits(&path) {
@@ -65,6 +68,17 @@ fn directory(base: &Path, relative: &Path, write: bool) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+fn unique_spelling(parent: &Path, name: &str) -> io::Result<()> {
+    let wanted = key(name);
+    for entry in fs::read_dir(parent)? {
+        let present = entry?.file_name();
+        if present != name && key(present.to_str().ok_or_else(invalid)?) == wanted {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 pub fn same(base: &Path, file: &Original, data: &[u8]) -> io::Result<bool> {
     let Some(parent) = file.path.parent() else {
         return Err(invalid());
@@ -75,13 +89,13 @@ pub fn same(base: &Path, file: &Original, data: &[u8]) -> io::Result<bool> {
 }
 
 /// Выбираем свободное имя ещё до регистрации намерения.
-pub fn free<'a>(
+pub fn free(
     base: &Path,
     folder: &str,
     stem: &str,
     ext: &str,
     bytes: &[u8],
-    reserved: impl Iterator<Item = &'a Path>,
+    reserved: impl Iterator<Item = PathBuf>,
 ) -> io::Result<Original> {
     let parent = Path::new(folder);
     let mut used = std::collections::BTreeSet::new();
@@ -119,6 +133,7 @@ pub fn publish(base: &Path, file: &Original, bytes: &[u8]) -> io::Result<()> {
         return Err(invalid());
     }
     let dir = directory(base, file.path.parent().ok_or_else(invalid)?, true)?;
+    unique_spelling(&dir, name)?;
     let path = dir.join(name);
     if matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
         let mut tmp = NamedTempFile::new_in(dir)?;

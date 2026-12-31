@@ -103,6 +103,9 @@ fn a_copy_from_a_package_or_another_client_is_not_reused() {
     let bundle = folder.join("03 Суд/01 Первая инстанция/Комплекты отправлений");
     fs::create_dir_all(&bundle).unwrap();
     fs::write(bundle.join("00 Отзыв.pdf"), b"one").unwrap();
+    let claim = bundle.with_file_name("Иск - Для подачи в суд");
+    fs::create_dir(&claim).unwrap();
+    fs::write(claim.join("01 Договор.pdf"), b"one").unwrap();
     let mut form = example();
     fs::write(p.index.with_file_name("Скан 17.pdf"), b"one").unwrap();
     let first = p.accepted(&form, "recorded");
@@ -117,6 +120,17 @@ fn a_copy_from_a_package_or_another_client_is_not_reused() {
     assert_ne!(second["receipt"]["document"], first["receipt"]["document"]);
     let target = folder.join("03 Суд/01 Первая инстанция/Без даты Отзыв.pdf");
     assert_eq!(fs::read(&target).unwrap(), b"one");
+    let renamed = target.with_file_name("Отзыв истца.pdf");
+    fs::rename(&target, &renamed).unwrap();
+    let again = p.accepted(&form, "already_recorded");
+    assert_eq!(p.root.join(again["current"].as_str().unwrap()), renamed);
+    form["id"] = json!("П-9002");
+    form["source"] = json!("Отправитель");
+    let third = p.accepted(&form, "recorded");
+    assert_eq!(third["receipt"]["document"], second["receipt"]["document"]);
+    let report = p.success("sync", None);
+    assert_eq!(report["cases"][0]["files"].as_array().unwrap().len(), 3);
+    assert_eq!(fs::read(claim.join("01 Договор.pdf")).unwrap(), b"one");
     assert_eq!(fs::read(bundle.join("00 Отзыв.pdf")).unwrap(), b"one");
 }
 
@@ -138,6 +152,14 @@ fn retry_on_both_sides_of_publication_reuses_the_reserved_receipt() {
     let case = p.root.join(other["path"].as_str().unwrap());
     assert!(!case.join("01 Материалы дела").exists());
     fs::remove_file(obstacle).unwrap();
+    let folder = case.join("01 Материалы дела");
+    fs::create_dir(&folder).unwrap();
+    let collision = folder.join("2025-03-14 Договор поставки № 17 - Северный причал.PDF");
+    fs::write(&collision, b"private").unwrap();
+    p.stopped(&form);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert_eq!(fs::read(&collision).unwrap(), b"private");
+    fs::remove_file(collision).unwrap();
     let report = p.accepted(&form, "recorded");
     let id = &report["receipt"]["document"];
 
@@ -209,4 +231,50 @@ fn keep_the_existing_contract_folder_and_manual_names() {
     let again = p.accepted(&example(), "already_recorded");
     assert_eq!(p.root.join(again["current"].as_str().unwrap()), new);
     assert_eq!(fs::read_dir(&contracts).unwrap().count(), 1);
+}
+
+#[test]
+fn a_backup_index_and_a_candidate_case_do_not_authorize_placement() {
+    let mut p = Practice::office();
+    fs::write(p.index.with_file_name("Скан 17.pdf"), b"one").unwrap();
+    let original = p.index.clone();
+    p.index = p.index.with_file_name("backup.lfidx");
+    fs::copy(&original, &p.index).unwrap();
+    assert_eq!(p.success("status", None)["present_cases"], 3);
+    p.stopped(&example());
+    assert_eq!(fs::read(&p.index).unwrap(), fs::read(&original).unwrap());
+    p.index = original;
+    let first = p.success("sync", None);
+    let case = p.root.join(first["cases"][1]["path"].as_str().unwrap());
+    let nested = case.join("Д-999 Приложения");
+    fs::create_dir(&nested).unwrap();
+    let mut form = example();
+    form["case"] = json!("Д-999");
+    p.stopped(&form);
+    p.success("sync", None);
+    p.stopped(&form);
+    assert_eq!(fs::read_dir(nested).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(p.vault()).unwrap().count(), 0);
+}
+
+#[test]
+fn name_of_a_missing_document_stays_reserved_after_a_case_rename() {
+    let p = Practice::office();
+    let input = p.index.with_file_name("Скан 17.pdf");
+    fs::write(&input, b"first").unwrap();
+    let before = p.accepted(&example(), "recorded");
+    let original = p.root.join(before["current"].as_str().unwrap());
+    let folder = original.parent().unwrap().parent().unwrap();
+    fs::write(folder.join("Акт.pdf"), b"act").unwrap();
+    fs::remove_file(&original).unwrap();
+    p.success("sync", None);
+    fs::rename(folder, folder.with_file_name("Д-001 Долг")).unwrap();
+    p.success("sync", None);
+    fs::write(input, b"second").unwrap();
+    let mut form = example();
+    form["id"] = json!("П-1702");
+    let after = p.accepted(&form, "recorded");
+    assert_ne!(before["receipt"]["document"], after["receipt"]["document"]);
+    assert!(after["current"].as_str().unwrap().ends_with(" - 2.pdf"));
+    assert_eq!(p.success("status", None)["missing_files"], 1);
 }
