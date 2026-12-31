@@ -5,6 +5,8 @@ use super::{Case, NaiveDate, Original, Path, allowed_name, inventory, placement}
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub(super) const MAX_TOTAL: usize = 64 * 1024 * 1024;
+
 #[derive(Deserialize, Serialize, PartialEq)]
 enum Role {
     #[serde(rename = "подпись")]
@@ -45,7 +47,7 @@ fn extension(name: &str) -> Result<&str> {
 }
 
 impl Form {
-    fn entries(&self) -> impl Iterator<Item = (&str, &str, Option<NaiveDate>)> {
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &str, Option<NaiveDate>)> {
         std::iter::once((self.file.as_str(), self.title.as_str(), self.date)).chain(
             self.related
                 .iter()
@@ -103,7 +105,7 @@ impl Form {
         for (name, _, _) in self.entries() {
             let bytes = placement::input(root, vault, path, name, db, config).map_err(|_| FORM)?;
             total += bytes.len();
-            if total > 64 * 1024 * 1024 {
+            if total > MAX_TOTAL {
                 return Err(FORM);
             }
             files.push(bytes);

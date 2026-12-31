@@ -54,16 +54,6 @@ fn clean(s: &str) -> bool {
     s.trim() == s && !s.is_empty() && s.len() <= 500 && !s.chars().any(char::is_control)
 }
 
-fn confirmed<'a>(catalog: &'a Catalog, id: u64, client: &str) -> Option<&'a Case> {
-    if !catalog.managed.as_ref()?.confirmed.contains(&id) {
-        return None;
-    }
-    catalog
-        .cases
-        .iter()
-        .find(|c| c.id == id && c.client == client)
-}
-
 fn available(case: &Case) -> bool {
     !case.duplicate_code && case.missing_since.is_none()
 }
@@ -100,11 +90,15 @@ impl Request {
             state,
             current: None,
         };
-        if !confirmed(catalog, self.target_case, &self.client).is_some_and(available) {
+        if !catalog
+            .confirmed(self.target_case, &self.client)
+            .is_some_and(available)
+        {
             return waiting("check_target");
         }
-        let Some(source) =
-            confirmed(catalog, self.source_case, &self.client).filter(|c| available(c))
+        let Some(source) = catalog
+            .confirmed(self.source_case, &self.client)
+            .filter(|c| available(c))
         else {
             return waiting("check_source");
         };
@@ -167,8 +161,12 @@ fn apply(catalog: &mut Catalog, command: Request) -> Result<bool> {
         Action::Unlink if !exists => return Err("Связь не найдена. Сверьте список."),
         _ => {}
     }
-    confirmed(catalog, command.source_case, &command.client).ok_or(REQUEST)?;
-    confirmed(catalog, command.target_case, &command.client).ok_or(REQUEST)?;
+    catalog
+        .confirmed(command.source_case, &command.client)
+        .ok_or(REQUEST)?;
+    catalog
+        .confirmed(command.target_case, &command.client)
+        .ok_or(REQUEST)?;
     catalog.link_history.push(Change {
         at: reconcile::now(),
         decision: command,

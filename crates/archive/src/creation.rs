@@ -38,6 +38,15 @@ impl Location {
         }
     }
 
+    /// От выбранного места до корня тома. Имя существующего предка
+    /// может отличаться от правил для создания новых папок.
+    pub fn enclosing(&self) -> impl Iterator<Item = io::Result<Self>> + '_ {
+        self.path
+            .ancestors()
+            .filter(|p| p.file_name().is_some())
+            .map(|p| Self::identify(archive_root(p)?))
+    }
+
     fn identify(path: PathBuf) -> io::Result<Self> {
         if !local_disk(&path) {
             return Err(invalid());

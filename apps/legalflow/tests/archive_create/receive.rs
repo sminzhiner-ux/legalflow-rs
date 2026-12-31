@@ -9,6 +9,8 @@ mod bundle;
 mod folders;
 #[path = "receive/links.rs"]
 mod links;
+#[path = "receive/recovery.rs"]
+mod recovery;
 
 fn example() -> Value {
     serde_json::from_slice(include_bytes!("../../../../examples/archive/receipt.json")).unwrap()

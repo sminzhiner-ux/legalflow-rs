@@ -1,6 +1,7 @@
 //! Одна регистрация на каждое поступление. Совпадение файла
 //! не отменяет сведений о другом источнике.
 mod bundle;
+pub(super) mod recovery;
 
 use super::history::{Case, Catalog};
 use super::initialize::digest;

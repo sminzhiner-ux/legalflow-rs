@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
         (Some("archive"), args) => {
-            let output = match archive::run(args) {
+            let (output, complete) = match archive::run(args) {
                 Ok(value) => value,
                 Err(message) => {
                     eprintln!("{message}");
@@ -25,6 +25,10 @@ fn main() -> ExitCode {
             };
             if io::stdout().lock().write_all(&output).is_err() {
                 eprintln!("Не удалось записать опись.");
+                return ExitCode::FAILURE;
+            }
+            if !complete {
+                eprintln!("Проверка оригиналов выявила расхождения. Сверьте отчёт.");
                 return ExitCode::FAILURE;
             }
         }
@@ -167,6 +171,10 @@ fn main() -> ExitCode {
             println!("  archive sync КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС    Сверить изменения");
             println!("  archive status --db ИНДЕКС   Узнать время последней успешной сверки");
             println!("  archive overview КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС --out Обзор.html");
+            println!("  archive verify --db ИНДЕКС --originals ПАПКА");
+            println!(
+                "  archive recover --db ИНДЕКС --originals ПАПКА --receipt НОМЕР --into КОПИЯ (--file ИМЯ | --all)"
+            );
             println!("  trial-originals --db БАЗА --case-dir ПАПКА  Проверить копию актов");
             println!(
                 "  service-info --db БАЗА  Пауза КАД, позиция чата, очередь и спорные передачи"

@@ -216,7 +216,14 @@ fn settings(root: &Path, source: &Path) -> Result<Scope> {
     )?)
 }
 
-pub fn run(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
+pub fn run(args: &[OsString]) -> std::result::Result<(Vec<u8>, bool), &'static str> {
+    if matches!(args.first(), Some(a) if a == "verify" || a == "recover") {
+        return receive::recovery::run(args);
+    }
+    execute(args).map(|bytes| (bytes, true))
+}
+
+fn execute(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
     if matches!(args.first(), Some(a) if a == "links") {
         return links::run(args);
     }
