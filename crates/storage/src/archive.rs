@@ -116,10 +116,40 @@ pub fn create(path: &Path, state: &str) -> Result<()> {
 /// Между чтением и записью проходит обход диска без блокировки SQLite.
 /// Не позволяем старому обходу отменить более свежий, в том числе после возврата копии.
 pub fn replace(path: &Path, previous: &Snapshot, state: &str) -> Result<()> {
+    change(
+        path,
+        previous,
+        state,
+        TransactionBehavior::Immediate,
+        || true,
+    )
+}
+
+/// Только для выдачи производной страницы. Дожидаемся конца чужой
+/// публикации под with_current, затем сверяем состояние места выдачи.
+pub fn replace_when(
+    path: &Path,
+    previous: &Snapshot,
+    state: &str,
+    check: impl FnOnce() -> bool,
+) -> Result<()> {
+    change(path, previous, state, TransactionBehavior::Exclusive, check)
+}
+
+fn change(
+    path: &Path,
+    previous: &Snapshot,
+    state: &str,
+    mode: TransactionBehavior,
+    check: impl FnOnce() -> bool,
+) -> Result<()> {
     header(path)?;
     let mut db = connect(path, true)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = db.transaction_with_behavior(mode)?;
     validate(&tx)?;
+    if !check() {
+        return Err("Изменилось место выдачи. Повторите сверку.".into());
+    }
     let count = tx.execute(
         "UPDATE inventory SET state=?1,revision=revision+1
          WHERE id=1 AND revision=?2 AND state=?3",

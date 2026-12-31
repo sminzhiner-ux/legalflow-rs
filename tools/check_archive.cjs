@@ -15,6 +15,7 @@ const source = "examples/archive/new.json";
 const run = (cmd, ...args) => JSON.parse(execFileSync(process.argv[2],
   ["archive", cmd, root, source, "--db", index, ...args]));
 const pageFile = name => pathToFileURL(path.join(dir, run("overview", "--out", name).report)).href;
+const pages = [];
 
 function office() {
   fs.mkdirSync(root);
@@ -37,6 +38,13 @@ function office() {
   fs.renameSync(file, renamed);
   fs.writeFileSync(path.join(path.dirname(file), "Черновик.html"), "Не открывать");
   run("sync");
+  for (const choice of [["--case","2"], ["--case","3"], ["--client","Северная линия"]]) {
+    const result = run("card", ...choice, "--publish");
+    const file = path.join(root, result.path);
+    const html = fs.readFileSync(file, "utf8");
+    assert.ok(!html.includes("Маяк") && !html.includes(root));
+    pages.push(pathToFileURL(file).href);
+  }
   const before = fs.readFileSync(index);
   const fresh = pageFile("Обзор.html");
   fs.writeFileSync(renamed, "edited");
@@ -126,6 +134,23 @@ async function check() {
     const totals = await page.locator("#count").innerText();
     assert.match(totals, /на месте · 3 \/ Не найдены · 1/);
     assert.match(totals, /Пар клиент \+ код · 2/);
+    await page.goto(pages[0]);
+    assert.equal(await count(), 1);
+    const direct = page.locator("details").filter({hasText:"100%"}).locator("a");
+    assert.equal(await direct.evaluate(a => a.href), target);
+    assert.ok(!(await direct.getAttribute("href")).startsWith("file:"));
+    await page.goto(pages[1]);
+    assert.equal(await count(), 1);
+    assert.equal(await link.evaluate(a => a.href), target);
+    assert.ok((await link.getAttribute("href")).startsWith("../"));
+    await page.goto(pages[2]);
+    assert.equal(await count(), 2);
+    assert.ok(await fits());
+    const loose = path.join(dir, "Отдельная копия.html");
+    fs.copyFileSync(new URL(pages[1]), loose);
+    await page.goto(pathToFileURL(loose).href);
+    assert.equal(await page.locator("a").count(), 0);
+    assert.match(await page.locator("main").innerText(), /вне своей локальной папки/);
     assert.deepEqual(errors, []);
     console.log("Опись без сети, поиск, история, предупреждения и переход к точной редакции проверены.");
   } finally { await browser.close(); }

@@ -42,7 +42,7 @@ struct Form {
 #[derive(Deserialize, Serialize)]
 pub(super) struct Receipt {
     form: Form,
-    case_id: u64,
+    pub case_id: u64,
     #[serde(flatten)]
     main: Member,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

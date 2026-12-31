@@ -171,6 +171,9 @@ fn main() -> ExitCode {
             println!("  archive sync КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС    Сверить изменения");
             println!("  archive status --db ИНДЕКС   Узнать время последней успешной сверки");
             println!("  archive overview КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС --out Обзор.html");
+            println!(
+                "  archive card КОРЕНЬ ДЕЛА.json --db ИНДЕКС (--case ЗАПИСЬ | --client ИМЯ) [--publish]"
+            );
             println!("  archive verify --db ИНДЕКС --originals ПАПКА");
             println!(
                 "  archive recover --db ИНДЕКС --originals ПАПКА --receipt НОМЕР --into КОПИЯ (--file ИМЯ | --all)"

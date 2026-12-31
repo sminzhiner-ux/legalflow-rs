@@ -1,5 +1,6 @@
 //! Опись для владельца. Кандидат из имени папки не означает
 //! подтверждения связи с производством или с записью в другой базе.
+mod cards;
 mod history;
 mod initialize;
 mod links;
@@ -224,6 +225,9 @@ pub fn run(args: &[OsString]) -> std::result::Result<(Vec<u8>, bool), &'static s
 }
 
 fn execute(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
+    if matches!(args.first(), Some(a) if a == "card") {
+        return cards::run(args);
+    }
     if matches!(args.first(), Some(a) if a == "links") {
         return links::run(args);
     }

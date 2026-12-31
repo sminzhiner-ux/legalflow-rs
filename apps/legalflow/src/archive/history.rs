@@ -18,6 +18,8 @@ pub(super) struct Catalog {
     pub receipts: Vec<super::receive::Receipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_history: Vec<super::links::Change>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<super::cards::Page>,
     next: u64,
     pub areas: Vec<Area>,
     pub cases: Vec<Case>,
@@ -245,7 +247,7 @@ impl Case {
         client_code(&self.client, self.code.as_deref())
     }
 
-    fn same_files(&self, entry: &Candidate) -> bool {
+    fn same_files(&self, entry: &Candidate, pages: &[super::cards::Page]) -> bool {
         let mut present = self
             .files
             .iter()
@@ -253,12 +255,18 @@ impl Case {
         if self.client != entry.client
             || Path::new(&self.path).parent() != Path::new(&entry.path).parent()
             || self.missing_since.is_some()
-            || entry.files.is_empty()
-            || present.clone().count() != entry.files.len()
         {
             return false;
         }
-        let proposed: BTreeMap<_, _> = entry.files.iter().map(|f| (&f.path, f)).collect();
+        let proposed: BTreeMap<_, _> = entry
+            .files
+            .iter()
+            .filter(|f| !super::cards::generated(pages, self.id, &entry.path, f))
+            .map(|f| (&f.path, f))
+            .collect();
+        if proposed.is_empty() || present.clone().count() != proposed.len() {
+            return false;
+        }
         present.all(|d| {
             let f = &d.current.file;
             f.path.strip_prefix(&self.path).is_ok_and(|p| {
@@ -296,6 +304,7 @@ impl Catalog {
             originals: None,
             receipts: vec![],
             link_history: vec![],
+            pages: vec![],
             next: 1,
             areas: vec![],
             cases: vec![],
@@ -309,6 +318,7 @@ impl Catalog {
             "revision": revision,
             "folder_bindings": self.folder_bindings(),
             "receipts_pending": self.receipts.iter().filter(|r| r.pending()).count(),
+            "pages_pending": self.pages.iter().filter(|p| p.pending()).count(),
             "checked": self.checked,
             "present_cases": self.cases.iter().filter(|c| c.missing_since.is_none()).count(),
             "missing_cases": self.cases.iter().filter(|c| c.missing_since.is_some()).count(),
@@ -348,14 +358,18 @@ impl Catalog {
         for case in &mut self.cases {
             let renamed = || {
                 let path = single.get(&case.pair()?)?;
-                case.same_files(entries.get(path)?).then_some(path.clone())
+                case.same_files(entries.get(path)?, &self.pages)
+                    .then_some(path.clone())
             };
             let path = if entries.contains_key(&case.path) {
                 Some(case.path.clone())
             } else {
                 renamed()
             };
-            if let Some(entry) = path.and_then(|p| entries.remove(&p)) {
+            if let Some(mut entry) = path.and_then(|p| entries.remove(&p)) {
+                entry
+                    .files
+                    .retain(|f| !super::cards::generated(&self.pages, case.id, &entry.path, f));
                 case.reconcile(&mut self.next, &at, entry);
             } else {
                 case.missing(&at);

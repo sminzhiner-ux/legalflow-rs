@@ -268,3 +268,65 @@ pub fn extract(target: &super::creation::Location, files: &[(&str, Vec<u8>)]) ->
     }
     Ok(existing)
 }
+
+/// Страница живёт в существующей папке. Чужой вариант регистра и ссылки
+/// на другие файлы не дают права на замену.
+pub fn page_state(base: &Path, relative: &Path) -> io::Result<Option<String>> {
+    let parent = directory(base, relative.parent().ok_or_else(invalid)?, false)?;
+    let name = relative
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(invalid)?;
+    if !name.ends_with(".html") || !allowed_name(name) || !fits(&parent.join(name)) {
+        return Err(invalid());
+    }
+    unique_spelling(&parent, name)?;
+    let path = parent.join(name);
+    if matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    let bytes = read_single(&path, MAX)?;
+    if path.symlink_metadata()?.permissions().readonly() {
+        return Err(invalid());
+    }
+    Ok(Some(checksum(&bytes)))
+}
+
+pub fn page_fits(size: usize) -> bool {
+    size as u64 <= MAX
+}
+
+/// В папке в это время не должно быть сторонних писателей. Непосредственно
+/// перед заменой вновь сверяем байты прежней, зарегистрированной страницы.
+pub fn page(base: &Path, relative: &Path, before: Option<&str>, html: &[u8]) -> io::Result<()> {
+    if !page_fits(html.len()) || page_state(base, relative)?.as_deref() != before {
+        return Err(invalid());
+    }
+    let path = base.join(relative);
+    let mut temp = NamedTempFile::new_in(path.parent().ok_or_else(invalid)?)?;
+    temp.write_all(html)?;
+    temp.as_file().sync_all()?;
+    if read_single(temp.path(), MAX)? != html || page_state(base, relative)?.as_deref() != before {
+        return Err(invalid());
+    }
+    if before.is_some() {
+        let old = fs::OpenOptions::new().write(true).open(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let a = old.metadata()?;
+            let b = temp.as_file().metadata()?;
+            if (a.uid(), a.gid(), a.mode()) != (b.uid(), b.gid(), b.mode()) {
+                return Err(invalid());
+            }
+        }
+        drop(old);
+        temp.persist(&path).map_err(|e| e.error)?;
+    } else {
+        temp.persist_noclobber(&path).map_err(|e| e.error)?;
+    }
+    if read_single(&path, MAX)? != html {
+        return Err(invalid());
+    }
+    Ok(())
+}
