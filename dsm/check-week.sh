@@ -53,23 +53,34 @@ check_day() {
 if check_day "${sixth%/*}" 2>"$RUNNER_TEMP/early.err"; then exit 1; fi
 grep -Fq "В копии нет отмены" "$RUNNER_TEMP/early.err"
 check_day "${eighth%/*}"
-# Та же история с подтверждённым файлом по старой кнопке. Счётчики автоматических
-# отправок и очередь прежние. Изменяем только расходную копию вымышленного дела.
-fault="$root/button-error"
-sudo cp -a "${eighth%/*}" "$fault"
-docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --user 65532:65532 -v "$fault/state:/state" --entrypoint /usr/local/bin/python3 \
-    "legalflow-study-service:$GITHUB_SHA" -I -B -c '
-import json, sqlite3
-with sqlite3.connect("file:/state/db?mode=rw", uri=True) as db:
-    (stored,), = db.execute("SELECT state FROM telegram")
-    chat = json.loads(stored)
-    reminder, = chat["requests"]
-    assert reminder["result"] == "Принято" and reminder["file"] is False
-    reminder["file"] = True
-    db.execute("UPDATE telegram SET state=?", (json.dumps(chat),))'
-if check_day "$fault" 2>"$RUNNER_TEMP/button.err"; then exit 1; fi
-grep -Fq "Сверьте выдачу по кнопке" "$RUNNER_TEMP/button.err"
+# Меняем только отдельные копии вымышленной базы. К проверке они
+# подключаются для чтения, как обычное восстановленное дело.
+check_week_record() {
+    local variant=$1 hint=${2:-} sample="$root/sample-$1"
+    printf 'Сверка учебной копии. Пример %s\n' "$variant"
+    sudo cp -a "${eighth%/*}" "$sample"
+    docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --user 65532:65532 -v "$sample/state:/state" --entrypoint /usr/local/bin/python3 \
+        "legalflow-study-service:$GITHUB_SHA" -I -B - "$variant" < dsm/check-week-records.py
+    if test "$variant" = retry; then
+        check_day "$sample"
+    else
+        if check_day "$sample" 2>"$RUNNER_TEMP/$variant.err"; then
+            echo "Сверка пропустила расхождение в примере $variant."
+            exit 1
+        fi
+        grep -Fq "$hint" "$RUNNER_TEMP/$variant.err"
+        printf 'Расхождение обнаружено. %s\n' "$hint"
+    fi
+}
+check_week_record button "Сверьте выдачу по кнопке"
+check_week_record duplicate "К сводке и каждому переносу нужен один файл"
+check_week_record time "Сверьте дату и часовой пояс"
+check_week_record basis "Сверьте связь каждого сообщения со своим судебным актом"
+check_week_record move "Сверьте обе даты переноса"
+check_week_record cancel "Сверьте отменённое время"
+check_week_record card "Проверьте дело и связь сообщения"
+check_week_record retry
 # Восстановленное дело доступно без исходной базы, папки дела, ящика и самих копий.
 for dir in state archive inbox mail pages config copies; do sudo mv "$data/$dir" "$root/$dir"; done
 manage inspect-week
