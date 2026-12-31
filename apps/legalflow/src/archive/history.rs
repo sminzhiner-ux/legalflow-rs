@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Catalog {
     pub scope: String,
     pub checked: String,
@@ -16,6 +17,7 @@ pub(super) struct Catalog {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Case {
     id: u64,
     client: String,
@@ -29,6 +31,7 @@ pub(super) struct Case {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Document {
     id: u64,
     current: Version,
@@ -38,6 +41,7 @@ struct Document {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Version {
     at: String,
     kind: Kind,

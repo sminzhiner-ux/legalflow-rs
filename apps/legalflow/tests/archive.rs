@@ -446,3 +446,20 @@ fn renaming_a_case_keeps_last_known_path_for_a_previously_missing_file() {
     assert_eq!(found["id"], files[1]["id"]);
     assert_eq!(found["current"]["kind"], "returned");
 }
+
+#[test]
+fn sync_must_not_silently_discard_metadata_from_a_newer_version() {
+    use legalflow_storage::archive;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("index");
+    put(&root, "Линия/Дела/Д-001/1.pdf");
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    result(update(&root, &scope(), "attach", &db));
+    let saved = archive::load(&db).unwrap();
+    let mut catalog: Value = serde_json::from_str(&saved.state).unwrap();
+    catalog["extra"] = json!({"version": 2});
+    archive::replace(&db, &saved, &catalog.to_string()).unwrap();
+    refused(update(&root, &scope(), "sync", &db));
+    assert_eq!(archive::load(&db).unwrap().state, catalog.to_string());
+}
