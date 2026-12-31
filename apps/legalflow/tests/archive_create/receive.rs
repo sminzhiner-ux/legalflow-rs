@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[path = "receive/bundle.rs"]
+mod bundle;
+
 fn example() -> Value {
     serde_json::from_slice(include_bytes!("../../../../examples/archive/receipt.json")).unwrap()
 }
