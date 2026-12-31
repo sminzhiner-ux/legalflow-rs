@@ -110,12 +110,12 @@ impl Backup {
         let vault = self.catalog.originals.as_ref().ok_or(INDEX)?;
         // Даже если индекс перенесён, не выдаём в зарегистрированные
         // папки и их вложенные разделы, в том числе после потери файлов.
-        for parent in target.path.ancestors() {
-            if parent.file_name().and_then(|s| s.to_str()).is_some_and(allowed_name) {
-                let key = digest(&Location::open(parent).map_err(|_| TARGET)?)?;
-                if managed.is_root(&key) || &key == vault {
-                    return Err(TARGET);
-                }
+        for place in target.enclosing() {
+            let parent = place.map_err(|_| TARGET)?;
+            managed.unbound(&parent).map_err(|_| TARGET)?;
+            let key = digest(&parent)?;
+            if managed.is_root(&key) || &key == vault {
+                return Err(TARGET);
             }
         }
         Ok(target)

@@ -43,12 +43,23 @@ impl Managed {
         Ok(())
     }
 
+    /// Прежняя привязка сохраняется и у временно пропавших дел.
+    pub fn unbound(&self, folder: &Location) -> Result<String> {
+        let bound = self.folders.as_ref().ok_or(LEGACY)?;
+        let value = digest(&folder.identity())?;
+        if bound.cases.values().any(|prior| prior == &value) {
+            return Err(CHECK);
+        }
+        Ok(value)
+    }
+
     pub fn confirm_folder(&mut self, id: u64, folder: &Location) -> Result<()> {
+        let value = self.unbound(folder)?;
         let bound = self.folders.as_mut().ok_or(LEGACY)?;
         if bound.cases.contains_key(&id) {
             return Err(CHECK);
         }
-        bound.cases.insert(id, digest(&folder.identity())?);
+        bound.cases.insert(id, value);
         self.confirmed.push(id);
         Ok(())
     }

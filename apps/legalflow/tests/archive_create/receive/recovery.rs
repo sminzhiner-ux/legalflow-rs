@@ -209,3 +209,23 @@ fn do_not_label_the_contract_with_another_case_code_from_a_damaged_receipt() {
     stopped(call(&p.index, &p.vault(), FULL));
     assert_eq!(fs::read_dir(p.index.with_file_name("Возврат")).unwrap().count(), 0);
 }
+
+#[test]
+fn an_empty_case_moved_beside_the_index_cannot_receive_another_clients_files() {
+    let p = Practice::office();
+    p.accepted(&package(&p), "recorded");
+    let other = p.root.join("Маяк/Дела/Д-001 Претензия по аренде");
+    let moved = p.index.with_file_name("Возврат");
+    fs::remove_dir(other.join("00 Входящие")).unwrap();
+    fs::rename(&other, &moved).unwrap();
+    let before = fs::read(&p.index).unwrap();
+    stopped(call(&p.index, &p.vault(), FULL));
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+    let nested = moved.join("Возврат");
+    fs::create_dir(&nested).unwrap();
+    let copy = moved.join("Копия индекса");
+    fs::copy(&p.index, &copy).unwrap();
+    stopped(call(&copy, &p.vault(), ONE));
+    assert_eq!(fs::read_dir(nested).unwrap().count(), 0);
+    assert_eq!(fs::read(&p.index).unwrap(), before);
+}
