@@ -30,7 +30,8 @@ function office() {
   const group = JSON.parse(fs.readFileSync("examples/archive/with-attachments.json", "utf8"));
   for (const item of group.related) fs.writeFileSync(path.join(dir, item.file), item.file);
   fs.writeFileSync(receipt, JSON.stringify(group));
-  run("receive", "--originals", vault, receipt);
+  const bundle = run("receive", "--originals", vault, receipt);
+  const attachment = path.join(root, bundle.related[2].current);
   const file = path.join(root, entry.current);
   const renamed = path.join(path.dirname(file), "Соглашение 100% #17.txt");
   fs.renameSync(file, renamed);
@@ -48,11 +49,11 @@ function office() {
   fs.mkdirSync(path.join(root, "Северная линия/Дела/Д-001 Второй спор"));
   const duplicate = pageFile("Повтор кода.html");
   assert.deepEqual(fs.readFileSync(index), before);
-  return {fresh, changed, missing, renamed, lost, duplicate};
+  return {fresh, changed, missing, renamed, attachment, lost, duplicate};
 }
 
 async function check() {
-  const {fresh, changed, missing, renamed, lost, duplicate} = office();
+  const {fresh, changed, missing, renamed, attachment, lost, duplicate} = office();
   const browser = await chromium.launch({executablePath:process.env.LEGALFLOW_CHROMIUM, chromiumSandbox:true});
   try {
     const context = await browser.newContext({offline:true, viewport:{width:1366,height:900}});
@@ -95,7 +96,13 @@ async function check() {
     assert.ok((await page.locator("main").innerText()).includes("<img src=x>"));
     assert.equal(await page.locator("img").count(), 0);
     await page.locator("summary").filter({hasText:"Черновик"}).click();
-    assert.equal(await page.locator("a").count(), 1);
+    const links = name => page.locator("details").filter({
+      has:page.locator("summary").filter({hasText:name})
+    }).locator("a");
+    assert.equal(await links("Черновик").count(), 0);
+    assert.equal(await links("100%").evaluate(a => a.href), target);
+    assert.equal(await links("Спецификация к договору").evaluate(a => a.href), pathToFileURL(attachment).href);
+    assert.equal(await page.locator("a").count(), 2);
     await page.setViewportSize({width:360,height:740});
     assert.ok(await fits());
     await page.screenshot({path:path.join(temp, "archive-small.png"), fullPage:true});
