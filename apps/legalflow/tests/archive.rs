@@ -507,14 +507,25 @@ fn personal_overview_refreshes_without_changing_the_index_or_originals() {
     let page = "Опись.html";
     assert_eq!(result(overview(page))["report"], page);
     let html = fs::read_to_string(temp.path().join(page)).unwrap();
-    for title in ["Пояснения № 1.pdf", "Отзыв.pdf", "Мнение.pdf", "Заметки.txt"] {
+    for title in [
+        "Пояснения № 1.pdf",
+        "Отзыв.pdf",
+        "Мнение.pdf",
+        "Заметки.txt",
+    ] {
         assert!(html.contains(title));
     }
     assert!(html.contains(r"\u003c/script>"));
     assert!(!html.contains("<img"));
     assert!(!html.contains("Скрыто"));
     assert!(!html.contains("{{snapshot}}"));
-    for name in [page, "опись.html", "Опись.txt", "../Вне.html", "Работа/Внутри.html"] {
+    for name in [
+        page,
+        "опись.html",
+        "Опись.txt",
+        "../Вне.html",
+        "Работа/Внутри.html",
+    ] {
         refused(overview(name));
     }
     assert_eq!(fs::read_to_string(temp.path().join(page)).unwrap(), html);

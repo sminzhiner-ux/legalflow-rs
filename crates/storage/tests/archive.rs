@@ -45,7 +45,10 @@ fn a_result_is_only_published_while_the_same_snapshot_is_current() {
     let latest = archive::load(&file).unwrap();
     archive::with_current(&file, &latest, || {
         let err = update().unwrap_err();
-        assert_eq!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
     })
     .unwrap();
     assert_eq!(update().unwrap(), 1);
