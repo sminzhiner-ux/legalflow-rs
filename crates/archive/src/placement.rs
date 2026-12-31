@@ -282,7 +282,15 @@ pub fn page_state(base: &Path, relative: &Path) -> io::Result<Option<String>> {
     if matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
         return Ok(None);
     }
-    Ok(Some(checksum(&read_single(&path, MAX)?)))
+    let bytes = read_single(&path, MAX)?;
+    if path.symlink_metadata()?.permissions().readonly() {
+        return Err(invalid());
+    }
+    Ok(Some(checksum(&bytes)))
+}
+
+pub fn page_fits(size: usize) -> bool {
+    size as u64 <= MAX
 }
 
 /// В папке в это время не должно быть сторонних писателей. Непосредственно
@@ -293,7 +301,7 @@ pub fn page(
     before: Option<&str>,
     html: &[u8],
 ) -> io::Result<()> {
-    if html.len() as u64 > MAX || page_state(base, relative)?.as_deref() != before {
+    if !page_fits(html.len()) || page_state(base, relative)?.as_deref() != before {
         return Err(invalid());
     }
     let path = base.join(relative);
@@ -304,6 +312,17 @@ pub fn page(
         return Err(invalid());
     }
     if before.is_some() {
+        let old = fs::OpenOptions::new().write(true).open(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let a = old.metadata()?;
+            let b = temp.as_file().metadata()?;
+            if (a.uid(), a.gid(), a.mode()) != (b.uid(), b.gid(), b.mode()) {
+                return Err(invalid());
+            }
+        }
+        drop(old);
         temp.persist(&path).map_err(|e| e.error)?;
     } else {
         temp.persist_noclobber(&path).map_err(|e| e.error)?;

@@ -1,7 +1,7 @@
 //! Одна выбранная страница в подтверждённом архиве. Сначала сохраняем
 //! контрольные суммы, затем публикуем и закрываем намерение в описи.
 use super::history::{Case, Catalog};
-use super::{Candidate, inventory, overview, reconcile};
+use super::{inventory, overview, reconcile};
 use legalflow_archive::placement;
 use legalflow_storage::archive::{self, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -70,39 +70,23 @@ impl Page {
     }
 }
 
-// Учитываем перенос папки только в пределах того же раздела. Копия
-// карточки в другом деле или в отправлении остаётся обычным документом.
-pub(super) fn omit_generated(catalog: &Catalog, cases: &mut [Candidate]) {
-    for page in &catalog.pages {
-        let Target::Case(id) = &page.target else { continue };
-        let Some(case) = catalog.cases.iter().find(|c| c.id == *id) else { continue };
-        let here = cases.iter().any(|c| c.path == case.path);
-        let pair = super::client_code(&case.client, case.code.as_deref());
-        let unique = pair.is_some() && catalog.cases.iter()
-            .filter(|c| super::client_code(&c.client, c.code.as_deref()) == pair)
-            .count() == 1;
-        for candidate in &mut *cases {
-            let moved = candidate.path != case.path;
-            if moved && (here || !unique || candidate.duplicate_code || candidate.pair() != pair) {
-                continue;
-            }
-            let path = PathBuf::from(format!("{}/{CASE}", candidate.path));
-            if let Some(index) = candidate.files.iter()
-                .position(|file| file.path == path && page.known(&file.sha256))
-            {
-                let file = candidate.files.remove(index);
-                if moved && !case.same_files(candidate) {
-                    candidate.files.insert(index, file);
-                }
-            }
-        }
-    }
+/// Отбор дела выполняет обычная сверка. Исключаем только проверенную
+/// карточку на её месте, сохраняя остальные файлы с таким же содержимым.
+pub(super) fn generated(pages: &[Page], id: u64, dir: &str, file: &super::Original) -> bool {
+    file.path.file_name().is_some_and(|name| name == CASE)
+        && file.path.parent() == Some(Path::new(dir))
+        && pages.iter().any(|p| p.target == Target::Case(id) && p.known(&file.sha256))
 }
 
-fn commit(index: &Path, old: &Snapshot, catalog: &Catalog) -> Result<Snapshot> {
+fn commit(
+    index: &Path,
+    old: &Snapshot,
+    catalog: &Catalog,
+    check: impl FnOnce() -> bool,
+) -> Result<Snapshot> {
     let revision = old.revision.checked_add(1).ok_or(AGAIN)?;
     let state = serde_json::to_string(catalog).map_err(|_| AGAIN)?;
-    archive::replace(index, old, &state).map_err(|_| AGAIN)?;
+    archive::replace_when(index, old, &state, check).map_err(|_| AGAIN)?;
     Ok(Snapshot {revision, state})
 }
 
@@ -137,6 +121,9 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     }
     let here = path.parent().and_then(|p| p.to_str()).ok_or(SELECT)?;
     let (html, count) = overview::render(&catalog, None, Some((&target, here)))?;
+    if !placement::page_fits(html.len()) {
+        return Err("Страница больше 32 МиБ. Выберите меньшую область.");
+    }
     let output = serde_json::to_vec(&serde_json::json!({
         "state":if write {"published"} else {"preview"},
         "path":path,"cases":count,"target":target,"update":before.is_some(),"checked":catalog.checked
@@ -146,14 +133,17 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     }
     let hash = format!("{:x}", Sha256::digest(html.as_bytes()));
     catalog.pages.retain(|p| p.target != target);
-    catalog.pages.push(Page { target, current:before.clone(), preparing:Some(hash) });
-    let pending = commit(&index, &saved, &catalog)?;
+    catalog.pages.push(Page { target, current:before.clone(), preparing:Some(hash.clone()) });
+    let unchanged = |expected| {
+        placement::page_state(&root, &path).is_ok_and(|actual| actual.as_deref() == expected)
+    };
+    let pending = commit(&index, &saved, &catalog, || unchanged(before.as_deref()))?;
     archive::with_current(&index, &pending, || {
         catalog.managed.as_ref().ok_or(ACCESS)?.verify(&root)?;
         placement::page(&root, &path, before.as_deref(), html.as_bytes()).map_err(|_| AGAIN)
     }).map_err(|_| AGAIN)??;
     let page = catalog.pages.last_mut().ok_or(AGAIN)?;
     page.current = page.preparing.take();
-    commit(&index, &pending, &catalog)?;
+    commit(&index, &pending, &catalog, || unchanged(Some(hash.as_str())))?;
     Ok(output)
 }

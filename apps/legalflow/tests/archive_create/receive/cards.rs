@@ -120,3 +120,53 @@ fn interrupted_confirmation_accepts_only_the_prepared_page() {
     stopped(&p, CASE);
     assert_eq!(fs::read(page).unwrap(), b"reviewed");
 }
+
+#[test]
+fn read_only_and_duplicate_copies_never_give_permission_to_replace_a_page() {
+    let p = Practice::office();
+    let page = card(&p, CASE, true);
+    let original = fs::read(&page).unwrap();
+    let old = page.metadata().unwrap().permissions();
+    let mut locked = old.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&page, locked).unwrap();
+    stopped(&p, CASE);
+    assert!(page.metadata().unwrap().permissions().readonly());
+    assert_eq!(fs::read(&page).unwrap(), original);
+    fs::set_permissions(&page, old).unwrap();
+    let duplicate = page.parent().unwrap().with_file_name("Д-001 Другой спор");
+    fs::create_dir(&duplicate).unwrap();
+    let copy = duplicate.join("Карточка дела.html");
+    fs::copy(&page, &copy).unwrap();
+    let list = p.success("sync", None);
+    let other = list["cases"].as_array().unwrap().iter()
+        .find(|c| c["path"].as_str().unwrap().ends_with("Другой спор")).unwrap();
+    assert_eq!(other["files"].as_array().unwrap().len(), 1);
+    assert_eq!(list["cases"][1]["files"], json!([]));
+    stopped(&p, CASE);
+    assert_eq!(fs::read(copy).unwrap(), original);
+}
+
+#[test]
+fn an_older_attempt_cannot_forget_the_page_just_published_by_another_command() {
+    let p = Practice::office();
+    let page = card(&p, CASE, true);
+    let old = archive::load(&p.index).unwrap();
+    let html = fs::read(&page).unwrap();
+    let stale = b"older";
+    fs::write(&page, stale).unwrap();
+    let seen = fs::read(&page).unwrap();
+    archive::with_current(&p.index, &old, || fs::write(&page, &html).unwrap()).unwrap();
+    assert!(archive::replace_when(&p.index, &old, "{}", || fs::read(&page).unwrap() == seen).is_err());
+    assert_eq!(archive::load(&p.index).unwrap().revision, old.revision);
+    assert_eq!(card(&p, CASE, true), page);
+    assert_eq!(p.success("sync", None)["cases"][1]["files"], json!([]));
+}
+
+#[test]
+fn page_limit_includes_exactly_thirty_two_mib() {
+    use legalflow_archive::placement::page_fits;
+
+    assert!(page_fits(32 * 1024 * 1024));
+    assert!(!page_fits(32 * 1024 * 1024 + 1));
+}
