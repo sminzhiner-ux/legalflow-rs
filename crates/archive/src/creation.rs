@@ -56,6 +56,11 @@ impl Location {
         Ok(())
     }
 
+    /// Удостоверяем каталог независимо от его текущего имени.
+    pub fn identity(&self) -> impl Serialize {
+        (self.directory, self.created)
+    }
+
     pub fn validate(&self, folders: &[String]) -> io::Result<()> {
         let mut names = BTreeSet::new();
         let mut paths = BTreeSet::new();

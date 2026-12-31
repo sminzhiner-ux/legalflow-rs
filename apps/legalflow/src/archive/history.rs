@@ -264,10 +264,6 @@ impl Case {
 }
 
 impl Catalog {
-    pub fn identifiers(&self) -> Vec<u64> {
-        self.cases.iter().map(|case| case.id).collect()
-    }
-
     pub fn empty(scope: String) -> Self {
         Self {
             scope,
@@ -286,6 +282,7 @@ impl Catalog {
         let files = self.cases.iter().flat_map(|c| &c.files);
         serde_json::json!({
             "revision": revision,
+            "folder_bindings": self.folder_bindings(),
             "receipts_pending": self.receipts.iter().filter(|r| r.pending()).count(),
             "checked": self.checked,
             "present_cases": self.cases.iter().filter(|c| c.missing_since.is_none()).count(),

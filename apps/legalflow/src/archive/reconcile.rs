@@ -95,6 +95,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         return Err(SCOPE);
     }
     catalog.refresh(listing, now()).map_err(|_| INDEX)?;
+    catalog.check_folders(root)?;
     let output = serde_json::to_vec_pretty(&Report {
         revision,
         catalog: &catalog,

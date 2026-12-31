@@ -1,4 +1,6 @@
 //! Владелец проверяет будущие имена, затем подтверждает тот же план.
+mod folders;
+
 use super::history::Catalog;
 use super::{Client, Scope, code, inventory, key, package, reconcile, scan};
 use legalflow_archive::creation::{Location, allowed_name};
@@ -88,6 +90,8 @@ pub(super) struct Managed {
     location: String,
     layout: String,
     approval: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folders: Option<folders::Folders>,
 }
 
 pub(super) fn digest<T: Serialize>(value: &T) -> Result<String> {
@@ -101,6 +105,7 @@ impl Managed {
         if plan.approval()? != self.approval {
             return Err(APPROVE);
         }
+        self.check_sections(root, &plan.scope)?;
         Ok(plan.scope)
     }
 
@@ -110,6 +115,7 @@ impl Managed {
         if digest(&layout)? != self.layout {
             return Err(APPROVE);
         }
+        self.check_sections(root, &layout.0)?;
         Ok(layout.0)
     }
 
@@ -210,16 +216,22 @@ fn complete(plan: Preview, saved: Snapshot, code: String) -> Result<()> {
         location: digest(&plan.root)?,
         layout: digest(&(&plan.scope, &plan.folders))?,
         approval: code,
+        folders: None,
     };
     plan.root.resume(&plan.folders).map_err(|_| RETRY)?;
+    managed.begin(path, &plan.scope)?;
     let mut catalog = Catalog::empty(reconcile::identity(path, &plan.scope)?);
     let listing = scan(path, plan.scope).map_err(|_| RETRY)?;
     catalog
         .refresh(listing, reconcile::now())
         .map_err(|_| RETRY)?;
     managed.verify(path)?;
-    managed.confirmed = catalog.identifiers();
+    for case in &catalog.cases {
+        let folder = Location::open(&path.join(&case.path)).map_err(|_| RETRY)?;
+        managed.confirm_folder(case.id, &folder)?;
+    }
     catalog.managed = Some(managed);
+    catalog.check_folders(path)?;
     let index = inventory::index_path(Some(path), &plan.index, false).map_err(|_| RETRY)?;
     let data = serde_json::to_string(&catalog).map_err(|_| RETRY)?;
     archive::replace(&index, &saved, &data).map_err(|_| RETRY)
