@@ -43,9 +43,27 @@ impl Managed {
         Ok(())
     }
 
+    /// Сверяем и резервную копию, когда рабочего дерева уже нет.
+    fn bindings(&self) -> Result<&Folders> {
+        let bound = self.folders.as_ref().ok_or(LEGACY)?;
+        let ids: BTreeSet<_> = self.confirmed.iter().copied().collect();
+        let mut unique = BTreeSet::new();
+        if ids.len() != self.confirmed.len()
+            || ids.iter().ne(bound.cases.keys())
+            || bound.cases.values().any(|tag| {
+                tag.len() != 64
+                    || !tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    || !unique.insert(tag)
+            })
+        {
+            return Err(CHECK);
+        }
+        Ok(bound)
+    }
+
     /// Прежняя привязка сохраняется и у временно пропавших дел.
     pub fn unbound(&self, folder: &Location) -> Result<String> {
-        let bound = self.folders.as_ref().ok_or(LEGACY)?;
+        let bound = self.bindings()?;
         let value = digest(&folder.identity())?;
         if bound.cases.values().any(|prior| prior == &value) {
             return Err(CHECK);
@@ -89,11 +107,8 @@ impl Catalog {
             return Ok(());
         };
         managed.verify(root)?;
-        let bound = managed.folders.as_ref().ok_or(LEGACY)?;
-        let mut remaining: BTreeSet<_> = managed.confirmed.iter().copied().collect();
-        if remaining.len() != bound.cases.len() || remaining.len() != managed.confirmed.len() {
-            return Err(CHECK);
-        }
+        let bound = managed.bindings()?;
+        let mut remaining: BTreeSet<_> = bound.cases.keys().copied().collect();
         for case in &self.cases {
             if !remaining.remove(&case.id) {
                 continue;

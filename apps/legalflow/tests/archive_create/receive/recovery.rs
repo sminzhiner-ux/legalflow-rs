@@ -259,3 +259,34 @@ fn an_empty_case_moved_beside_the_index_cannot_receive_another_clients_files() {
     assert_eq!(fs::read_dir(nested).unwrap().count(), 0);
     assert_eq!(fs::read(&p.index).unwrap(), before);
 }
+
+#[test]
+fn partial_folder_bindings_never_allow_recovery_into_a_moved_case() {
+    let p = Practice::office();
+    p.accepted(&package(&p), "recorded");
+    let other = p.root.join("Маяк/Дела/Д-001 Претензия по аренде");
+    let moved = p.index.with_file_name("Возврат");
+    fs::remove_dir(other.join("00 Входящие")).unwrap();
+    fs::rename(&other, &moved).unwrap();
+    let old = super::archive::load(&p.index).unwrap();
+    let catalog: Value = serde_json::from_str(&old.state).unwrap();
+    let cases = &catalog["managed"]["folders"]["cases"];
+    let binding = format!(r#""1":{},"#, cases["1"]);
+    for replacement in [
+        String::new(),
+        format!(r#""0":"{}","#, "e".repeat(64)),
+        format!(r#""1":{},"#, cases["2"]),
+        r#""1":"ab","#.to_owned(),
+    ] {
+        let snapshot = super::archive::load(&p.index).unwrap();
+        let state = old.state.replacen(&binding, &replacement, 1);
+        assert_ne!(state, old.state);
+        super::archive::replace(&p.index, &snapshot, &state).unwrap();
+        let before = fs::read(&p.index).unwrap();
+        report(call(&p.index, &p.vault(), &[]), true);
+        stopped(call(&p.index, &p.vault(), FULL));
+        stopped(call(&p.index, &p.vault(), ONE));
+        assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+        assert_eq!(fs::read(&p.index).unwrap(), before);
+    }
+}
