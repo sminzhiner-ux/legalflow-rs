@@ -216,9 +216,10 @@ impl State {
             for notice in tx.notices(&link)? {
                 tx.dismiss(notice.id)?;
             }
-            if let Some(case) = Case::read(&tx, &link)? {
-                for id in case.hearings(&tx)? {
-                    tx.retire(&id)?;
+            if let Some(mut case) = Case::read(&tx, &link)? {
+                let changed = case.retire_updates(&tx)?;
+                if changed {
+                    case.put(&tx)?;
                 }
             }
             tx.skip_files(&link)?;
