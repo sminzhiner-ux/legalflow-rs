@@ -167,7 +167,8 @@ fn an_attachment_is_not_a_closed_directory_or_a_new_dispute() {
 #[test]
 fn the_root_does_not_bypass_a_closed_section() {
     let temp = tempfile::tempdir().unwrap();
-    for parent in ["Договоры и расчёты-2026", "Личные/Старые", "Подачи"] {
+    for parent in ["Договоры и расчёты-2026", "Личные/Старые", "Подачи"]
+    {
         let root = temp.path().join(parent);
         put(&root, "Линия/Дела/Д-001/Скрыто.pdf");
         fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
@@ -186,7 +187,11 @@ fn refuse_nested_exclusions_even_when_all_folders_are_readable() {
     fs::create_dir_all(root.join(closed)).unwrap();
     fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
     let mut config = scope();
-    for paths in [json!([inner, parent]), json!([parent, inner]), json!([closed])] {
+    for paths in [
+        json!([inner, parent]),
+        json!([parent, inner]),
+        json!([closed]),
+    ] {
         config["exclude"] = paths;
         refused(scan(&root, &config, &[]));
     }
