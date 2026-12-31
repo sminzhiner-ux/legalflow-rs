@@ -1,6 +1,7 @@
 //! Опись для владельца. Кандидат из имени папки не означает
 //! подтверждения связи с производством или с записью в другой базе.
 mod history;
+mod initialize;
 mod reconcile;
 
 use legalflow_archive::Original;
@@ -211,6 +212,9 @@ fn settings(root: &Path, source: &Path) -> Result<Scope> {
 }
 
 pub fn run(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
+    if matches!(args.first(), Some(a) if a == "plan" || a == "create") {
+        return initialize::run(args);
+    }
     if !matches!(args.first(), Some(a) if a == "scan") {
         return reconcile::run(args);
     }

@@ -24,7 +24,7 @@ pub fn section_name(name: &str) -> String {
         .to_owned()
 }
 
-fn hidden(name: &str) -> bool {
+pub(super) fn hidden(name: &str) -> bool {
     let name = section_name(name);
     if name.starts_with("договоры и расчеты") {
         return true;
@@ -42,7 +42,7 @@ fn hidden(name: &str) -> bool {
     )
 }
 
-fn component(name: &str) -> bool {
+pub(super) fn component(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(['.', ' '])
         && !name.ends_with(['.', ' '])
@@ -91,7 +91,7 @@ pub fn root(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
 }
 
-fn archive_root(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn archive_root(path: &Path) -> io::Result<PathBuf> {
     let path = root(path)?;
     for part in path.components() {
         if let Component::Normal(name) = part
@@ -126,6 +126,21 @@ fn outside(base: &Path, file: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+pub(super) fn local_disk(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_) | Prefix::Disk(_))
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
 /// Индекс владельца хранится отдельно от каталога документов.
 pub fn index_path(base: Option<&Path>, file: &Path, new: bool) -> io::Result<PathBuf> {
     let path = match base {
@@ -133,11 +148,7 @@ pub fn index_path(base: Option<&Path>, file: &Path, new: bool) -> io::Result<Pat
         None if !new => external(file)?,
         _ => return Err(invalid()),
     };
-    #[cfg(windows)]
-    if !matches!(
-        path.components().next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::Disk(_))
-    ) {
+    if !local_disk(&path) {
         return Err(invalid());
     }
     for suffix in ["-journal", "-shm", "-wal"] {

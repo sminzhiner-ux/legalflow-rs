@@ -1,4 +1,5 @@
 //! Документы в папках дел и проверка выбранных разделов архива.
+pub mod creation;
 pub mod inventory;
 
 #[cfg(test)]
