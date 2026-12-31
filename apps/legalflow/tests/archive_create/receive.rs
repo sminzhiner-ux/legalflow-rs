@@ -160,15 +160,14 @@ fn retry_on_both_sides_of_publication_reuses_the_reserved_receipt() {
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     assert_eq!(fs::read(&collision).unwrap(), b"private");
     fs::remove_file(collision).unwrap();
+    let reserved = archive::load(&p.index).unwrap();
     let report = p.accepted(&form, "recorded");
     let id = &report["receipt"]["document"];
 
     // Состояние после записи двух экземпляров до подтверждения в индексе.
     let saved = archive::load(&p.index).unwrap();
-    let old = format!("\"document\":{id}");
-    let pending = saved.state.replace(&old, "\"document\":null");
-    assert_ne!(saved.state, pending);
-    archive::replace(&p.index, &saved, &pending).unwrap();
+    assert_ne!(saved.state, reserved.state);
+    archive::replace(&p.index, &saved, &reserved.state).unwrap();
     let retry = p.accepted(&form, "recorded");
     assert_eq!(retry["receipt"]["document"], *id);
     assert_eq!(p.success("status", None)["receipts_pending"], 0);
