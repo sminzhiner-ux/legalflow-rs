@@ -58,7 +58,10 @@ fn confirmed<'a>(catalog: &'a Catalog, id: u64, client: &str) -> Option<&'a Case
     if !catalog.managed.as_ref()?.confirmed.contains(&id) {
         return None;
     }
-    catalog.cases.iter().find(|c| c.id == id && c.client == client)
+    catalog
+        .cases
+        .iter()
+        .find(|c| c.id == id && c.client == client)
 }
 
 fn available(case: &Case) -> bool {
@@ -77,16 +80,32 @@ impl Request {
     }
 
     fn identity(&self) -> Identity<'_> {
-        let name = self.proceeding.split_whitespace().collect::<Vec<_>>().join(" ");
-        (self.source_case, self.target_case, self.document, &self.sha256, key(&name))
+        let name = self
+            .proceeding
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (
+            self.source_case,
+            self.target_case,
+            self.document,
+            &self.sha256,
+            key(&name),
+        )
     }
 
     fn resolve<'a>(&'a self, catalog: &'a Catalog) -> View<'a> {
-        let waiting = |state| View { decision: self, state, current: None };
+        let waiting = |state| View {
+            decision: self,
+            state,
+            current: None,
+        };
         if !confirmed(catalog, self.target_case, &self.client).is_some_and(available) {
             return waiting("check_target");
         }
-        let Some(source) = confirmed(catalog, self.source_case, &self.client).filter(|c| available(c)) else {
+        let Some(source) =
+            confirmed(catalog, self.source_case, &self.client).filter(|c| available(c))
+        else {
             return waiting("check_source");
         };
         let Some((_, file)) = source.available().find(|(id, _)| *id == self.document) else {
@@ -98,7 +117,11 @@ impl Request {
         if catalog.receipts.iter().any(|r| r.awaiting(source.id, file)) {
             return waiting("check_source");
         }
-        View { decision: self, state: "available", current: Some(file) }
+        View {
+            decision: self,
+            state: "available",
+            current: Some(file),
+        }
     }
 }
 
@@ -119,12 +142,23 @@ fn effective(catalog: &Catalog) -> BTreeMap<Identity<'_>, &Request> {
 }
 
 pub(super) fn active(catalog: &Catalog) -> Vec<View<'_>> {
-    effective(catalog).into_values().map(|r| r.resolve(catalog)).collect()
+    effective(catalog)
+        .into_values()
+        .map(|r| r.resolve(catalog))
+        .collect()
 }
 
 fn apply(catalog: &mut Catalog, command: Request) -> Result<bool> {
-    if let Some(old) = catalog.link_history.iter().find(|c| c.decision.request == command.request) {
-        return if old.decision == command { Ok(false) } else { Err(CONFLICT) };
+    if let Some(old) = catalog
+        .link_history
+        .iter()
+        .find(|c| c.decision.request == command.request)
+    {
+        return if old.decision == command {
+            Ok(false)
+        } else {
+            Err(CONFLICT)
+        };
     }
     let exists = effective(catalog).contains_key(&command.identity());
     match command.action {
@@ -158,14 +192,19 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         [] => "view",
         [flag, file] if flag == "--apply" => {
             let command = Request::load(&root, file.as_ref())?;
-            if apply(&mut catalog, command)? { "saved" } else { "already_recorded" }
+            if apply(&mut catalog, command)? {
+                "saved"
+            } else {
+                "already_recorded"
+            }
         }
         _ => return Err(REQUEST),
     };
     let output = serde_json::to_vec_pretty(&serde_json::json!({
         "state": outcome, "checked": catalog.checked, "links": active(&catalog),
         "history": catalog.link_history
-    })).map_err(|_| RETRY)?;
+    }))
+    .map_err(|_| RETRY)?;
     if outcome == "saved" {
         let path = inventory::index_path(Some(&root), &index, false).map_err(|_| SETTINGS)?;
         let state = serde_json::to_string(&catalog).map_err(|_| RETRY)?;

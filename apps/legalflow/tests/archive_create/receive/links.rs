@@ -62,7 +62,10 @@ fn one_edition_three_links_and_a_replayed_old_decision() {
     fs::rename(&path, &edited).unwrap();
     let renamed = checked(&p, None);
     for link in renamed["links"].as_array().unwrap() {
-        assert_eq!(p.root.join(link["current"]["path"].as_str().unwrap()), edited);
+        assert_eq!(
+            p.root.join(link["current"]["path"].as_str().unwrap()),
+            edited
+        );
     }
     let mut remove = direct.clone();
     remove["request"] = json!("С-1704");
@@ -172,8 +175,10 @@ fn a_rename_cannot_confirm_an_interrupted_receipt() {
     fs::rename(&renamed, &file).unwrap();
     let restored = p.success("sync", None);
     let files = restored["cases"][1]["files"].as_array().unwrap();
-    assert!(files.iter().any(|d| d["id"] == decision["document"]
-        && d["current"]["file"]["path"] == complete["current"]));
+    assert!(
+        files.iter().any(|d| d["id"] == decision["document"]
+            && d["current"]["file"]["path"] == complete["current"])
+    );
     let before = fs::read(&p.index).unwrap();
     fs::write(&file, b"edited").unwrap();
     let mut edited = decision.clone();
@@ -182,5 +187,8 @@ fn a_rename_cannot_confirm_an_interrupted_receipt() {
     assert_eq!(fs::read(&p.index).unwrap(), before);
     fs::write(&file, b"xyz").unwrap();
     p.accepted(&form, "recorded");
-    assert_eq!(checked(&p, Some(&decision))["links"][0]["state"], "available");
+    assert_eq!(
+        checked(&p, Some(&decision))["links"][0]["state"],
+        "available"
+    );
 }
