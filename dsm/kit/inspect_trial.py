@@ -8,12 +8,57 @@ import sys
 
 sys.path.insert(0, "/control")
 from backup import restrict
+from measure import EVENTS, moment
 
 DB = Path("/state/db")
 LINK = "https://kad.arbitr.ru/Card/romashka11.first.demo"
 
 
-def week_state(one, chat, case, receipts, letters):
+def week_deliveries(db, hearing):
+    """Восстанавливаем связь подтверждений с датами по журналу учебной недели."""
+    def check(ok, hint):
+        if not ok:
+            sys.exit("Сверьте автоматические отправки. " + hint)
+
+    # Предупреждения службы без карточки и отказы до успешного повтора
+    # не являются отдельными доставленными изменениями по делу.
+    rows = db.execute("""
+        SELECT d.id, d.card, d.body, m.attempt, m.planned, a.calendar_label,
+               a.outcome='accepted' AND a.recipient=d.recipient AND r.hearing=?
+        FROM dispatches d
+        LEFT JOIN members m ON m.dispatch=d.id
+        LEFT JOIN attempts a ON a.id=m.attempt
+        LEFT JOIN reports r ON r.id=a.report_id
+        WHERE d.card!='' AND d.outcome='accepted' ORDER BY d.id
+    """, (hearing,)).fetchall()
+    check(len(rows) == len(EVENTS) == len({row[0] for row in rows}),
+          "Ожидаются четыре сообщения по делу, каждое об одном заседании.")
+    files = [attempt for attempt, in db.execute(
+        "SELECT attempt FROM file_calls WHERE outcome='accepted' ORDER BY id")]
+    check(files == [row[3] for row in rows[:-1]],
+          "К сводке и каждому переносу нужен один файл в том же порядке. К отмене файла быть не должно.")
+
+    previous = None
+    for (_, card, body, _, planned, issued, linked), event in zip(rows, EVENTS.values(), strict=True):
+        check(card == LINK and linked, "Проверьте дело и связь сообщения с заседанием.")
+        date = moment(event[3])
+        if date is None:
+            check(planned is None and issued is None and f"Отменено заседание {previous}" in body,
+                  "Сверьте отменённое время и отсутствие вложения.")
+            continue
+        label = date.strftime("%d.%m.%Y %H:%M") + " по времени суда (UTC+03:00)"
+        check(planned and planned.startswith(label) and issued == planned,
+              "Сверьте дату и часовой пояс в задании и записи о передаче файла.")
+        if previous is None:
+            check("Первая сводка" in body and f"Заседание · {label}" in body,
+                  "Сверьте время первого назначения.")
+        else:
+            check(f"Было {previous}" in body and f"Стало {label}" in body,
+                  "Сверьте обе даты переноса и порядок сообщений.")
+        previous = label
+
+
+def week_state(db, one, chat, case, receipts, letters):
     # Сохранившаяся привязка не разрешает продолжать отправку из копии.
     assert not Path("/settings/rights").exists()
     assert one("SELECT key FROM cases") == LINK
@@ -38,9 +83,7 @@ def week_state(one, chat, case, receipts, letters):
     assert case["mode"] == "monitor" and case["profile"]["number"] == "Д-011/2030"
     if json.loads(one("SELECT state FROM hearings")) != "Cancelled":
         sys.exit("В копии нет отмены. Сверьте дату снимка и последнее событие в карточке.")
-    if (one("SELECT count(*) FROM dispatches WHERE card!='' AND outcome='accepted'") != 4
-            or one("SELECT count(*) FROM file_calls WHERE outcome='accepted'") != 3):
-        sys.exit("Сверьте автоматические отправки. Ожидаются четыре сообщения по делу и три файла.")
+    week_deliveries(db, one("SELECT key FROM hearings"))
     entries = case["kad"]["entries"]
     assert len(entries) == 43 and {"a40", "a41", "a42", "a43"} <= {e["event"]["id"] for e in entries}
     # До повтора седьмого дня получены три экземпляра, после него - четыре.
@@ -80,7 +123,7 @@ def inspect(week):
         documents = case["archive"]["entries"]
         letters = {row["mail"]["uid"] for row in documents if row.get("mail")}
         if week:
-            week_state(one, chat, case, receipts, letters)
+            week_state(db, one, chat, case, receipts, letters)
         else:
             rights = json.loads(Path("/settings/rights").read_text())
             assert chat["mock"] and chat["policy"] == rights
