@@ -8,8 +8,13 @@ fn call(p: &Practice, form: &Value, preview: Option<&Value>) -> Output {
     let input = p.index.with_file_name("open.json");
     fs::write(&input, form.to_string()).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
-    command.args(["archive", "open"])
-        .arg(&p.root).arg(&p.source).arg("--db").arg(&p.index).arg(&input);
+    command
+        .args(["archive", "open"])
+        .arg(&p.root)
+        .arg(&p.source)
+        .arg("--db")
+        .arg(&p.index)
+        .arg(&input);
     if let Some(plan) = preview {
         command.args(["--approve", plan["approve"].as_str().unwrap()]);
     }
@@ -56,8 +61,13 @@ fn missing_codes_stay_taken_and_the_new_case_can_receive_an_original() {
     assert_eq!(p.accepted(&receipt, "recorded")["receipt"]["case_id"], id);
     let page = Command::new(env!("CARGO_BIN_EXE_legalflow"))
         .args(["archive", "card"])
-        .arg(&p.root).arg(&p.source).arg("--db").arg(&p.index)
-        .args(["--case", &id.to_string(), "--publish"]).output().unwrap();
+        .arg(&p.root)
+        .arg(&p.source)
+        .arg("--db")
+        .arg(&p.index)
+        .args(["--case", &id.to_string(), "--publish"])
+        .output()
+        .unwrap();
     assert!(page.status.success());
     assert!(path.join("Карточка дела.html").is_file());
     fs::write(path.join("План.txt"), b"edited").unwrap();
@@ -107,15 +117,20 @@ fn an_existing_request_cannot_change_case_or_client() {
     let a = order();
     let first = open(&p, &a, None, "preview");
     open(&p, &a, Some(&first), "opened");
-    for (field, value) in [("title","Иное дело"), ("client","Маяк")] {
+    for (field, value) in [("title", "Иное дело"), ("client", "Маяк")] {
         let mut b = a.clone();
         b[field] = json!(value);
         refuse(&p, &b, None);
     }
     let mut b = a.clone();
     b["request"] = json!("Поручение-45");
-    for title in ["Северный  причал - НЕУСТОЙКА - Договор № 17",
-        "Д-002 Мой вариант", "NUL", "../Чужая папка", "Дело."] {
+    for title in [
+        "Северный  причал - НЕУСТОЙКА - Договор № 17",
+        "Д-002 Мой вариант",
+        "NUL",
+        "../Чужая папка",
+        "Дело.",
+    ] {
         b["title"] = json!(title);
         refuse(&p, &b, None);
     }
@@ -135,7 +150,10 @@ fn pending(p: &Practice) -> (Value, Value) {
     let (_, rest) = prev.state.split_once("\"openings\":").unwrap();
     let (orders, _) = rest.split_once(",\"next\":").unwrap();
     let pending = orders.replace("\"case_id\":4", "\"case_id\":null");
-    let state = initial.state.replacen("\"next\":", &format!("\"openings\":{pending},\"next\":"), 1);
+    let state =
+        initial
+            .state
+            .replacen("\"next\":", &format!("\"openings\":{pending},\"next\":"), 1);
     archive::replace(&p.index, &prev, &state).unwrap();
     (first, done)
 }
@@ -148,7 +166,7 @@ fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
     let folder = p.root.join(done["path"].as_str().unwrap());
     // Сверка до повтора замечает папку, но не разрешает запись документов.
     let list = p.success("sync", None);
-    assert_eq!(list["managed"]["confirmed"], json!([1,2,3]));
+    assert_eq!(list["managed"]["confirmed"], json!([1, 2, 3]));
     assert_eq!(list["cases"][3]["id"], 4);
     assert_eq!(p.success("status", None)["openings_pending"], 1);
     let inbox = folder.join("00 Входящие");
@@ -174,7 +192,10 @@ fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
     assert_eq!(open(&p, &a, Some(&first), "opened"), done);
     assert!(inbox.is_dir());
     assert_eq!(p.success("status", None)["openings_pending"], 0);
-    assert_eq!(p.success("sync", None)["managed"]["confirmed"], json!([1,2,3,4]));
+    assert_eq!(
+        p.success("sync", None)["managed"]["confirmed"],
+        json!([1, 2, 3, 4])
+    );
 }
 
 #[test]
@@ -184,7 +205,11 @@ fn resume_cannot_reuse_a_moved_folder_bound_to_another_client() {
         let (plan, done) = pending(&p);
         let folder = p.root.join(done["path"].as_str().unwrap());
         let other = p.root.join("Маяк/Дела/Д-001 Претензия по аренде");
-        let target = if use_as_inbox {folder.join("00 Входящие")} else {folder.clone()};
+        let target = if use_as_inbox {
+            folder.join("00 Входящие")
+        } else {
+            folder.clone()
+        };
         fs::rename(&target, p.index.with_file_name("Прежнее место")).unwrap();
         if !keep_inbox {
             fs::remove_dir(other.join("00 Входящие")).unwrap();
@@ -195,7 +220,10 @@ fn resume_cannot_reuse_a_moved_folder_bound_to_another_client() {
         refuse(&p, &order(), Some(&plan));
         assert_eq!(p.success("status", None)["openings_pending"], 1);
         assert_eq!(target.join("00 Входящие").exists(), keep_inbox);
-        assert_eq!(fs::read_dir(&target).unwrap().count(), usize::from(keep_inbox));
+        assert_eq!(
+            fs::read_dir(&target).unwrap().count(),
+            usize::from(keep_inbox)
+        );
     }
 }
 
@@ -215,7 +243,10 @@ fn a_repeat_returns_the_current_spelling_of_the_code_for_intake() {
     let mut receipt = example();
     receipt["case"] = result["code"].clone();
     fs::write(p.index.with_file_name("Скан 17.pdf"), b"sample").unwrap();
-    assert_eq!(p.accepted(&receipt, "recorded")["receipt"]["case_id"], done["case_id"]);
+    assert_eq!(
+        p.accepted(&receipt, "recorded")["receipt"]["case_id"],
+        done["case_id"]
+    );
 }
 
 #[test]
@@ -227,7 +258,11 @@ fn a_new_case_keeps_its_own_folder_identity_after_confirmation() {
         let done = open(&p, &a, Some(&preview), "opened");
         let new_case = p.root.join(done["path"].as_str().unwrap());
         let before = fs::read(&p.index).unwrap();
-        let target = if replace_parent {new_case.parent().unwrap()} else {new_case.as_path()};
+        let target = if replace_parent {
+            new_case.parent().unwrap()
+        } else {
+            new_case.as_path()
+        };
         let real = p.index.with_file_name("Сохранено");
         fs::rename(target, &real).unwrap();
         fs::create_dir_all(new_case.join("00 Входящие")).unwrap();

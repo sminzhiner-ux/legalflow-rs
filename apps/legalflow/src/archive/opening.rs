@@ -44,7 +44,8 @@ impl Order {
             "state":state, "client":self.form.client, "request":self.form.request,
             "case_id":self.case_id, "code":code(path), "path":path,
             "inbox":format!("{path}/{INBOX}"), "approve":self.approve
-        })).map_err(|_| INDEX)
+        }))
+        .map_err(|_| INDEX)
     }
 }
 
@@ -60,7 +61,8 @@ fn read(root: &Path, input: &Path) -> Result<Form> {
 }
 
 fn sequence(id: &str) -> Result<Option<u64>> {
-    key(id).strip_prefix("д-")
+    key(id)
+        .strip_prefix("д-")
         .map(|number| number.parse::<u64>().map_err(|_| EXISTS))
         .transpose()
 }
@@ -68,7 +70,10 @@ fn sequence(id: &str) -> Result<Option<u64>> {
 fn occupied(folder: &str, title: &str) -> Result<Option<u64>> {
     let id = code(folder);
     let subject = match &id {
-        Some(prefix) => folder.trim_start().strip_prefix(prefix.as_str()).ok_or(EXISTS)?,
+        Some(prefix) => folder
+            .trim_start()
+            .strip_prefix(prefix.as_str())
+            .ok_or(EXISTS)?,
         None => folder,
     };
     if label(subject) == title {
@@ -81,8 +86,14 @@ fn occupied(folder: &str, title: &str) -> Result<Option<u64>> {
 }
 
 fn next_name(catalog: &Catalog, form: &Form) -> Result<String> {
-    let seen = catalog.cases.iter().filter(|c| c.client == form.client).map(|c| name(&c.path));
-    let reserved = catalog.openings.iter()
+    let seen = catalog
+        .cases
+        .iter()
+        .filter(|c| c.client == form.client)
+        .map(|c| name(&c.path));
+    let reserved = catalog
+        .openings
+        .iter()
         .filter(|o| o.form.client == form.client)
         .map(|o| o.folder.as_str());
     let title = label(&form.title);
@@ -95,13 +106,14 @@ fn next_name(catalog: &Catalog, form: &Form) -> Result<String> {
     case_name(last.checked_add(1).ok_or(EXISTS)?, &form.title)
 }
 
-fn propose(
-    catalog: &mut Catalog,
-    parent: &Location,
-    form: Form,
-) -> Result<(usize, bool)> {
+fn propose(catalog: &mut Catalog, parent: &Location, form: Form) -> Result<(usize, bool)> {
     let managed = catalog.managed.as_ref().ok_or(INDEX)?;
-    if let Some((i, prior)) = catalog.openings.iter().enumerate().find(|(_, o)| o.form.request == form.request) {
+    if let Some((i, prior)) = catalog
+        .openings
+        .iter()
+        .enumerate()
+        .find(|(_, o)| o.form.request == form.request)
+    {
         if prior.form != form {
             return Err(EXISTS);
         }
@@ -111,23 +123,36 @@ fn propose(
         return Ok((i, false));
     }
     let folder = next_name(catalog, &form)?;
-    parent.validate(&[folder.clone(), format!("{folder}/{INBOX}")]).map_err(|_| REQUEST)?;
+    parent
+        .validate(&[folder.clone(), format!("{folder}/{INBOX}")])
+        .map_err(|_| REQUEST)?;
     if !parent.vacant(&folder).map_err(|_| EXISTS)? {
         return Err(EXISTS);
     }
     let approve = managed.approve_case(&(parent, &form, &folder))?;
-    catalog.openings.push(Order {form, folder, approve, case_id:None});
+    catalog.openings.push(Order {
+        form,
+        folder,
+        approve,
+        case_id: None,
+    });
     Ok((catalog.openings.len() - 1, true))
 }
 
-fn reserve(index: &Path, previous: Snapshot, catalog: &Catalog, parent: &Location) -> Result<Snapshot> {
+fn reserve(
+    index: &Path,
+    previous: Snapshot,
+    catalog: &Catalog,
+    parent: &Location,
+) -> Result<Snapshot> {
     let order = catalog.openings.last().ok_or(INDEX)?;
     let revision = previous.revision.checked_add(1).ok_or(INDEX)?;
     let state = serde_json::to_string(catalog).map_err(|_| INDEX)?;
     archive::replace_when(index, &previous, &state, || {
         parent.vacant(&order.folder).unwrap_or(false)
-    }).map_err(|_| AGAIN)?;
-    Ok(Snapshot {revision, state})
+    })
+    .map_err(|_| AGAIN)?;
+    Ok(Snapshot { revision, state })
 }
 
 fn check_number(catalog: &Catalog, order: &Order, path: &str) -> Result<String> {
@@ -146,14 +171,21 @@ fn check_number(catalog: &Catalog, order: &Order, path: &str) -> Result<String> 
 }
 
 fn confirm(
-    index: &Path, saved: &Snapshot, catalog: &mut Catalog, i: usize,
-    path: &str, folder: &Location, contents: &[String],
+    index: &Path,
+    saved: &Snapshot,
+    catalog: &mut Catalog,
+    i: usize,
+    path: &str,
+    folder: &Location,
+    contents: &[String],
 ) -> Result<Vec<u8>> {
     let order = &catalog.openings[i];
     let assigned = check_number(catalog, order, path)?;
     let found = catalog.cases.iter().find(|c| c.path == path).ok_or(RETRY)?;
-    if found.duplicate_code || found.missing_since.is_some()
-        || found.code.as_deref() != Some(assigned.as_str()) || found.client != order.form.client
+    if found.duplicate_code
+        || found.missing_since.is_some()
+        || found.code.as_deref() != Some(assigned.as_str())
+        || found.client != order.form.client
     {
         return Err(RETRY);
     }
@@ -165,10 +197,9 @@ fn confirm(
     catalog.openings[i].case_id = Some(found.id);
     let state = serde_json::to_string(catalog).map_err(|_| RETRY)?;
     archive::replace_when(index, saved, &state, || {
-        folder.complete(contents).unwrap_or(false)
-            && check_inbox(catalog, folder).is_ok()
+        folder.complete(contents).unwrap_or(false) && check_inbox(catalog, folder).is_ok()
     })
-        .map_err(|_| RETRY)?;
+    .map_err(|_| RETRY)?;
     catalog.openings[i].answer("opened", path)
 }
 
@@ -197,7 +228,11 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let mut catalog = reconcile::decode(&saved.state)?;
     reconcile::refresh_managed(&mut catalog, &root, source.as_ref(), &index)?;
     let form = read(&root, input.as_ref())?;
-    let area = catalog.areas.iter().find(|a| a.client == form.client).ok_or(REQUEST)?;
+    let area = catalog
+        .areas
+        .iter()
+        .find(|a| a.client == form.client)
+        .ok_or(REQUEST)?;
     let dir = area.path.clone();
     let parent = Location::open(&root.join(&dir)).map_err(|_| INDEX)?;
     let (i, new) = propose(&mut catalog, &parent, form)?;
@@ -207,8 +242,10 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     }
     if let Some(id) = order.case_id {
         let case = catalog.confirmed(id, &order.form.client).ok_or(INDEX)?;
-        let state = if case.missing_since.is_none() && !case.duplicate_code
-            && check_number(&catalog, order, &case.path).is_ok() {
+        let state = if case.missing_since.is_none()
+            && !case.duplicate_code
+            && check_number(&catalog, order, &case.path).is_ok()
+        {
             "already_open"
         } else {
             "check_existing"
@@ -230,7 +267,8 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         check_inbox(&catalog, &child)?;
         child.resume(&contents).map_err(|_| RETRY)?;
         Ok(child)
-    }).map_err(|_| RETRY)??;
+    })
+    .map_err(|_| RETRY)??;
     reconcile::refresh_managed(&mut catalog, &root, source.as_ref(), &index)?;
     confirm(&index, &saved, &mut catalog, i, &path, &folder, &contents)
 }
