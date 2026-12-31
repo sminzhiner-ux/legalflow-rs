@@ -4,6 +4,7 @@ mod cards;
 mod history;
 mod initialize;
 mod links;
+mod opening;
 mod overview;
 mod receive;
 mod reconcile;
@@ -225,6 +226,9 @@ pub fn run(args: &[OsString]) -> std::result::Result<(Vec<u8>, bool), &'static s
 }
 
 fn execute(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
+    if matches!(args.first(), Some(a) if a == "open") {
+        return opening::run(args);
+    }
     if matches!(args.first(), Some(a) if a == "card") {
         return cards::run(args);
     }

@@ -31,8 +31,16 @@ struct Office {
     cases: Vec<String>,
 }
 
-fn label(name: &str) -> String {
+pub(super) fn label(name: &str) -> String {
     key(&name.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+pub(super) fn case_name(number: u64, title: &str) -> Result<String> {
+    let folder = format!("Д-{number:03} {title}");
+    if !allowed_name(title) || code(title).is_some() || !allowed_name(&folder) {
+        return Err(NAMES);
+    }
+    Ok(folder)
 }
 
 impl Blueprint {
@@ -61,11 +69,10 @@ impl Blueprint {
             ]);
             let mut titles = BTreeSet::new();
             for (i, title) in item.cases.into_iter().enumerate() {
-                if !allowed_name(&title) || code(&title).is_some() || !titles.insert(label(&title))
-                {
+                if !titles.insert(label(&title)) {
                     return Err(NAMES);
                 }
-                let folder = format!("{cases}/Д-{:03} {title}", i + 1);
+                let folder = format!("{cases}/{}", case_name((i + 1) as u64, &title)?);
                 folders.push(folder.clone());
                 folders.push(format!("{folder}/00 Входящие"));
             }
@@ -100,6 +107,10 @@ pub(super) fn digest<T: Serialize>(value: &T) -> Result<String> {
 }
 
 impl Managed {
+    pub fn approve_case<T: Serialize>(&self, data: &T) -> Result<String> {
+        digest(&("legalflow-open-1", &self.approval, data))
+    }
+
     pub fn is_root(&self, location: &str) -> bool {
         self.location == location
     }

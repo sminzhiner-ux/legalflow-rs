@@ -376,3 +376,14 @@ pub fn scan(base: &Path, areas: &[&str], exclude: &[String]) -> io::Result<Vec<F
         .map(|s| inspect(&base, s, &excluded, 0))
         .collect()
 }
+
+pub(super) fn unique_spelling(parent: &Path, name: &str) -> io::Result<()> {
+    let wanted = key(name);
+    for entry in fs::read_dir(parent)? {
+        let present = entry?.file_name();
+        if present != name && key(present.to_str().ok_or_else(invalid)?) == wanted {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}

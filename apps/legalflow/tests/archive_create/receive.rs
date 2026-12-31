@@ -11,6 +11,8 @@ mod cards;
 mod folders;
 #[path = "receive/links.rs"]
 mod links;
+#[path = "receive/opening.rs"]
+mod opening;
 #[path = "receive/recovery.rs"]
 mod recovery;
 

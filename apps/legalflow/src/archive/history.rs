@@ -20,6 +20,8 @@ pub(super) struct Catalog {
     pub link_history: Vec<super::links::Change>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<super::cards::Page>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openings: Vec<super::opening::Order>,
     next: u64,
     pub areas: Vec<Area>,
     pub cases: Vec<Case>,
@@ -305,6 +307,7 @@ impl Catalog {
             receipts: vec![],
             link_history: vec![],
             pages: vec![],
+            openings: vec![],
             next: 1,
             areas: vec![],
             cases: vec![],
@@ -319,6 +322,7 @@ impl Catalog {
             "folder_bindings": self.folder_bindings(),
             "receipts_pending": self.receipts.iter().filter(|r| r.pending()).count(),
             "pages_pending": self.pages.iter().filter(|p| p.pending()).count(),
+            "openings_pending": self.openings.iter().filter(|o| o.pending()).count(),
             "checked": self.checked,
             "present_cases": self.cases.iter().filter(|c| c.missing_since.is_none()).count(),
             "missing_cases": self.cases.iter().filter(|c| c.missing_since.is_some()).count(),
