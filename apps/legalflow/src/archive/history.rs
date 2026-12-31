@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub(super) struct Catalog {
     pub scope: String,
     pub checked: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<super::initialize::Managed>,
     next: u64,
     areas: Vec<Area>,
     pub cases: Vec<Case>,
@@ -241,6 +243,7 @@ impl Catalog {
         Self {
             scope,
             checked: String::new(),
+            managed: None,
             next: 1,
             areas: vec![],
             cases: vec![],

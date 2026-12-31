@@ -1,6 +1,7 @@
 //! Опись для владельца. Кандидат из имени папки не означает
 //! подтверждения связи с производством или с записью в другой базе.
 mod history;
+mod initialize;
 mod reconcile;
 
 use legalflow_archive::Original;
@@ -205,12 +206,18 @@ fn scan(root: &Path, scope: Scope) -> Result<Listing> {
 
 fn settings(root: &Path, source: &Path) -> Result<Scope> {
     let config = inventory::settings(root, source)?;
-    Ok(serde_json::from_slice(
-        config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config),
-    )?)
+    let data = config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config);
+    if let Ok(scope) = serde_json::from_slice::<Scope>(data) {
+        return Ok(scope);
+    }
+    let blueprint: initialize::Blueprint = serde_json::from_slice(data)?;
+    Ok(blueprint.layout()?.0)
 }
 
 pub fn run(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
+    if matches!(args.first(), Some(a) if a == "plan" || a == "create") {
+        return initialize::run(args);
+    }
     if !matches!(args.first(), Some(a) if a == "scan") {
         return reconcile::run(args);
     }

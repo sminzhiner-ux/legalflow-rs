@@ -15,7 +15,7 @@ const READ: &str = "Обход не закончен. Сверьте досту�
 const WRITE: &str = "Опись не сохранена. Проверьте права, место и завершение другой сверки.";
 const ARGS: &str = "Сверьте параметры команды архива.";
 
-fn identity(root: &Path, scope: &Scope) -> Result<String> {
+pub(super) fn identity(root: &Path, scope: &Scope) -> Result<String> {
     let dir = inventory::root(root).map_err(|_| READ)?;
     let bytes = serde_json::to_vec(&(dir, scope)).map_err(|_| SCOPE)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
@@ -23,12 +23,19 @@ fn identity(root: &Path, scope: &Scope) -> Result<String> {
 
 // Записываем только снимки, которые можем полностью воспроизвести,
 // включая вложенные сведения об оригинале и файлы без дела.
-fn decode(state: &str) -> Result<Catalog> {
+pub(super) fn decode(state: &str) -> Result<Catalog> {
+    if super::initialize::unfinished(state) {
+        return Err("Создание архива прервано. Повторите утверждённый план.");
+    }
     let catalog: Catalog = serde_json::from_str(state).map_err(|_| INDEX)?;
     if serde_json::to_string(&catalog).map_err(|_| INDEX)? != state {
         return Err(INDEX);
     }
     Ok(catalog)
+}
+
+pub(super) fn now() -> String {
+    chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339()
 }
 
 #[derive(Serialize)]
@@ -77,12 +84,14 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     if catalog.scope != bound {
         return Err(SCOPE);
     }
+    if let Some(managed) = &catalog.managed {
+        managed.verify(root)?;
+    }
     let listing = scan(root, scope).map_err(|_| READ)?;
     if bound != identity(root, &settings(root, source).map_err(|_| SCOPE)?)? {
         return Err(SCOPE);
     }
-    let at = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339();
-    catalog.refresh(listing, at).map_err(|_| INDEX)?;
+    catalog.refresh(listing, now()).map_err(|_| INDEX)?;
     let output = serde_json::to_vec_pretty(&Report {
         revision,
         catalog: &catalog,
@@ -91,6 +100,9 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let state = serde_json::to_string(&catalog).map_err(|_| INDEX)?;
     if path != index()? {
         return Err(INDEX);
+    }
+    if let Some(managed) = &catalog.managed {
+        managed.verify(root)?;
     }
     match previous {
         Some(saved) => archive::replace(&path, &saved, &state),
