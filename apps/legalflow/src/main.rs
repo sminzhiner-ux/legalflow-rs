@@ -1,4 +1,5 @@
 mod ai;
+mod archive;
 mod cases;
 mod notifications;
 mod replay;
@@ -14,6 +15,16 @@ fn main() -> ExitCode {
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
+        (Some("archive"), args) => {
+            let Ok(output) = archive::run(args) else {
+                eprintln!("Опись не готова. Сверьте команду, доступ, исключения и папки архива.");
+                return ExitCode::FAILURE;
+            };
+            if io::stdout().lock().write_all(&output).is_err() {
+                eprintln!("Не удалось записать опись.");
+                return ExitCode::FAILURE;
+            }
+        }
         (Some("trial-originals"), [flag, db, folder, root])
             if flag == "--db" && folder == "--case-dir" =>
         {
@@ -144,6 +155,7 @@ fn main() -> ExitCode {
             );
         }
         (None | Some("--help" | "-h"), []) => {
+            println!("  archive scan КОРЕНЬ ОБЛАСТЬ.json [--find СЛОВА]  Прочитать архив дел");
             println!("  trial-originals --db БАЗА --case-dir ПАПКА  Проверить копию актов");
             println!(
                 "  service-info --db БАЗА  Пауза КАД, позиция чата, очередь и спорные передачи"
