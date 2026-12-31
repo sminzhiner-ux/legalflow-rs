@@ -1,6 +1,6 @@
 //! Чтение файла не удерживает SQLite. При записи проверяем привязку заново.
 use super::{Archive, Case, Request, Result};
-use crate::notifications::{Selection, queue_updates, select};
+use crate::notifications::{Selection, select};
 use legalflow_hearings::Source;
 use legalflow_matching::pdf::{Document, Row, Text};
 use legalflow_matching::{History, Link};
@@ -318,7 +318,7 @@ impl Case {
         tx: &CaseSession<'_>,
         request: &Request,
     ) -> Result<()> {
-        let notify = queue_updates(tx, &request.chat)?;
+        let notify = self.queue_updates(tx, request)?;
         let at = request.as_of;
         self.queue_orders(tx, self.as_of(at), notify)?;
         let pending = |doc: &super::Document| {
@@ -444,7 +444,7 @@ impl Case {
             return self.view(tx, request.as_of, false);
         }
         let updates = std::mem::take(&mut self.mail_updates);
-        if queue_updates(tx, &request.chat)? {
+        if self.queue_updates(tx, request)? {
             let mut sent = BTreeSet::new();
             for id in self.hearings(tx)? {
                 let Some(&job) = tx.pending(&id)?.last() else {

@@ -502,6 +502,27 @@ impl Case {
         self.apply_page(tx, req, &card.profile, source, &page)
     }
 
+    fn queue_updates(&self, tx: &CaseSession<'_>, req: &Request) -> Result<bool> {
+        if !crate::notifications::queue_updates(tx, &req.chat)? {
+            return Ok(false);
+        }
+        if req.chat.network {
+            return bot::may_queue(tx, &self.profile.link(), req.as_of.timestamp());
+        }
+        Ok(true)
+    }
+
+    // До чтения вложения новость лежит в карточке. Задания по заседаниям
+    // уже в отдельной очереди. Возвращаем, нужна ли запись самой карточки.
+    fn retire_updates(&mut self, tx: &CaseSession<'_>) -> Result<bool> {
+        for id in self.hearings(tx)? {
+            tx.retire(&id)?;
+        }
+        let changed = !self.mail_updates.is_empty();
+        self.mail_updates.clear();
+        Ok(changed)
+    }
+
     fn apply_page(
         &mut self,
         tx: &CaseSession<'_>,
@@ -533,11 +554,8 @@ impl Case {
             self.profile = profile;
         }
         self.reconcile_pdfs(tx, req)?;
-        if !crate::notifications::queue_updates(tx, &req.chat)? {
-            self.mail_updates.clear();
-            for id in self.hearings(tx)? {
-                tx.retire(&id)?;
-            }
+        if !self.queue_updates(tx, req)? {
+            self.retire_updates(tx)?;
             return Ok(());
         }
         if first {
