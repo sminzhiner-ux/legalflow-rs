@@ -4,7 +4,7 @@ use crate::notifications::{Part, Sender, authorized};
 use chrono::{DateTime, Utc};
 use legalflow_calendar::{Event, Start};
 use legalflow_matching::{History, Link};
-use legalflow_storage::{CaseSession, Outcome, Store};
+use legalflow_storage::{CaseSession, OrderDelivery, Outcome, Store};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize)]
@@ -212,6 +212,29 @@ pub(super) fn remaining(store: &mut Store, sender: &mut Sender<'_>, link: &str) 
     files(store, sender, link, Some(dispatch))
 }
 
+fn outstanding_file(d: &OrderDelivery) -> bool {
+    !d.skipped
+        && d.text == Some(Outcome::Accepted)
+        && matches!(d.file, None | Some(Outcome::Rejected))
+}
+
+pub(super) fn outstanding(tx: &CaseSession<'_>, case: &Case) -> Result<(bool, usize)> {
+    let link = case.profile.link();
+    let mut text = false;
+    let mut files = 0;
+    for order in case.recorded_orders().iter().filter(|o| o.visible()) {
+        let Some(d) = tx.order_delivery(&link, &order.ticket())? else {
+            continue;
+        };
+        // После отказа retry_orders освободит назначение только на следующем проходе.
+        text |= !d.skipped && (d.dispatch.is_none() || d.text == Some(Outcome::Rejected));
+        if outstanding_file(&d) && order.event(case).is_some() {
+            files += 1;
+        }
+    }
+    Ok((text, files))
+}
+
 pub(crate) fn files(
     store: &mut Store,
     sender: &mut Sender<'_>,
@@ -229,9 +252,7 @@ pub(crate) fn files(
             && sender.chat.deferred_order.as_ref() != Some(&ticket)
             && order.source.day.is_some()
             && let Some(d) = tx.order_delivery(link, &ticket)?
-            && !d.skipped
-            && d.text == Some(Outcome::Accepted)
-            && matches!(d.file, None | Some(Outcome::Rejected))
+            && outstanding_file(&d)
             && (dispatch.is_none() || dispatch == d.dispatch)
         {
             tickets.push(ticket);

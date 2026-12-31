@@ -18,6 +18,38 @@ pub(super) struct Warning {
     retry: Option<i64>,
 }
 
+impl Warning {
+    pub(super) fn waiting(&self) -> bool {
+        self.retry.is_some()
+    }
+}
+
+#[test]
+fn handover_separates_rejected_and_unconfirmed_copy_warnings() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("db");
+    let mut db = Store::open(&path)?;
+    for (retry, uncertain) in [(Some(300), false), (None, true), (None, false)] {
+        let state = State {
+            mock: true,
+            uncertain,
+            copy_warning: Some(Warning {
+                problem: Problem::Current,
+                retry,
+            }),
+            ..State::default()
+        };
+        state.save(db.case_session()?)?;
+        let info = crate::cases::service::information(&path)?;
+        assert_eq!(info["чат"]["без_подтверждения"], uncertain);
+        assert_eq!(
+            info["автоматическая_доставка"]["есть_задания_на_текст"],
+            retry.is_some()
+        );
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Health {

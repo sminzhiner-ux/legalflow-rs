@@ -99,7 +99,20 @@ def check(exe, root, pdf, *, legacy=None, reply="accepted", extra=False):
     (root / "initial").write_text(json.dumps(initial))
     accepted = run(root / "initial", "--mail-dir", mail)
     case = accepted["cases"][0]
+
+    def check_queue(text, attachments):
+        info = json.loads(subprocess.check_output([exe, "service-info", "--db", root / "db"]))
+        assert info["неизвестная_доставка"] == (reply in ("text_lost", "lost"))
+        assert info["автоматическая_доставка"] == {
+            "есть_задания_на_текст": text,
+            "файлы_заседаний": attachments, "файлы_поручений": attachments,
+        }
+
+    if reply != "accepted":
+        check_queue(reply == "rejected", int(reply == "file_rejected"))
     repeat = run("examples/inbox.json", "--mail-dir", mail)
+    if reply != "accepted":
+        check_queue(False, 0)
     assert repeat["cases"][0]["orders"] == case["orders"]
     if reply in ("rejected", "file_rejected"):
         assert len(files(repeat)) == 2

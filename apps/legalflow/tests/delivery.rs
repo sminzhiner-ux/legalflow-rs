@@ -305,6 +305,17 @@ fn file_retry_keeps_accepted_text_and_uses_the_new_room() {
     assert_eq!(partial["attempts"][0]["text"], "Принято");
     assert_eq!(partial["attempts"][0]["file"], "Временный отказ");
     assert_eq!(partial["file_waiting"], true);
+    let remaining = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+            .args(["service-info", "--db"])
+            .arg(dir.join("test.db"))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let info: Value = serde_json::from_slice(&output.stdout).unwrap();
+        info["автоматическая_доставка"]["файлы_заседаний"].clone()
+    };
+    assert_eq!(remaining(), 1);
     let mut mail = example("recovered");
     mail["checks"][0]["reports"][0]["decision"]["room"] = json!("зал 17");
     run(dir, "replay", &mail);
@@ -312,6 +323,7 @@ fn file_retry_keeps_accepted_text_and_uses_the_new_room() {
     assert_eq!(only(&retry)["text"], "");
     assert_eq!(retry["file_waiting"], false);
     assert!(only(&retry)["ics"].as_str().unwrap().contains("зал 17"));
+    assert_eq!(remaining(), 0);
     assert_eq!(retry["attempts"].as_array().unwrap().len(), 1);
     let calls = retry["attempts"][0]["files"].as_array().unwrap();
     assert_eq!(calls.len(), 2);

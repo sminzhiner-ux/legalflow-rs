@@ -113,6 +113,37 @@ pub fn select(
     )
 }
 
+/// Для сверки берём время сохранённого сообщения. Для выдачи обязательно
+/// проверяем текущее время и готовность сведений по делу.
+pub fn outstanding_file(
+    tx: &CaseSession<'_>,
+    history: &History,
+    attempt: &Attempt,
+    send_at: Option<DateTime<Utc>>,
+) -> Result<Option<Slot>> {
+    let hearing = history.hearing();
+    let id = hearing.identity();
+    if attempt.outcome != Outcome::Accepted
+        || !matches!(attempt.file, None | Some(Outcome::Rejected))
+        || attempt.planned.is_none()
+        || tx.skipped(attempt.id)?
+        || !tx.pending(id)?.is_empty()
+    {
+        return Ok(None);
+    }
+    let now = match send_at {
+        Some(at) if output::delayed(tx, history, at)? => return Ok(None),
+        Some(at) => at,
+        None => attempt.at.parse()?,
+    };
+    let Some(slot) = hearing.calendar_slot(now) else {
+        return Ok(None);
+    };
+    let original = tx.history_at(id, attempt.job)?;
+    let changed = invitations::changed(hearing, original.hearing(), slot.start, now);
+    Ok((!changed).then_some(slot))
+}
+
 impl Sender<'_> {
     pub fn text(
         &mut self,
@@ -197,25 +228,13 @@ impl Sender<'_> {
         let Some(attempt) = attempts.last() else {
             return Ok(None);
         };
-        let hearing = history.hearing();
-        let id = hearing.identity();
+        let id = history.hearing().identity();
         if self.chat.deferred_hearing.as_ref() == Some(&id.key())
             || attempt.recipient != self.chat.recipient
-            || attempt.outcome != Outcome::Accepted
-            || !matches!(attempt.file, None | Some(Outcome::Rejected))
-            || attempt.planned.is_none()
-            || tx.skipped(attempt.id)?
-            || !tx.pending(id)?.is_empty()
-            || output::delayed(tx, history, self.now)?
         {
             return Ok(None);
         }
-        let Some(slot) = hearing.calendar_slot(self.now) else {
-            return Ok(None);
-        };
-        let original = tx.history_at(id, attempt.job)?;
-        let changed = invitations::changed(hearing, original.hearing(), slot.start, self.now);
-        Ok((!changed).then_some(slot))
+        outstanding_file(tx, history, attempt, Some(self.now))
     }
 
     pub fn file(

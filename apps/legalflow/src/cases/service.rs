@@ -234,8 +234,10 @@ impl Service<'_> {
 pub(crate) fn information(db: &Path) -> Result<Value> {
     Store::case_snapshot(db, |tx| {
         let since = tx.paused_since()?.map(|s| s.parse::<Time>()).transpose()?;
+        let (chat, copy_retry) = super::bot::handover(tx)?;
         Ok(json!({
-            "пауза_кад":since, "чат":super::bot::handover(tx)?,
+            "пауза_кад":since, "чат":chat,
+            "автоматическая_доставка":delivery::outstanding(tx, copy_retry)?,
             "неизвестная_доставка":tx.uncertain()?
         }))
     })
