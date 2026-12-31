@@ -21,7 +21,7 @@ external = ["serde_json", "tempfile"]
 path = "crates/archive"
 layer = "adapter"
 local = []
-external = ["serde", "sha2", "tempfile", "unicode-normalization"]
+external = ["serde", "sha2", "tempfile", "unicode-normalization", "winapi-util"]
 
 [legalflow-kad]
 path = "integrations/kad"

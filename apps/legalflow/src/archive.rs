@@ -28,7 +28,14 @@ struct Listing {
     case_folders: usize,
     client_codes: usize,
     cases: Vec<Candidate>,
-    unassigned: Vec<Original>,
+    unassigned: Vec<LooseFile>,
+}
+
+#[derive(Serialize)]
+struct LooseFile {
+    client: String,
+    #[serde(flatten)]
+    file: Original,
 }
 
 #[derive(Serialize)]
@@ -49,7 +56,7 @@ fn code(path: &str) -> Option<String> {
     let token = name(path).split_whitespace().next()?;
     let (prefix, number) = token.split_once('-')?;
     (!prefix.is_empty()
-        && prefix.chars().all(char::is_alphabetic)
+        && key(prefix).chars().all(char::is_alphabetic)
         && !number.is_empty()
         && number.bytes().all(|b| b.is_ascii_digit()))
     .then(|| token.to_owned())
@@ -57,8 +64,8 @@ fn code(path: &str) -> Option<String> {
 
 fn package(path: &str) -> bool {
     matches!(
-        key(name(path)).as_str(),
-        "комплекты отправлений" | "подачи" | "ознакомление с делом"
+        inventory::section_name(name(path)).as_str(),
+        "комплекты отправлений" | "подачи" | "ознакомление с делом" | "осмотр объекта"
     )
 }
 
@@ -126,7 +133,10 @@ fn scan(root: &Path, scope: Scope) -> Result<Listing> {
     let mut cases = Vec::new();
     let mut unassigned = Vec::new();
     for (client, tree) in scope.clients.iter().zip(trees) {
-        unassigned.extend(tree.files);
+        unassigned.extend(tree.files.into_iter().map(|file| LooseFile {
+            client: client.name.clone(),
+            file,
+        }));
         for folder in tree.children {
             Candidate::take(&client.name, folder, &mut cases);
         }
@@ -166,9 +176,10 @@ pub fn run(args: &[OsString]) -> Result<Vec<u8>> {
         let normalized = key(text);
         let words: Vec<_> = normalized.split_whitespace().collect();
         listing.cases.retain(|c| c.matches(&words));
-        listing
-            .unassigned
-            .retain(|f| f.path.to_str().is_some_and(|p| contains(p, &words)));
+        listing.unassigned.retain(|f| {
+            let path = f.file.path.display();
+            contains(&format!("{} {path}", f.client), &words)
+        });
     }
     Ok(serde_json::to_vec_pretty(&listing)?)
 }

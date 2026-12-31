@@ -29,8 +29,14 @@ fn scope() -> Value {
             {"name":"Северная линия","cases":"Линия/Дела"},
             {"name":"Маяк","cases":"Маяк/Дела"}
         ],
-        "exclude":["Линия/Дела/Отложено"]
+        "exclude":[]
     })
+}
+
+fn restricted() -> Value {
+    let mut config = scope();
+    config["exclude"] = json!(["Линия/Дела/Отложено"]);
+    config
 }
 
 fn put(root: &Path, path: &str) {
@@ -49,7 +55,10 @@ fn two_contracts_and_nested_dispute_are_visible_without_moving_files() {
     put(&root, &file);
     put(&root, &format!("{case}/Д-003 Расходы/Счёт.pdf"));
     put(&root, &format!("{second}/Карточка дела.md"));
-    put(&root, &format!("{second}/Комплекты отправлений/Д-005 Иск/00 Иск.pdf"));
+    put(
+        &root,
+        &format!("{second}/Комплекты отправлений/Д-005 Иск/00 Иск.pdf"),
+    );
     put(&root, "Линия/Дела/Д-001 Другой спор/Отзыв.docx");
     put(&root, "Линия/Дела/Без кода/Опись.xlsx");
     put(&root, "Линия/Дела/Проверить.pdf");
@@ -59,7 +68,7 @@ fn two_contracts_and_nested_dispute_are_visible_without_moving_files() {
     put(&root, "Линия/Вне раздела/Скрыто.pdf");
     put(&root, &format!("{case}/Договоры и расчёты/Скрыто.pdf"));
 
-    let full = result(scan(&root, &scope(), &[]));
+    let full = result(scan(&root, &restricted(), &[]));
     assert_eq!(full["case_folders"], 6);
     assert_eq!(full["client_codes"], 4);
     assert_eq!(full["unassigned"].as_array().unwrap().len(), 1);
@@ -81,10 +90,13 @@ fn two_contracts_and_nested_dispute_are_visible_without_moving_files() {
     assert_eq!(get(second)["files"].as_array().unwrap().len(), 2);
     assert_eq!(get(&format!("{case}/Д-003 Расходы"))["code"], "Д-003");
     let query = ["--find", "ПРИЧАЛ долг поставке Северный"];
-    let found = result(scan(&root, &scope(), &query));
+    let found = result(scan(&root, &restricted(), &query));
     assert_eq!(found["cases"].as_array().unwrap().len(), 2);
     assert_eq!(found["unassigned"], json!([]));
-    assert_eq!(result(scan(&root, &scope(), &[])), full);
+    let query = ["--find", "Северная линия Проверить"];
+    let loose = result(scan(&root, &restricted(), &query));
+    assert_eq!(loose["unassigned"][0]["client"], "Северная линия");
+    assert_eq!(result(scan(&root, &restricted(), &[])), full);
     assert_eq!(fs::read(root.join(file)).unwrap(), b"abc");
     assert_eq!(fs::read_dir(root.join(case)).unwrap().count(), 3);
 }
@@ -102,7 +114,15 @@ fn partial_or_ambiguous_scope_cannot_produce_an_inventory() {
     put(&root, "Линия/Дела/Д-001 Скрыто/Оригинал.txt");
     refused(scan(&root, &scope(), &[]));
     put(&root, "Маяк/Дела/Д-001 Претензия/Ответ.pdf");
-    for path in ["", ".", "../Линия", "/Линия", "Линия", "Линия/Дела", "Линия\\Дела"] {
+    for path in [
+        "",
+        ".",
+        "../Линия",
+        "/Линия",
+        "Линия",
+        "Линия/Дела",
+        "Линия\\Дела",
+    ] {
         let mut config = scope();
         config["clients"][1]["cases"] = json!(path);
         refused(scan(&root, &config, &[]));
@@ -110,6 +130,58 @@ fn partial_or_ambiguous_scope_cannot_produce_an_inventory() {
     let mut config = scope();
     config["exceptions"] = json!(["Линия/Дела"]);
     refused(scan(&root, &config, &[]));
+}
+
+#[test]
+fn an_attachment_is_not_a_closed_directory_or_a_new_dispute() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let section = "Линия/Дела/Д-001 Проверка/04 Комплекты отправлений";
+    let attachment = format!("{section}/Д-002 Ответ/01 Договоры и расчёты по поставке.pdf");
+    put(&root, &attachment);
+    put(&root, &format!("{section}/Договоры и расчёты/Скрыто.pdf"));
+    let inspection = "Линия/Дела/Д-001 Проверка/2025-04-10 Осмотр объекта";
+    put(&root, &format!("{inspection}/Д-002 Фото/Снимок.jpg"));
+    let nested = "Линия/Дела/Д-001 Проверка/Е\u{308}-003 Другое";
+    put(&root, &format!("{nested}/Страница.jpg"));
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    let full = result(scan(&root, &scope(), &[]));
+    assert_eq!(full["case_folders"], 2);
+    let cases = &full["cases"];
+    assert_eq!(cases[0]["files"].as_array().unwrap().len(), 2);
+    assert_eq!(cases[0]["files"][0]["path"], attachment);
+    assert_eq!(cases[1]["path"], nested);
+}
+
+#[test]
+fn verify_exclusions_before_reading_and_refuse_hard_links() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    put(&root, "Линия/Дела/Отложено 2/Скрыто.pdf");
+    put(&root, "Маяк/Дела/Д-002/Отзыв.pdf");
+    refused(scan(&root, &restricted(), &[]));
+    let old = root.join("Линия/Дела/Отложено");
+    fs::rename(root.join("Линия/Дела/Отложено 2"), &old).unwrap();
+    result(scan(&root, &restricted(), &[]));
+    fs::hard_link(old.join("Скрыто.pdf"), root.join("Маяк/Дела/Копия.pdf")).unwrap();
+    refused(scan(&root, &restricted(), &[]));
+}
+
+#[cfg(unix)]
+#[test]
+fn exclusion_matches_one_exact_folder_not_every_similar_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    put(&root, "Линия/Дела/Д-001 Спор/Акт.pdf");
+    put(&root, "Линия/Дела/д-001 спор/Скрыто.pdf");
+    put(&root, "Линия/Дела/Д-001 Другое/Иск.pdf");
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    let mut config = scope();
+    config["exclude"] = json!(["Линия/Дела/д-001 спор"]);
+    let full = result(scan(&root, &config, &[]));
+    assert_eq!(full["case_folders"], 2);
+    assert_eq!(full["cases"][0]["duplicate_code"], true);
+    assert_eq!(full["cases"][1]["duplicate_code"], true);
 }
 
 #[cfg(unix)]

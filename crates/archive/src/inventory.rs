@@ -17,12 +17,20 @@ pub fn key(text: &str) -> String {
     text.nfc().collect::<String>().to_lowercase()
 }
 
-fn hidden(name: &str) -> bool {
+pub fn section_name(name: &str) -> String {
     let name = key(name).replace('ё', "е");
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name = name.trim_start_matches(|c: char| c.is_ascii_digit() || " .-_".contains(c));
-    name.starts_with("договоры и расчеты ") || matches!(
-        name,
+    name.trim_start_matches(|c: char| c.is_ascii_digit() || " .-_".contains(c))
+        .to_owned()
+}
+
+fn hidden(name: &str) -> bool {
+    let name = section_name(name);
+    if name.starts_with("договоры и расчеты ") {
+        return true;
+    }
+    matches!(
+        name.as_str(),
         "договоры и расчеты"
             | "закрыто"
             | "закрытые"
@@ -100,7 +108,9 @@ pub fn settings(base: &Path, file: &Path) -> io::Result<Vec<u8>> {
         return Err(invalid());
     }
     let mut bytes = Vec::new();
-    File::open(&path)?.take(info.len() + 1).read_to_end(&mut bytes)?;
+    open_single(&path)?
+        .take(info.len() + 1)
+        .read_to_end(&mut bytes)?;
     unchanged(&info, &path.symlink_metadata()?)?;
     if bytes.len() as u64 != info.len() {
         return Err(invalid());
@@ -122,11 +132,20 @@ fn unchanged(before: &Metadata, after: &Metadata) -> io::Result<()> {
     Ok(())
 }
 
+fn open_single(path: &Path) -> io::Result<File> {
+    let file = File::open(path)?;
+    #[cfg(windows)]
+    if winapi_util::file::information(&file)?.number_of_links() != 1 {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
 fn describe(path: &Path, relative: &str, before: &Metadata) -> io::Result<Original> {
     if !before.is_file() || !plain(before) || path.canonicalize()? != path {
         return Err(invalid());
     }
-    let file = File::open(path)?;
+    let file = open_single(path)?;
     unchanged(before, &file.metadata()?)?;
     let mut hash = Sha256::new();
     let mut input = (&file).take(before.len().saturating_add(1));
@@ -158,11 +177,11 @@ fn inspect(
     let mut names = Vec::new();
     for entry in fs::read_dir(&path)? {
         let name = entry?.file_name().into_string().map_err(|_| invalid())?;
-        if name.starts_with('.') || name.starts_with("~$") || hidden(&name) {
+        if name.starts_with('.') || name.starts_with("~$") {
             continue;
         }
         let child = format!("{relative}/{name}");
-        if excluded.contains(&key(&child)) {
+        if excluded.contains(&child) {
             continue;
         }
         if !component(&name) {
@@ -179,8 +198,15 @@ fn inspect(
     for child in names {
         let target = base.join(&child);
         let info = target.symlink_metadata()?;
+        if !plain(&info) {
+            return Err(invalid());
+        }
         if info.is_dir() {
-            folder.children.push(inspect(base, &child, excluded, depth + 1)?);
+            if hidden(child.rsplit('/').next().ok_or_else(invalid)?) {
+                continue;
+            }
+            let nested = inspect(base, &child, excluded, depth + 1)?;
+            folder.children.push(nested);
         } else {
             folder.files.push(describe(&target, &child, &info)?);
         }
@@ -189,15 +215,44 @@ fn inspect(
     Ok(folder)
 }
 
+fn exclusion(base: &Path, areas: &[&str], path: &str) -> io::Result<()> {
+    checked(path)?;
+    let Some((area, rest)) = areas.iter().find_map(|area| {
+        path.strip_prefix(*area)?
+            .strip_prefix('/')
+            .map(|rest| (area, rest))
+    }) else {
+        return Err(invalid());
+    };
+    let mut parent = base.join(area);
+    for part in rest.split('/') {
+        let mut present = false;
+        for entry in fs::read_dir(&parent)? {
+            if entry?.file_name() == part {
+                present = true;
+                break;
+            }
+        }
+        if !present {
+            return Err(invalid());
+        }
+        parent.push(part);
+        if parent != base.join(path) && root(&parent)? != parent {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 pub fn scan(base: &Path, areas: &[&str], exclude: &[String]) -> io::Result<Vec<Folder>> {
     let base = root(base)?;
     let mut selected = Vec::new();
     for area in areas {
         let area_key = PathBuf::from(checked(area)?);
         if area.split('/').any(|s| hidden(s) || s.starts_with("~$"))
-            || selected.iter().any(|p: &PathBuf| {
-                p.starts_with(&area_key) || area_key.starts_with(p)
-            })
+            || selected
+                .iter()
+                .any(|p: &PathBuf| p.starts_with(&area_key) || area_key.starts_with(p))
         {
             return Err(invalid());
         }
@@ -209,12 +264,8 @@ pub fn scan(base: &Path, areas: &[&str], exclude: &[String]) -> io::Result<Vec<F
     }
     let mut excluded = BTreeSet::new();
     for path in exclude {
-        let id = checked(path)?;
-        let child = Path::new(&id);
-        if !selected.iter().any(|p| child.starts_with(p) && child != p) {
-            return Err(invalid());
-        }
-        excluded.insert(id);
+        exclusion(&base, areas, path)?;
+        excluded.insert(path.clone());
     }
     if selected.is_empty() {
         return Err(invalid());
