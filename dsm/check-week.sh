@@ -50,8 +50,26 @@ check_day() {
         -I -B /control/inspect_trial.py week
 }
 # В шестой день в 00:01 есть все три файла, но отмена ещё не пришла.
-if check_day "${sixth%/*}"; then exit 1; fi
+if check_day "${sixth%/*}" 2>"$RUNNER_TEMP/early.err"; then exit 1; fi
+grep -Fq "В копии нет отмены" "$RUNNER_TEMP/early.err"
 check_day "${eighth%/*}"
+# Та же история с подтверждённым файлом по старой кнопке. Счётчики автоматических
+# отправок и очередь прежние. Изменяем только расходную копию вымышленного дела.
+fault="$root/button-error"
+sudo cp -a "${eighth%/*}" "$fault"
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user 65532:65532 -v "$fault/state:/state" --entrypoint /usr/local/bin/python3 \
+    "legalflow-study-service:$GITHUB_SHA" -I -B -c '
+import json, sqlite3
+with sqlite3.connect("file:/state/db?mode=rw", uri=True) as db:
+    (stored,), = db.execute("SELECT state FROM telegram")
+    chat = json.loads(stored)
+    reminder, = chat["requests"]
+    assert reminder["result"] == "Принято" and reminder["file"] is False
+    reminder["file"] = True
+    db.execute("UPDATE telegram SET state=?", (json.dumps(chat),))'
+if check_day "$fault" 2>"$RUNNER_TEMP/button.err"; then exit 1; fi
+grep -Fq "Сверьте выдачу по кнопке" "$RUNNER_TEMP/button.err"
 # Восстановленное дело доступно без исходной базы, папки дела, ящика и самих копий.
 for dir in state archive inbox mail pages config copies; do sudo mv "$data/$dir" "$root/$dir"; done
 manage inspect-week

@@ -87,7 +87,7 @@ def phase(chat, day, step):
         version(files, "20300128T080000Z", initial=True)
     elif step == "move":
         notice, files = delivery(chat, at("10:01"))
-        assert "28.01.2030 11:00" in notice["text"] and "30.01.2030 11:00" in notice["text"]
+        assert "Было 28.01.2030 11:00" in notice["text"] and "Стало 30.01.2030 11:00" in notice["text"]
         version(files, "20300130T080000Z")
     elif step == "published":
         assert not chat.tick(at=at("12:00")) and not chat.files
@@ -118,7 +118,7 @@ def phase(chat, day, step):
         checked("12:21", restored=at("12:00"))
     elif step == "later":
         move, files = delivery(chat, at("12:00"))
-        assert "30.01.2030 11:00" in move["text"] and "31.01.2030 14:30" in move["text"]
+        assert "Было 30.01.2030 11:00" in move["text"] and "Стало 31.01.2030 14:30" in move["text"]
         version(files, "20300131T113000Z", generated=False)
         BUTTON.write_text(key(move, "В календарь · 31.01"))
     elif step == "cancel":
@@ -132,6 +132,7 @@ def phase(chat, day, step):
         assert not chat.tick(BUTTON.read_text(), at=at("10:01")) and not chat.files
         card = reply(CARD, "10:02")
         assert "Дело на контроле" in card["text"] and "В календарь ·" not in str(card)
+        assert "Будущие заседания не указаны." in card["text"] and "Заседание ·" not in card["text"]
         checked("12:00")
     elif step == "finish":
         assert not chat.tick(at=at("09:00")) and not chat.files

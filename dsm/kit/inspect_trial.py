@@ -22,20 +22,34 @@ def week_state(one, chat, case, receipts, letters):
     assert set(policy["cases"]) == {LINK}
     grant = policy["cases"][LINK]
     assert grant["subscribed"] and grant["since"] >= policy["since"] > 0
+    if chat["mock"]:
+        assert policy["owner"] == 17 and grant["since"] == policy["since"] == 100
+    else:
+        assert policy["since"] > 100
     info = json.loads(subprocess.check_output(["/legalflow", "service-info", "--db", DB]))
     assert info["пауза_кад"] is None and not info["неизвестная_доставка"]
     assert info["чат"]["позиция"] > 0 and not info["чат"]["обработка"]
     assert not info["чат"]["без_подтверждения"] and not info["чат"]["ожидают"]
     assert one("SELECT count(*) FROM notices WHERE pending=1") == 0
     assert one("SELECT count(*) FROM pending") == 0
-    assert one("SELECT count(*) FROM dispatches WHERE card!='' AND outcome='accepted'") == 4
-    assert one("SELECT count(*) FROM file_calls WHERE outcome='accepted'") == 3
     assert case["mode"] == "monitor" and case["profile"]["number"] == "Д-011/2030"
-    assert json.loads(one("SELECT state FROM hearings")) == "Cancelled"
+    if json.loads(one("SELECT state FROM hearings")) != "Cancelled":
+        sys.exit("В копии нет отмены. Сверьте дату снимка и последнее событие в карточке.")
+    if (one("SELECT count(*) FROM dispatches WHERE card!='' AND outcome='accepted'") != 4
+            or one("SELECT count(*) FROM file_calls WHERE outcome='accepted'") != 3):
+        sys.exit("Сверьте автоматические отправки. Ожидаются четыре сообщения по делу и три файла.")
     entries = case["kad"]["entries"]
     assert len(entries) == 43 and {"a40", "a41", "a42", "a43"} <= {e["event"]["id"] for e in entries}
     # До повтора седьмого дня получены три экземпляра, после него - четыре.
     assert letters == receipts and len(letters) in (3, 4)
+    # Ответы по кнопке не входят в журнал автоматической доставки.
+    if chat["requests"] or len(receipts) == 4:
+        if len(chat["requests"]) != 1 or chat["requests"][0]["file"] is not False:
+            sys.exit("Сверьте выдачу по кнопке. Ожидается одно напоминание об отмене без файла.")
+        reminder, = chat["requests"]
+        assert reminder["result"] == "Принято"
+        assert reminder["hearing"] == json.loads(one("SELECT identity FROM hearings"))
+        assert reminder["label"] == "Заседание отменено. Проверьте прежнюю запись в календаре."
     documents = case["archive"]["entries"]
     assert len(documents) == len(letters) + 1 and sum(not d.get("mail") for d in documents) == 1
     assert all(d["event"].rsplit(":", 1)[-1] == "a41" for d in documents)
@@ -101,6 +115,9 @@ def inspect(week):
             assert result.stderr.decode().strip() == "Нет подтверждённого предстоящего заседания. Файл не сформирован."
             print("Имитация чата." if chat["mock"] else "Снимок подключения. Получение на телефоне сверяется отдельно.")
             print("Отмена сохранена. Файл не выдан. Два источника, один оригинал.")
+            print("Позиция чата в копии", chat["offset"], "Писем", len(receipts))
+            print("Начало привязки и подписки в секундах UTC", chat["policy"]["since"],
+                  chat["policy"]["cases"][LINK]["since"])
             print("Сверьте дату копии, привязку и очередь с журналом владельца. Отправка отключена.")
             return
         data = subprocess.check_output(command, stderr=subprocess.DEVNULL)
@@ -125,5 +142,7 @@ if __name__ == "__main__":
     except Exception as error:
         # Только номер проверки. Содержимое базы и файлов в журнал не выводим.
         frame = error.__traceback__
-        check = frame.tb_next.tb_lineno if frame.tb_next else frame.tb_lineno
+        while frame.tb_next and frame.tb_next.tb_frame.f_code.co_filename == __file__:
+            frame = frame.tb_next
+        check = frame.tb_lineno
         sys.exit(f"Сверьте восстановленное учебное дело и календарь. Проверка {check}.")
