@@ -18,12 +18,28 @@ pub struct Location {
 impl Location {
     pub fn open(base: &Path) -> io::Result<Self> {
         let path = archive_root(base)?;
-        if !local_disk(&path)
-            || !path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(allowed_name)
-        {
+        let name = path.file_name().and_then(|n| n.to_str());
+        if !name.is_some_and(allowed_name) {
+            return Err(invalid());
+        }
+        Self::identify(path)
+    }
+
+    /// Для чтения существующей папки применяем правила описи.
+    /// Юрист может выбрать другое написание или длинное имя.
+    pub fn existing(base: &Path, relative: &str) -> io::Result<Option<Self>> {
+        if !relative.split('/').all(component) {
+            return Err(invalid());
+        }
+        match archive_root(&base.join(relative)) {
+            Ok(path) => Self::identify(path).map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn identify(path: PathBuf) -> io::Result<Self> {
+        if !local_disk(&path) {
             return Err(invalid());
         }
         #[cfg(unix)]

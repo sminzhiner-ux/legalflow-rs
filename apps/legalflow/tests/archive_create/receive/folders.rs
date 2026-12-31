@@ -72,7 +72,8 @@ fn a_matching_copy_does_not_prove_the_case_was_renamed() {
     fs::rename(&kept, &renamed).unwrap();
     let result = p.success("sync", None);
     assert_eq!(result["cases"][1]["id"], first["id"]);
-    assert!(result["cases"][1]["path"].as_str().unwrap().ends_with("Д-001 Поставка"));
+    let path = result["cases"][1]["path"].as_str().unwrap();
+    assert!(path.ends_with("Д-001 Поставка"));
     assert_eq!(fs::read(renamed.join(doc)).unwrap(), b"draft");
 }
 
@@ -90,4 +91,39 @@ fn an_old_managed_catalog_remains_readable_but_cannot_vouch_for_todays_folders()
     assert_eq!(p.success("status", None)["present_cases"], 3);
     assert_eq!(p.success("status", None)["folder_bindings"], "legacy");
     stopped(&p, &p.root.join(case.as_str().unwrap()));
+}
+
+#[test]
+fn a_manual_name_in_decomposed_unicode_keeps_the_same_case_and_file() {
+    let p = Practice::office();
+    let case = &p.success("sync", None)["cases"][2];
+    let old = p.root.join(case["path"].as_str().unwrap());
+    fs::write(old.join("Акт.txt"), b"decision").unwrap();
+    let file = &p.success("sync", None)["cases"][2]["files"][0]["id"];
+    let renamed = old.with_file_name("Д-002 Маи\u{0306}");
+    fs::rename(&old, &renamed).unwrap();
+    let found = &p.success("sync", None)["cases"][2];
+    assert_eq!(found["id"], case["id"]);
+    assert_eq!(found["files"][0]["id"], *file);
+    assert_eq!(p.root.join(found["path"].as_str().unwrap()), renamed);
+    fs::write(p.index.with_file_name("Скан 17.pdf"), b"incoming").unwrap();
+    p.accepted(&example(), "recorded");
+}
+
+#[test]
+fn replacement_on_a_known_path_stops_before_examining_the_incoming_tree() {
+    let p = Practice::office();
+    let case = &p.success("sync", None)["cases"][1]["path"];
+    let old = p.root.join(case.as_str().unwrap());
+    fs::rename(&old, p.index.with_file_name("Прежняя")).unwrap();
+    fs::create_dir(&old).unwrap();
+    let private = p.index.with_file_name("Иной документ.txt");
+    fs::write(&private, b"private").unwrap();
+    fs::hard_link(&private, old.join("Ссылка.txt")).unwrap();
+    let out = p.call("sync", None);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert!(message.contains("Не подтверждены прежние папки"));
+    assert!(!message.contains("Ссылка"));
 }

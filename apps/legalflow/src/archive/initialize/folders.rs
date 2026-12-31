@@ -26,7 +26,10 @@ fn sections(root: &Path, scope: &Scope) -> Result<String> {
 
 impl Managed {
     pub(super) fn begin(&mut self, root: &Path, scope: &Scope) -> Result<()> {
-        self.folders = Some(Folders {sections: sections(root, scope)?, cases: BTreeMap::new()});
+        self.folders = Some(Folders {
+            sections: sections(root, scope)?,
+            cases: BTreeMap::new(),
+        });
         Ok(())
     }
 
@@ -58,9 +61,17 @@ impl Catalog {
         }
     }
 
-    /// Проверять после сопоставления путей в памяти. При расхождении
-    /// отклоняем весь новый снимок до сохранения и публикации.
+    /// Не читаем файлы подменённой папки на уже известном пути.
+    pub fn before_scan(&self, root: &Path) -> Result<()> {
+        self.verify_places(root, false)
+    }
+
+    /// После обхода проверяем также распознанные новые пути.
     pub fn check_folders(&self, root: &Path) -> Result<()> {
+        self.verify_places(root, true)
+    }
+
+    fn verify_places(&self, root: &Path, current: bool) -> Result<()> {
         let Some(managed) = &self.managed else {
             return Ok(());
         };
@@ -75,11 +86,13 @@ impl Catalog {
                 continue;
             }
             let expected = bound.cases.get(&case.id).ok_or(CHECK)?;
-            if case.missing_since.is_some() {
-                continue;
+            let location = Location::existing(root, &case.path).map_err(|_| CHECK)?;
+            if current && case.missing_since.is_some() != location.is_none() {
+                return Err(CHECK);
             }
-            let location = Location::open(&root.join(&case.path)).map_err(|_| CHECK)?;
-            if &digest(&location.identity())? != expected {
+            if let Some(place) = location
+                && &digest(&place.identity())? != expected
+            {
                 return Err(CHECK);
             }
         }

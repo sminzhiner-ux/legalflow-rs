@@ -179,6 +179,7 @@ impl Intake<'_> {
         if reconcile::identity(&self.root, &scope)? != self.catalog.scope {
             return Err(INDEX);
         }
+        self.catalog.before_scan(&self.root)?;
         let listing = scan(&self.root, scope).map_err(|_| CASE)?;
         self.catalog
             .refresh(listing, reconcile::now())
