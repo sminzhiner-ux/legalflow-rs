@@ -29,26 +29,29 @@ pub(in crate::cases) fn may_queue(tx: &CaseSession<'_>, link: &str, at: i64) -> 
 pub(in crate::cases) fn reserve(db: &mut Store, path: &Path, mock: bool) -> Result<()> {
     let current = Policy::read(path).ok();
     let tx = db.case_session()?;
-    if tx.telegram()?.is_none() {
-        let state = State {
+    let first = tx.telegram()?.is_none();
+    let mut state = if first {
+        State {
             mock,
             ..State::default()
-        };
-        return state.save(tx);
-    }
-    let mut state = State::load(&tx)?;
+        }
+    } else {
+        State::load(&tx)?
+    };
     if state.mock != mock {
         return Err("Используйте отдельную базу для проверки Telegram.".into());
     }
     // Первый обход КАД и почты идёт до пробуждения потока чата.
     // Снимаем задания прошлого периода до приёма новых. Недоступный
     // или чужой файл не заменяет последнюю подтверждённую политику.
-    if let Some(old) = &state.policy
-        && let Some(policy) = current
-        && policy != *old
-        && policy.can_replace(old)
-    {
-        return state.synchronize(tx, &policy);
+    if let Some(policy) = current {
+        let saved = state.policy.as_ref();
+        if saved.is_none_or(|old| policy != *old && policy.can_replace(old)) {
+            return state.synchronize(tx, &policy);
+        }
+    }
+    if first {
+        return state.save(tx);
     }
     Ok(())
 }

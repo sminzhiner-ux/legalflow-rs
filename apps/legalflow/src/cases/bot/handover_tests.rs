@@ -13,7 +13,7 @@ fn opened(db: &mut Store, proceeding: &str) -> Result<String> {
 
 // Останавливаемся сразу после фиксации приёма, до выбора между общей
 // новостью и уведомлением по заседанию. Оригиналы не нужны для этого шага.
-fn intake(db: &mut Store, inbox: &Request, link: &str, uid: u32, title: &str) -> Result<()> {
+fn intake(db: &mut Store, inbox: &Request, link: &str, uid: u32, title: &str) -> Result<usize> {
     let tx = db.case_session()?;
     let mut case = Case::read(&tx, link)?.unwrap();
     let profile = case.profile.clone();
@@ -25,9 +25,10 @@ fn intake(db: &mut Store, inbox: &Request, link: &str, uid: u32, title: &str) ->
         "id":format!("a{uid}"),"date":"2030-01-14","title":title
     }))?);
     case.apply_page(&tx, inbox, &profile, Source::Mail, &page)?;
-    assert_eq!(case.mail_updates.len(), 1);
+    let pending = case.mail_updates.len();
     tx.record_mail(uid, None)?;
-    case.save(tx)
+    case.save(tx)?;
+    Ok(pending)
 }
 
 fn finish(db: &mut Store, inbox: &Request, link: &str) -> Result<Vec<String>> {
@@ -38,6 +39,48 @@ fn finish(db: &mut Store, inbox: &Request, link: &str) -> Result<Vec<String>> {
     let mut received = Vec::new();
     inbox.dispatch(db, &mut view, &mut received)?;
     Ok(received.into_iter().map(|r| r.text).collect())
+}
+
+#[test]
+fn first_binding_also_checks_the_start_of_the_grant_before_intake() -> Result<()> {
+    for reserved in [false, true] {
+        for future in ["chat", "case"] {
+            let tmp = tempfile::tempdir()?;
+            let path = tmp.path().join("rights");
+            let mut db = Store::open(&tmp.path().join("db"))?;
+            let link = opened(&mut db, "first")?;
+            if reserved {
+                super::reserve(&mut db, &path, true)?;
+                assert!(State::load(&db.case_session()?)?.policy.is_none());
+            }
+            let source = include_str!("../../../../../examples/inbox.json");
+            let mut inbox: Request = serde_json::from_str(source)?;
+            inbox.chat.network = true;
+            let since = inbox.as_of.timestamp() + 60;
+            let policy = json!({
+                "owner":17, "private_chat":17, "since":if future == "chat" { since } else { 100 },
+                "cases":{(&link):{
+                    "since":if future == "case" { since } else { 100 }, "subscribed":true
+                }}
+            });
+            std::fs::write(&path, policy.to_string())?;
+            super::reserve(&mut db, &path, true)?;
+            let before = intake(&mut db, &inbox, &link, 44, "До подписки")?;
+            assert_eq!(before, 0);
+            inbox.as_of = "2030-01-15T10:02:00Z".parse()?;
+            assert!(finish(&mut db, &inbox, &link)?.is_empty());
+            let after = intake(&mut db, &inbox, &link, 45, "После подписки")?;
+            assert_eq!(after, 1);
+            let messages = finish(&mut db, &inbox, &link)?;
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].contains("После подписки"));
+            assert!(finish(&mut db, &inbox, &link)?.is_empty());
+            let tx = db.case_session()?;
+            assert_eq!(tx.mail_receipts()?, vec![(44, None), (45, None)]);
+            assert_eq!(Case::read(&tx, &link)?.unwrap().mail.len(), 2);
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -69,8 +112,9 @@ fn check_regrant(change: &str) -> Result<()> {
     let source = include_str!("../../../../../examples/inbox.json");
     let mut inbox: Request = serde_json::from_str(source)?;
     inbox.chat.network = true;
-    intake(&mut db, &inbox, &link, 42, "Определение об ознакомлении")?;
-    intake(&mut db, &inbox, &other, 43, "Определение по второму спору")?;
+    let first = intake(&mut db, &inbox, &link, 42, "Определение об ознакомлении")?;
+    let second = intake(&mut db, &inbox, &other, 43, "Определение по второму спору")?;
+    assert_eq!((first, second), (1, 1));
     let pending = || -> Result<bool> {
         let view = service::information(&path)?;
         let automatic = &view["автоматическая_доставка"];
@@ -163,7 +207,8 @@ fn check_regrant(change: &str) -> Result<()> {
     assert!(!pending()?);
 
     inbox.as_of = "2030-01-15T10:01:00Z".parse()?;
-    intake(&mut db, &inbox, &link, 44, "Новое определение")?;
+    let queued = intake(&mut db, &inbox, &link, 44, "Новое определение")?;
+    assert_eq!(queued, 1);
     let messages = finish(&mut db, &inbox, &link)?;
     assert_eq!(messages.len(), 1);
     assert!(messages[0].contains("Новое определение"));
