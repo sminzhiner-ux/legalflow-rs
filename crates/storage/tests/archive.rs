@@ -78,3 +78,24 @@ fn archive_never_replaces_service_or_foreign_files() {
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), members);
     }
 }
+
+#[test]
+fn page_recheck_excludes_a_second_publisher_before_modifying_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("index");
+    archive::create(&file, "[1]").unwrap();
+    let old = archive::load(&file).unwrap();
+    let other = rusqlite::Connection::open(&file).unwrap();
+    other.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let read = || other.query_row("SELECT revision FROM inventory", [], |r| r.get::<_, i64>(0));
+    assert_eq!(read().unwrap(), 1);
+    let mut checked = false;
+    let result = archive::replace_when(&file, &old, "[2]", || {
+        checked = true;
+        assert_eq!(read().unwrap_err().sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+        false
+    });
+    assert!(checked && result.is_err());
+    assert_eq!(read().unwrap(), 1);
+    assert_eq!(archive::load(&file).unwrap().state, old.state);
+}
