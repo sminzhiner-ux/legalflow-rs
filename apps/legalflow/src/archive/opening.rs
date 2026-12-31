@@ -2,7 +2,7 @@
 //! каждого клиента и остаются занятыми после пропажи папки.
 use super::history::Catalog;
 use super::initialize::{case_name, label};
-use super::{code, inventory, key, name, reconcile};
+use super::{INBOX, code, inventory, key, name, reconcile};
 use legalflow_archive::creation::Location;
 use legalflow_storage::archive::{self, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,6 @@ const INDEX: &str = "Проверьте план, индекс и разрешё
 const EXISTS: &str = "Сверьте совпадающее поручение, код или название дела.";
 const AGAIN: &str = "План изменился. Проверьте папки и вновь посмотрите предложение.";
 const RETRY: &str = "Открытие не подтверждено. Проверьте папку и повторите прежнее поручение.";
-const INBOX: &str = "00 Входящие";
 
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]

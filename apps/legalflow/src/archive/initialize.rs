@@ -2,7 +2,7 @@
 mod folders;
 
 use super::history::Catalog;
-use super::{Client, Scope, code, inventory, key, package, reconcile, scan};
+use super::{Client, INBOX, Scope, code, inventory, key, package, reconcile, scan};
 use legalflow_archive::creation::{Location, allowed_name};
 use legalflow_storage::archive::{self, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -52,7 +52,7 @@ impl Blueprint {
     }
 
     fn layout(self) -> Result<(Scope, Vec<String>)> {
-        let mut folders = vec!["00 Входящие".to_owned()];
+        let mut folders = vec![INBOX.to_owned()];
         let mut clients = Vec::new();
         let mut names = BTreeSet::from([label(&folders[0])]);
         for item in self.clients {
@@ -63,7 +63,7 @@ impl Blueprint {
             let cases = format!("{name}/Дела");
             folders.extend([
                 name.clone(),
-                format!("{name}/00 Входящие"),
+                format!("{name}/{INBOX}"),
                 format!("{name}/Общие документы"),
                 cases.clone(),
             ]);
@@ -74,7 +74,7 @@ impl Blueprint {
                 }
                 let folder = format!("{cases}/{}", case_name((i + 1) as u64, &title)?);
                 folders.push(folder.clone());
-                folders.push(format!("{folder}/00 Входящие"));
+                folders.push(format!("{folder}/{INBOX}"));
             }
             clients.push(Client { name, cases });
         }

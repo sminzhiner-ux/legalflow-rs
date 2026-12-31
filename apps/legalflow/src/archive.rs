@@ -18,6 +18,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const INBOX: &str = "00 Входящие";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

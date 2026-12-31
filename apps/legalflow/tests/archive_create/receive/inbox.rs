@@ -165,3 +165,11 @@ fn a_duplicate_code_keeps_the_approved_inbox_separate_and_warns_the_owner() {
     let candidate = sync["cases"].as_array().unwrap().last().unwrap();
     refused(&p, &["--case", &candidate["id"].to_string()]);
 }
+
+#[test]
+fn a_broken_archive_scope_stops_before_the_filter_is_applied() {
+    let p = Practice::office();
+    let missing = p.root.join("Северная линия/Дела");
+    fs::rename(&missing, p.index.with_file_name("Временное")).unwrap();
+    refused(&p, &["--client", "Маяк"]);
+}

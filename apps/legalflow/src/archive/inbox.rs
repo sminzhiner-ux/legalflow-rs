@@ -1,7 +1,7 @@
 //! Единый список владельца. Одна строка на фактический путь.
 //! Папка задаёт область поиска, принадлежность материала проверяет юрист.
 use super::history::{Case, Catalog};
-use super::{Folder, Original, Target, contains, inventory, key, reconcile};
+use super::{Folder, INBOX, Original, Target, contains, inventory, key, reconcile};
 use legalflow_storage::archive;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -9,7 +9,6 @@ use std::ffi::OsString;
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, &'static str>;
-const INBOX: &str = "00 Входящие";
 const ACCESS: &str = "Проверьте доступ к входящим, план и состояние описи.";
 const SELECT: &str = "Проверьте имя клиента, номер записи дела и параметры поиска.";
 
