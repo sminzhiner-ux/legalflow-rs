@@ -57,6 +57,7 @@ check_day "${eighth%/*}"
 # подключаются для чтения, как обычное восстановленное дело.
 check_week_record() {
     local variant=$1 hint=${2:-} sample="$root/sample-$1"
+    printf 'Сверка учебной копии. Пример %s\n' "$variant"
     sudo cp -a "${eighth%/*}" "$sample"
     docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --user 65532:65532 -v "$sample/state:/state" --entrypoint /usr/local/bin/python3 \
@@ -69,11 +70,13 @@ check_week_record() {
             exit 1
         fi
         grep -Fq "$hint" "$RUNNER_TEMP/$variant.err"
+        printf 'Расхождение обнаружено. %s\n' "$hint"
     fi
 }
 check_week_record button "Сверьте выдачу по кнопке"
 check_week_record duplicate "К сводке и каждому переносу нужен один файл"
 check_week_record time "Сверьте дату и часовой пояс"
+check_week_record basis "Сверьте связь каждого сообщения со своим судебным актом"
 check_week_record move "Сверьте обе даты переноса"
 check_week_record cancel "Сверьте отменённое время"
 check_week_record card "Проверьте дело и связь сообщения"

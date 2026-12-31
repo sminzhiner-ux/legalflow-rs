@@ -12,6 +12,7 @@ from measure import EVENTS, moment
 
 DB = Path("/state/db")
 LINK = "https://kad.arbitr.ru/Card/romashka11.first.demo"
+ACTS = ("a40", "a41", "a42", "a43")
 
 
 def week_deliveries(db, hearing):
@@ -23,7 +24,7 @@ def week_deliveries(db, hearing):
     # Предупреждения службы без карточки и отказы до успешного повтора
     # не являются отдельными доставленными изменениями по делу.
     rows = db.execute("""
-        SELECT d.id, d.card, d.body, m.attempt, m.planned, a.calendar_label,
+        SELECT d.id, d.card, d.body, m.attempt, m.planned, a.calendar_label, r.payload,
                a.outcome='accepted' AND a.recipient=d.recipient AND r.hearing=?
         FROM dispatches d
         LEFT JOIN members m ON m.dispatch=d.id
@@ -31,7 +32,7 @@ def week_deliveries(db, hearing):
         LEFT JOIN reports r ON r.id=a.report_id
         WHERE d.card!='' AND d.outcome='accepted' ORDER BY d.id
     """, (hearing,)).fetchall()
-    check(len(rows) == len(EVENTS) == len({row[0] for row in rows}),
+    check(len(rows) == len(EVENTS) == len(ACTS) == len({row[0] for row in rows}),
           "Ожидаются четыре сообщения по делу, каждое об одном заседании.")
     files = [attempt for attempt, in db.execute(
         "SELECT attempt FROM file_calls WHERE outcome='accepted' ORDER BY id")]
@@ -39,15 +40,22 @@ def week_deliveries(db, hearing):
           "К сводке и каждому переносу нужен один файл в том же порядке. К отмене файла быть не должно.")
 
     previous = None
-    for (_, card, body, _, planned, issued, linked), event in zip(rows, EVENTS.values(), strict=True):
+    for row, event, act in zip(rows, EVENTS.values(), ACTS, strict=True):
+        _, card, body, _, planned, issued, payload, linked = row
         check(card == LINK and linked, "Проверьте дело и связь сообщения с заседанием.")
+        report = json.loads(payload)
+        check(report.get("act_id") == act, "Сверьте связь каждого сообщения со своим судебным актом.")
+        decision = report.get("decision") or {}
         date = moment(event[3])
         if date is None:
-            check(planned is None and issued is None and f"Отменено заседание {previous}" in body,
+            check(decision.get("kind") == "cancelled" and planned is None and issued is None
+                  and f"Отменено заседание {previous}" in body,
                   "Сверьте отменённое время и отсутствие вложения.")
             continue
         label = date.strftime("%d.%m.%Y %H:%M") + " по времени суда (UTC+03:00)"
-        check(planned and planned.startswith(label) and issued == planned,
+        check(decision.get("kind") == "scheduled" and decision.get("zone") == "Europe/Moscow"
+              and decision.get("local") == date.strftime("%Y-%m-%dT%H:%M:%S")
+              and planned and planned.startswith(label) and issued == planned,
               "Сверьте дату и часовой пояс в задании и записи о передаче файла.")
         if previous is None:
             check("Первая сводка" in body and f"Заседание · {label}" in body,
@@ -85,7 +93,7 @@ def week_state(db, one, chat, case, receipts, letters):
         sys.exit("В копии нет отмены. Сверьте дату снимка и последнее событие в карточке.")
     week_deliveries(db, one("SELECT key FROM hearings"))
     entries = case["kad"]["entries"]
-    assert len(entries) == 43 and {"a40", "a41", "a42", "a43"} <= {e["event"]["id"] for e in entries}
+    assert len(entries) == 43 and set(ACTS) <= {e["event"]["id"] for e in entries}
     # До повтора седьмого дня получены три экземпляра, после него - четыре.
     assert letters == receipts and len(letters) in (3, 4)
     # Ответы по кнопке не входят в журнал автоматической доставки.

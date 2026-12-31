@@ -27,6 +27,10 @@ def change(db, variant):
     elif variant == "time":
         # Номера подтверждений на месте, в записи о передаче неверная дата.
         db.execute("UPDATE attempts SET calendar_label=? WHERE id=?", (previous[2], last[1]))
+    elif variant == "basis":
+        # У обеих попыток одно заседание. Текст и файлы верны, но акт перепутан.
+        db.execute("UPDATE attempts SET report_id=(SELECT report_id FROM attempts WHERE id=?) WHERE id=?",
+                   (previous[1], last[1]))
     elif variant == "move":
         db.execute("UPDATE dispatches SET body=replace(body, 'Было 30.01', 'Было 28.01') WHERE id=?",
                    (last[3],))
