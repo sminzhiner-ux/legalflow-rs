@@ -121,25 +121,42 @@ fn contains(text: &str, words: &[&str]) -> bool {
     words.iter().all(|word| text.contains(word))
 }
 
+fn loose(client: &str, folder: Folder, files: &mut Vec<LooseFile>) {
+    files.extend(folder.files.into_iter().map(|file| LooseFile {
+        client: client.to_owned(),
+        file,
+    }));
+    for child in folder.children {
+        loose(client, child, files);
+    }
+}
+
 fn scan(root: &Path, scope: Scope) -> Result<Listing> {
+    if root.iter().any(|part| part.to_str().is_some_and(package)) {
+        return Err("Сверьте корень архива.".into());
+    }
     let mut areas = Vec::new();
     for client in &scope.clients {
-        if client.name.trim().is_empty() || client.name.trim() != client.name {
-            return Err("Сверьте наименование клиента.".into());
+        if client.name.trim().is_empty()
+            || client.name.trim() != client.name
+            || client.cases.split('/').any(package)
+        {
+            return Err("Сверьте клиента и раздел дел.".into());
         }
         areas.push(client.cases.as_str());
     }
     let trees = inventory::scan(root, &areas, &scope.exclude)?;
     let mut cases = Vec::new();
     let mut unassigned = Vec::new();
-    for (client, tree) in scope.clients.iter().zip(trees) {
-        unassigned.extend(tree.files.into_iter().map(|file| LooseFile {
-            client: client.name.clone(),
-            file,
-        }));
-        for folder in tree.children {
-            Candidate::take(&client.name, folder, &mut cases);
+    for (client, mut tree) in scope.clients.iter().zip(trees) {
+        for folder in std::mem::take(&mut tree.children) {
+            if package(&folder.path) {
+                loose(&client.name, folder, &mut unassigned);
+            } else {
+                Candidate::take(&client.name, folder, &mut cases);
+            }
         }
+        loose(&client.name, tree, &mut unassigned);
     }
     cases.sort_by(|a, b| a.path.cmp(&b.path));
     let mut counts = BTreeMap::new();

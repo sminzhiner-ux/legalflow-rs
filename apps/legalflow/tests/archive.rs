@@ -145,13 +145,26 @@ fn an_attachment_is_not_a_closed_directory_or_a_new_dispute() {
     put(&root, &format!("{inspection}/Д-002 Фото/Снимок.jpg"));
     let nested = "Линия/Дела/Д-001 Проверка/Е\u{308}-003 Другое";
     put(&root, &format!("{nested}/Страница.jpg"));
-    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    let package = "Маяк/Дела/Комплекты отправлений/Д-005 Иск/00 Иск.pdf";
+    put(&root, package);
     let full = result(scan(&root, &scope(), &[]));
     assert_eq!(full["case_folders"], 2);
+    assert_eq!(full["unassigned"][0]["path"], package);
     let cases = &full["cases"];
     assert_eq!(cases[0]["files"].as_array().unwrap().len(), 2);
     assert_eq!(cases[0]["files"][0]["path"], attachment);
     assert_eq!(cases[1]["path"], nested);
+}
+
+#[test]
+fn the_root_does_not_bypass_a_closed_section() {
+    let temp = tempfile::tempdir().unwrap();
+    for parent in ["Договоры и расчёты-2026", "Личные/Старые", "Подачи"] {
+        let root = temp.path().join(parent);
+        put(&root, "Линия/Дела/Д-001/Скрыто.pdf");
+        fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+        refused(scan(&root, &scope(), &[]));
+    }
 }
 
 #[test]

@@ -91,8 +91,20 @@ pub fn root(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
 }
 
+fn archive_root(path: &Path) -> io::Result<PathBuf> {
+    let path = root(path)?;
+    for part in path.components() {
+        if let Component::Normal(name) = part
+            && hidden(name.to_str().ok_or_else(invalid)?)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(path)
+}
+
 pub fn settings(base: &Path, file: &Path) -> io::Result<Vec<u8>> {
-    let base = root(base)?;
+    let base = archive_root(base)?;
     let path = std::path::absolute(file)?;
     let parent = root(path.parent().ok_or_else(invalid)?)?;
     let path = parent.join(path.file_name().ok_or_else(invalid)?);
@@ -259,7 +271,7 @@ fn exclusion(base: &Path, areas: &[&str], path: &str) -> io::Result<()> {
 
 pub fn scan(base: &Path, areas: &[&str], exclude: &[String]) -> io::Result<Vec<Folder>> {
     let excluded = exclusions(exclude)?;
-    let base = root(base)?;
+    let base = archive_root(base)?;
     let mut selected = Vec::new();
     for area in areas {
         let area_key = PathBuf::from(checked(area)?);
