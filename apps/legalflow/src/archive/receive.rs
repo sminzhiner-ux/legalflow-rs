@@ -209,12 +209,17 @@ impl Intake<'_> {
             return Ok(i);
         }
         let receipt = Receipt::new(form, case, &self.root, &self.bytes)?;
-        if receipt.members().any(|m| !fits(&self.vault.path.join(m.original(case.id).path))) {
+        if receipt
+            .members()
+            .any(|m| !fits(&self.vault.path.join(m.original(case.id).path)))
+        {
             return Err(INDEX);
         }
         if self.catalog.receipts.iter().any(|r| {
-            r.pending() && r.case_id == case.id
-                && r.members().any(|old| receipt.members().any(|m| m.conflicts(old)))
+            r.pending()
+                && r.case_id == case.id
+                && r.members()
+                    .any(|old| receipt.members().any(|m| m.conflicts(old)))
         }) {
             return Err(AGAIN);
         }
@@ -240,7 +245,11 @@ impl Intake<'_> {
                 changed = true;
             }
         }
-        Ok(if changed { "recorded_file_changed" } else { "already_recorded" })
+        Ok(if changed {
+            "recorded_file_changed"
+        } else {
+            "already_recorded"
+        })
     }
 
     fn publish(&mut self, i: usize) -> Result<&'static str> {
@@ -286,7 +295,10 @@ impl Intake<'_> {
         let case = receipt.form.case(&self.catalog)?;
         let ids = receipt.verified(case, &self.root, &self.vault.path, &self.bytes)?;
         let receipt = &mut self.catalog.receipts[i];
-        for (member, id) in std::iter::once(&mut receipt.main).chain(&mut receipt.parts).zip(ids) {
+        for (member, id) in std::iter::once(&mut receipt.main)
+            .chain(&mut receipt.parts)
+            .zip(ids)
+        {
             member.document = Some(id);
         }
         self.commit()?;
@@ -352,13 +364,21 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
             .find(|(id, file)| Some(*id) == member.document && file.matches(input))
             .map(|(_, file)| file.path.clone())
     };
-    let related: Vec<_> = receipt.parts.iter().zip(&receipt.form.related).enumerate()
-        .map(|(i, (part, description))| serde_json::json!({
-            "description": description, "document": part.document,
-            "current": current(part, &work.bytes[i + 1]), "original": part.original(case.id)
-        })).collect();
+    let related: Vec<_> = receipt
+        .parts
+        .iter()
+        .zip(&receipt.form.related)
+        .enumerate()
+        .map(|(i, (part, description))| {
+            serde_json::json!({
+                "description": description, "document": part.document,
+                "current": current(part, &work.bytes[i + 1]), "original": part.original(case.id)
+            })
+        })
+        .collect();
     serde_json::to_vec_pretty(&serde_json::json!({
         "state": state, "receipt": receipt, "original": receipt.main.original(case.id),
         "current": current(&receipt.main, &work.bytes[0]), "related": related
-    })).map_err(|_| AGAIN)
+    }))
+    .map_err(|_| AGAIN)
 }

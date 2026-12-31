@@ -36,9 +36,10 @@ pub(super) struct Member {
 fn extension(name: &str) -> Result<&str> {
     let (_, ext) = name.rsplit_once('.').ok_or(FORM)?;
     match ext.to_ascii_lowercase().as_str() {
-        "pdf" | "doc" | "docx" | "odt" | "txt" | "rtf" | "xls" | "xlsx" | "ods" | "png"
-        | "tif" | "tiff" | "jpg" | "jpeg" | "xml" | "sig" | "eml" | "zip" | "p7s"
-        | "sgn" | "sign" => Ok(ext),
+        "pdf" | "doc" | "docx" | "odt" | "txt" | "rtf" | "xls" | "xlsx" | "ods" | "png" | "tif"
+        | "tiff" | "jpg" | "jpeg" | "xml" | "sig" | "eml" | "zip" | "p7s" | "sgn" | "sign" => {
+            Ok(ext)
+        }
         _ => Err(FORM),
     }
 }
@@ -46,7 +47,9 @@ fn extension(name: &str) -> Result<&str> {
 impl Form {
     fn entries(&self) -> impl Iterator<Item = (&str, &str, Option<NaiveDate>)> {
         std::iter::once((self.file.as_str(), self.title.as_str(), self.date)).chain(
-            self.related.iter().map(|p| (p.file.as_str(), p.title.as_str(), p.date)),
+            self.related
+                .iter()
+                .map(|p| (p.file.as_str(), p.title.as_str(), p.date)),
         )
     }
 
@@ -64,7 +67,9 @@ impl Form {
         for part in &self.related {
             let ext = extension(&part.file)?.to_ascii_lowercase();
             match part.role {
-                Role::Signature if !matches!(ext.as_str(), "sig" | "sgn" | "sign" | "p7s") => return Err(FORM),
+                Role::Signature if !matches!(ext.as_str(), "sig" | "sgn" | "sign" | "p7s") => {
+                    return Err(FORM);
+                }
                 Role::Xml if ext != "xml" => return Err(FORM),
                 _ => {}
             }
@@ -86,7 +91,12 @@ impl Form {
     }
 
     pub(super) fn read_all(
-        &self, root: &Path, vault: &Path, path: &Path, db: &Path, config: &Path,
+        &self,
+        root: &Path,
+        vault: &Path,
+        path: &Path,
+        db: &Path,
+        config: &Path,
     ) -> Result<Vec<Vec<u8>>> {
         let mut total = 0;
         let mut files = Vec::new();
@@ -136,11 +146,17 @@ impl Receipt {
             } else {
                 let day = date.map_or_else(|| "Без даты".to_owned(), |d| d.to_string());
                 let title = format!("{day} {title}");
-                let reserved = case.reserved().chain(members.iter().map(|m| m.placed.path.clone()));
+                let reserved = case
+                    .reserved()
+                    .chain(members.iter().map(|m| m.placed.path.clone()));
                 placement::free(root, &folder, &title, extension(name)?, bytes, reserved)
                     .map_err(|_| FORM)?
             };
-            members.push(Member { placed, reused, document: None });
+            members.push(Member {
+                placed,
+                reused,
+                document: None,
+            });
         }
         Ok(Self {
             form,
@@ -157,7 +173,10 @@ impl Receipt {
     pub(super) fn matches(&self, files: &[Vec<u8>]) -> bool {
         self.form.related.len() == self.parts.len()
             && self.parts.len() + 1 == files.len()
-            && self.members().zip(files).all(|(m, data)| m.placed.matches(data))
+            && self
+                .members()
+                .zip(files)
+                .all(|(m, data)| m.placed.matches(data))
     }
 
     pub(in crate::archive) fn pending(&self) -> bool {
@@ -176,7 +195,10 @@ impl Receipt {
         }
         let mut ids = Vec::new();
         for (member, bytes) in self.members().zip(data) {
-            let (id, file) = case.available().find(|(_, f)| f.path == member.placed.path).ok_or(MANUAL)?;
+            let (id, file) = case
+                .available()
+                .find(|(_, f)| f.path == member.placed.path)
+                .ok_or(MANUAL)?;
             if !placement::same(root, file, bytes).map_err(|_| MANUAL)?
                 || !placement::same(vault, &member.original(case.id), bytes).map_err(|_| MANUAL)?
             {

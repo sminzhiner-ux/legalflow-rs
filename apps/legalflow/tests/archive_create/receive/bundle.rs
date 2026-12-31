@@ -3,7 +3,8 @@ use super::{Practice, Value, archive, fs, json};
 fn package(p: &Practice) -> Value {
     let form: Value = serde_json::from_slice(include_bytes!(
         "../../../../../examples/archive/with-attachments.json"
-    )).unwrap();
+    ))
+    .unwrap();
     for (name, bytes) in [
         ("Скан 17.pdf", "main"),
         ("17.sig", "sig1"),
@@ -25,12 +26,17 @@ fn one_document_and_two_separate_sets_of_signatures() {
     assert_eq!(files.as_array().unwrap().len(), 4);
     assert_eq!(files[0]["description"]["for"], "Скан 17.pdf");
     assert_eq!(files[3]["description"]["for"], "Объём.pdf");
-    let first_sig = p.vault().join(files[0]["original"]["path"].as_str().unwrap());
+    let first_sig = p
+        .vault()
+        .join(files[0]["original"]["path"].as_str().unwrap());
     for (i, expected) in ["sig1", "xml", "attachment", "sig2"].iter().enumerate() {
         let path = files[i]["current"].as_str().unwrap();
         let original = files[i]["original"]["path"].as_str().unwrap();
         assert_eq!(fs::read(p.root.join(path)).unwrap(), expected.as_bytes());
-        assert_eq!(fs::read(p.vault().join(original)).unwrap(), expected.as_bytes());
+        assert_eq!(
+            fs::read(p.vault().join(original)).unwrap(),
+            expected.as_bytes()
+        );
     }
     assert_eq!(p.accepted(&form, "already_recorded")["related"], *files);
     fs::write(p.index.with_file_name("17.sig"), b"new").unwrap();
@@ -99,7 +105,9 @@ fn retry_on_the_last_signature_preserves_all_files_and_only_one_group() {
     fs::write(p.index.with_file_name("Скан 17.pdf"), b"previous").unwrap();
     let first = p.accepted(&super::example(), "recorded");
     let form = package(&p);
-    let folder = p.vault().join(format!("Дело {}", first["receipt"]["case_id"]));
+    let folder = p
+        .vault()
+        .join(format!("Дело {}", first["receipt"]["case_id"]));
     let blocker = folder.join(format!("{:x}", Sha256::digest(b"sig2")));
     fs::write(&blocker, b"unrelated").unwrap();
     p.stopped(&form);
@@ -120,7 +128,13 @@ fn retry_on_the_last_signature_preserves_all_files_and_only_one_group() {
     assert_eq!(retry["receipt"], complete["receipt"]);
     assert_eq!(retry["related"], complete["related"]);
     assert_eq!(p.success("status", None)["receipts_pending"], 0);
-    assert_eq!(p.success("sync", None)["receipts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        p.success("sync", None)["receipts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(fs::read_dir(working).unwrap().count(), 6);
     assert_eq!(fs::read_dir(folder).unwrap().count(), 6);
 }
@@ -163,7 +177,10 @@ fn a_signature_before_its_attachment_keeps_the_original_order_but_cycles_are_ref
     let accepted = p.accepted(&form, "recorded");
     let files = &accepted["related"];
     assert_eq!(files[2]["description"]["file"], "Объём.sig");
-    assert_eq!(files[2]["description"]["for"], files[3]["description"]["file"]);
+    assert_eq!(
+        files[2]["description"]["for"],
+        files[3]["description"]["file"]
+    );
     let again = p.accepted(&form, "already_recorded");
     assert_eq!(again["related"], *files);
 }
