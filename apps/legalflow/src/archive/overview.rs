@@ -1,8 +1,7 @@
 //! Личный снимок сверки. Не публикуем индекс, корень оригиналов и
 //! параметры подтверждения. Имена и описания встраиваем только как данные.
-use super::cards::Target;
 use super::history::{Catalog, in_package};
-use super::{links, reconcile};
+use super::{Target, links, reconcile};
 use legalflow_archive::placement;
 use legalflow_storage::archive::{self, Snapshot};
 use serde_json::json;

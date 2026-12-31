@@ -9,6 +9,8 @@ mod bundle;
 mod cards;
 #[path = "receive/folders.rs"]
 mod folders;
+#[path = "receive/inbox.rs"]
+mod inbox;
 #[path = "receive/links.rs"]
 mod links;
 #[path = "receive/opening.rs"]
