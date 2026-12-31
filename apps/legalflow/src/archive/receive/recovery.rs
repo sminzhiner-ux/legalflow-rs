@@ -23,22 +23,31 @@ struct Backup {
 
 impl Receipt {
     fn items<'a>(&'a self, catalog: &Catalog) -> Result<Vec<(&'a str, Original)>> {
-        let case = catalog.confirmed(self.case_id, &self.form.client).ok_or(INDEX)?;
+        let case = catalog
+            .confirmed(self.case_id, &self.form.client)
+            .ok_or(INDEX)?;
         if self.pending() {
             return Err(PENDING);
         }
-        if !case.code.as_ref().is_some_and(|c| inventory::key(c) == inventory::key(&self.form.case))
+        if !case
+            .code
+            .as_ref()
+            .is_some_and(|c| inventory::key(c) == inventory::key(&self.form.case))
             || self.form.related.len() != self.parts.len()
         {
             return Err(INDEX);
         }
         self.form.validate_files().map_err(|_| INDEX)?;
-        self.form.entries().zip(self.members()).map(|((name, _, _), part)| {
-            if !case.recorded(part.document.ok_or(INDEX)?, &part.placed) {
-                return Err(INDEX);
-            }
-            Ok((name, part.original(case.id)))
-        }).collect()
+        self.form
+            .entries()
+            .zip(self.members())
+            .map(|((name, _, _), part)| {
+                if !case.recorded(part.document.ok_or(INDEX)?, &part.placed) {
+                    return Err(INDEX);
+                }
+                Ok((name, part.original(case.id)))
+            })
+            .collect()
     }
 }
 
@@ -56,7 +65,13 @@ impl Backup {
         if catalog.receipts.is_empty() || catalog.receipts.iter().any(|r| !ids.insert(&r.form.id)) {
             return Err(INDEX);
         }
-        Ok(Self {index, snapshot, catalog, vault, registered})
+        Ok(Self {
+            index,
+            snapshot,
+            catalog,
+            vault,
+            registered,
+        })
     }
 
     fn current<T>(&self, action: impl FnOnce() -> T) -> Result<T> {
@@ -79,9 +94,9 @@ impl Backup {
             }
             for (name, file) in receipt.items(&self.catalog)? {
                 let key = (file.path.clone(), file.size);
-                let valid = checked.entry(key).or_insert_with(|| {
-                    placement::original(&self.vault.path, &file).is_ok()
-                });
+                let valid = checked
+                    .entry(key)
+                    .or_insert_with(|| placement::original(&self.vault.path, &file).is_ok());
                 if !*valid {
                     problems.push(json!({"receipt":receipt.form.id,"file":name}));
                 }
@@ -101,7 +116,8 @@ impl Backup {
         }
         let folder = self.index.with_file_name(to);
         let target = Location::open(&folder).map_err(|_| TARGET)?;
-        if target.path != folder || target.path.starts_with(&self.vault.path)
+        if target.path != folder
+            || target.path.starts_with(&self.vault.path)
             || self.vault.path.starts_with(&target.path)
         {
             return Err(TARGET);
@@ -123,7 +139,12 @@ impl Backup {
 
     fn recover(&self, id: &str, to: &str, one: Option<&str>) -> Result<(Value, bool)> {
         let target = self.separate_target(to)?;
-        let receipt = self.catalog.receipts.iter().find(|r| r.form.id == id).ok_or(ARGS)?;
+        let receipt = self
+            .catalog
+            .receipts
+            .iter()
+            .find(|r| r.form.id == id)
+            .ok_or(ARGS)?;
         let mut files = vec![];
         let mut total = 0;
         let mut report = vec![];
@@ -143,13 +164,18 @@ impl Backup {
         if files.is_empty() {
             return Err(ARGS);
         }
-        let existing = self.current(|| placement::extract(&target, &files))?.map_err(|_| TARGET)?;
-        Ok((json!({
-            "registered_location":self.registered, "receipt":id, "source":receipt.form.source,
-            "received":receipt.form.received, "client":receipt.form.client, "case":receipt.form.case,
-            "whole_receipt":files.len() == receipt.parts.len() + 1,
-            "files":report, "into":to, "matched":existing, "created":files.len() - existing
-        }), true))
+        let existing = self
+            .current(|| placement::extract(&target, &files))?
+            .map_err(|_| TARGET)?;
+        Ok((
+            json!({
+                "registered_location":self.registered, "receipt":id, "source":receipt.form.source,
+                "received":receipt.form.received, "client":receipt.form.client, "case":receipt.form.case,
+                "whole_receipt":files.len() == receipt.parts.len() + 1,
+                "files":report, "into":to, "matched":existing, "created":files.len() - existing
+            }),
+            true,
+        ))
     }
 }
 

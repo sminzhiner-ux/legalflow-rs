@@ -3,7 +3,11 @@ use super::{Command, Output, Practice, Value, fs, json};
 use std::path::Path;
 
 fn call(db: &Path, vault: &Path, extra: &[&str]) -> Output {
-    let action = if extra.is_empty() { "verify" } else { "recover" };
+    let action = if extra.is_empty() {
+        "verify"
+    } else {
+        "recover"
+    };
     Command::new(env!("CARGO_BIN_EXE_legalflow"))
         .args(["archive", action, "--db"])
         .arg(db)
@@ -29,7 +33,14 @@ fn stopped(out: Output) {
 }
 
 const FULL: &[&str] = &["--receipt", "П-1702", "--into", "Возврат", "--all"];
-const ONE: &[&str] = &["--receipt", "П-1702", "--into", "Возврат", "--file", "Скан 17.pdf"];
+const ONE: &[&str] = &[
+    "--receipt",
+    "П-1702",
+    "--into",
+    "Возврат",
+    "--file",
+    "Скан 17.pdf",
+];
 
 #[test]
 fn recover_after_changes_from_an_isolated_copy_without_source_or_working_tree() {
@@ -42,7 +53,10 @@ fn recover_after_changes_from_an_isolated_copy_without_source_or_working_tree() 
     let work = p.root.join(receipt["current"].as_str().unwrap());
     fs::write(&work, b"manual").unwrap();
     p.success("sync", None);
-    assert_eq!(report(call(&p.index, &p.vault(), &[]), true)["registered_location"], true);
+    assert_eq!(
+        report(call(&p.index, &p.vault(), &[]), true)["registered_location"],
+        true
+    );
 
     let copy = tempfile::tempdir().unwrap();
     let index = copy.path().join("Индекс");
@@ -99,7 +113,10 @@ fn a_damaged_last_signature_stops_the_group_before_publication() {
     let bad = report(call(&p.index, &vault, &[]), false);
     assert_eq!(bad["ok"], false);
     assert_eq!(bad["valid_files"], 4);
-    assert_eq!(bad["problems"], json!([{"receipt":"П-1702","file":"Объём.sig"}]));
+    assert_eq!(
+        bad["problems"],
+        json!([{"receipt":"П-1702","file":"Объём.sig"}])
+    );
     stopped(call(&p.index, &vault, FULL));
     assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
     report(call(&p.index, &vault, ONE), true);
@@ -129,7 +146,13 @@ fn keep_an_unrelated_file_and_refuse_linked_bytes_or_an_unsafe_destination() {
     stopped(full());
     fs::remove_file(alias).unwrap();
     report(call(&p.index, &vault, &[]), true);
-    for into in ["Оригиналы", "../Возврат", "Работа", "Работа/Северная линия", "Нет"] {
+    for into in [
+        "Оригиналы",
+        "../Возврат",
+        "Работа",
+        "Работа/Северная линия",
+        "Нет",
+    ] {
         let mut args = FULL.to_vec();
         args[3] = into;
         stopped(call(&p.index, &vault, &args));
@@ -150,7 +173,9 @@ fn an_unfinished_receipt_cannot_be_reported_as_verified() {
     p.accepted(&super::example(), "recorded");
     let vault = p.vault();
     let form = package(&p);
-    let last = vault.join("Дело 2").join(format!("{:x}", Sha256::digest(b"sig2")));
+    let last = vault
+        .join("Дело 2")
+        .join(format!("{:x}", Sha256::digest(b"sig2")));
     fs::write(&last, b"block").unwrap();
     p.stopped(&form);
     let report_before = report(call(&p.index, &vault, &[]), false);
@@ -207,7 +232,12 @@ fn do_not_label_the_contract_with_another_case_code_from_a_damaged_receipt() {
     super::archive::replace(&p.index, &old, &state).unwrap();
     fs::create_dir(p.index.with_file_name("Возврат")).unwrap();
     stopped(call(&p.index, &p.vault(), FULL));
-    assert_eq!(fs::read_dir(p.index.with_file_name("Возврат")).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_dir(p.index.with_file_name("Возврат"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[test]

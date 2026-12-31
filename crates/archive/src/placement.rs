@@ -185,7 +185,11 @@ fn publish_in(
     bytes: &[u8],
     temporary: Option<&Path>,
 ) -> io::Result<()> {
-    let name = file.path.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
+    let name = file
+        .path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(invalid)?;
     if !file.matches(bytes) || !allowed_name(name) || !fits(&base.join(&file.path)) {
         return Err(invalid());
     }
@@ -218,10 +222,7 @@ pub fn form_path(base: &Path, vault: &Path, path: &Path) -> io::Result<PathBuf> 
 
 /// В отдельной папке могут быть только уже извлечённые исходные
 /// экземпляры с теми же именами и байтами. Ничего не удаляем.
-pub fn extract(
-    target: &super::creation::Location,
-    files: &[(&str, Vec<u8>)],
-) -> io::Result<usize> {
+pub fn extract(target: &super::creation::Location, files: &[(&str, Vec<u8>)]) -> io::Result<usize> {
     let check = || -> io::Result<usize> {
         if super::creation::Location::open(&target.path)? != *target {
             return Err(invalid());
@@ -229,7 +230,10 @@ pub fn extract(
         let mut existing = 0;
         for entry in fs::read_dir(&target.path)? {
             let path = entry?.path();
-            let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(invalid)?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(invalid)?;
             let (_, bytes) = files.iter().find(|(n, _)| *n == name).ok_or_else(invalid)?;
             if read_single(&path, MAX)? != *bytes {
                 return Err(invalid());

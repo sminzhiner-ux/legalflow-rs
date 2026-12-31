@@ -85,11 +85,21 @@ impl Request {
     }
 
     fn resolve<'a>(&'a self, catalog: &'a Catalog) -> View<'a> {
-        let waiting = |state| View { decision: self, state, current: None };
-        if !catalog.confirmed(self.target_case, &self.client).is_some_and(available) {
+        let waiting = |state| View {
+            decision: self,
+            state,
+            current: None,
+        };
+        if !catalog
+            .confirmed(self.target_case, &self.client)
+            .is_some_and(available)
+        {
             return waiting("check_target");
         }
-        let Some(source) = catalog.confirmed(self.source_case, &self.client).filter(|c| available(c)) else {
+        let Some(source) = catalog
+            .confirmed(self.source_case, &self.client)
+            .filter(|c| available(c))
+        else {
             return waiting("check_source");
         };
         let Some((_, file)) = source.available().find(|(id, _)| *id == self.document) else {
@@ -151,8 +161,12 @@ fn apply(catalog: &mut Catalog, command: Request) -> Result<bool> {
         Action::Unlink if !exists => return Err("Связь не найдена. Сверьте список."),
         _ => {}
     }
-    catalog.confirmed(command.source_case, &command.client).ok_or(REQUEST)?;
-    catalog.confirmed(command.target_case, &command.client).ok_or(REQUEST)?;
+    catalog
+        .confirmed(command.source_case, &command.client)
+        .ok_or(REQUEST)?;
+    catalog
+        .confirmed(command.target_case, &command.client)
+        .ok_or(REQUEST)?;
     catalog.link_history.push(Change {
         at: reconcile::now(),
         decision: command,
