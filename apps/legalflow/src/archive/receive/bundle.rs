@@ -183,6 +183,12 @@ impl Receipt {
         self.members().any(|m| m.document.is_none())
     }
 
+    pub(in crate::archive) fn awaiting(&self, case: u64, file: &Original) -> bool {
+        self.case_id == case && self.pending() && self.members().any(|part| {
+            !part.reused && part.placed.path == file.path && part.placed.sha256 == file.sha256
+        })
+    }
+
     pub(super) fn verified(
         &self,
         case: &Case,
