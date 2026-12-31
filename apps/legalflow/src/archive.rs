@@ -1,0 +1,174 @@
+//! Опись для владельца. Кандидат из имени папки не означает
+//! подтверждения связи с производством или с записью в другой базе.
+use legalflow_archive::Original;
+use legalflow_archive::inventory::{self, Folder, key};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Client {
+    name: String,
+    cases: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scope {
+    clients: Vec<Client>,
+    exclude: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Listing {
+    case_folders: usize,
+    client_codes: usize,
+    cases: Vec<Candidate>,
+    unassigned: Vec<Original>,
+}
+
+#[derive(Serialize)]
+struct Candidate {
+    client: String,
+    path: String,
+    code: Option<String>,
+    duplicate_code: bool,
+    folders: Vec<String>,
+    files: Vec<Original>,
+}
+
+fn name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+fn code(path: &str) -> Option<String> {
+    let token = name(path).split_whitespace().next()?;
+    let (prefix, number) = token.split_once('-')?;
+    (!prefix.is_empty()
+        && prefix.chars().all(char::is_alphabetic)
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| token.to_owned())
+}
+
+fn package(path: &str) -> bool {
+    matches!(
+        key(name(path)).as_str(),
+        "комплекты отправлений" | "подачи" | "ознакомление с делом"
+    )
+}
+
+impl Candidate {
+    fn take(client: &str, folder: Folder, all: &mut Vec<Self>) {
+        let mut case = Self {
+            client: client.to_owned(),
+            code: code(&folder.path),
+            path: folder.path,
+            duplicate_code: false,
+            folders: vec![],
+            files: folder.files,
+        };
+        for child in folder.children {
+            case.section(child, false, all);
+        }
+        all.push(case);
+    }
+
+    fn section(&mut self, folder: Folder, in_package: bool, all: &mut Vec<Self>) {
+        if !in_package && code(&folder.path).is_some() {
+            Self::take(&self.client, folder, all);
+            return;
+        }
+        let keep = in_package || package(&folder.path);
+        self.folders.push(folder.path);
+        self.files.extend(folder.files);
+        for child in folder.children {
+            self.section(child, keep, all);
+        }
+    }
+
+    fn pair(&self) -> Option<(String, String)> {
+        Some((key(&self.client), key(self.code.as_ref()?)))
+    }
+
+    fn matches(&self, words: &[&str]) -> bool {
+        let title = format!("{} {}", self.client, name(&self.path));
+        if contains(&title, words) {
+            return true;
+        }
+        self.folders
+            .iter()
+            .map(String::as_str)
+            .chain(self.files.iter().filter_map(|f| f.path.to_str()))
+            .filter_map(|p| p.strip_prefix(&self.path))
+            .any(|p| contains(&format!("{title} {p}"), words))
+    }
+}
+
+fn contains(text: &str, words: &[&str]) -> bool {
+    let text = key(text);
+    words.iter().all(|word| text.contains(word))
+}
+
+fn scan(root: &Path, scope: Scope) -> Result<Listing> {
+    let mut areas = Vec::new();
+    for client in &scope.clients {
+        if client.name.trim().is_empty() || client.name.trim() != client.name {
+            return Err("Сверьте наименование клиента.".into());
+        }
+        areas.push(client.cases.as_str());
+    }
+    let trees = inventory::scan(root, &areas, &scope.exclude)?;
+    let mut cases = Vec::new();
+    let mut unassigned = Vec::new();
+    for (client, tree) in scope.clients.iter().zip(trees) {
+        unassigned.extend(tree.files);
+        for folder in tree.children {
+            Candidate::take(&client.name, folder, &mut cases);
+        }
+    }
+    cases.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut counts = BTreeMap::new();
+    for pair in cases.iter().filter_map(Candidate::pair) {
+        *counts.entry(pair).or_insert(0usize) += 1;
+    }
+    for case in &mut cases {
+        case.duplicate_code = case.pair().is_some_and(|k| counts[&k] > 1);
+    }
+    Ok(Listing {
+        case_folders: cases.len(),
+        client_codes: counts.len(),
+        cases,
+        unassigned,
+    })
+}
+
+pub fn run(args: &[OsString]) -> Result<Vec<u8>> {
+    let [action, root, scope, tail @ ..] = args else {
+        return Err("Проверьте команду.".into());
+    };
+    let query = match tail {
+        [] => None,
+        [flag, value] if flag == "--find" => value.to_str().filter(|v| !v.trim().is_empty()),
+        _ => return Err("Проверьте параметры поиска.".into()),
+    };
+    if action != "scan" || (!tail.is_empty() && query.is_none()) {
+        return Err("Проверьте запрос.".into());
+    }
+    let config = inventory::settings(root.as_ref(), scope.as_ref())?;
+    let settings = serde_json::from_slice(config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config))?;
+    let mut listing = scan(root.as_ref(), settings)?;
+    if let Some(text) = query {
+        let normalized = key(text);
+        let words: Vec<_> = normalized.split_whitespace().collect();
+        listing.cases.retain(|c| c.matches(&words));
+        listing
+            .unassigned
+            .retain(|f| f.path.to_str().is_some_and(|p| contains(p, &words)));
+    }
+    Ok(serde_json::to_vec_pretty(&listing)?)
+}

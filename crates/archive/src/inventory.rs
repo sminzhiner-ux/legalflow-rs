@@ -1,0 +1,226 @@
+//! Просмотр явно разрешённых разделов. Никакой записи в исходное дерево.
+use crate::{Original, directory, invalid};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
+
+pub struct Folder {
+    pub path: String,
+    pub files: Vec<Original>,
+    pub children: Vec<Folder>,
+}
+
+pub fn key(text: &str) -> String {
+    text.nfc().collect::<String>().to_lowercase()
+}
+
+fn hidden(name: &str) -> bool {
+    let name = key(name).replace('ё', "е");
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = name.trim_start_matches(|c: char| c.is_ascii_digit() || " .-_".contains(c));
+    name.starts_with("договоры и расчеты ") || matches!(
+        name,
+        "договоры и расчеты"
+            | "закрыто"
+            | "закрытые"
+            | "личное"
+            | "личные"
+            | "резервные копии"
+            | "архив"
+            | "@eadir"
+            | "#recycle"
+    )
+}
+
+fn component(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['.', ' '])
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['\\', '/', ':'])
+        && !name.chars().any(char::is_control)
+}
+
+fn checked(text: &str) -> io::Result<String> {
+    if !text.split('/').all(component) {
+        return Err(invalid());
+    }
+    Ok(key(text))
+}
+
+fn plain(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Включая точки соединения каталогов.
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.is_file() && meta.nlink() != 1 {
+            return false;
+        }
+    }
+    meta.is_dir() || meta.is_file()
+}
+
+/// Проверяем каждый компонент до перехода в него. Абсолютный путь
+/// после canonicalize отличается от входа, в частности на Windows.
+pub fn root(path: &Path) -> io::Result<PathBuf> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(invalid());
+    }
+    for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let meta = part.symlink_metadata()?;
+        if !meta.is_dir() || !plain(&meta) {
+            return Err(invalid());
+        }
+    }
+    path.canonicalize()
+}
+
+pub fn settings(base: &Path, file: &Path) -> io::Result<Vec<u8>> {
+    let base = root(base)?;
+    let path = std::path::absolute(file)?;
+    let parent = root(path.parent().ok_or_else(invalid)?)?;
+    let path = parent.join(path.file_name().ok_or_else(invalid)?);
+    let info = path.symlink_metadata()?;
+    if base.parent().is_none()
+        || path.starts_with(base)
+        || !info.is_file()
+        || !plain(&info)
+        || path.canonicalize()? != path
+        || info.len() > 1_048_576
+    {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    File::open(&path)?.take(info.len() + 1).read_to_end(&mut bytes)?;
+    unchanged(&info, &path.symlink_metadata()?)?;
+    if bytes.len() as u64 != info.len() {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+fn unchanged(before: &Metadata, after: &Metadata) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return Err(invalid());
+        }
+    }
+    if !plain(after) || before.len() != after.len() || before.modified()? != after.modified()? {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn describe(path: &Path, relative: &str, before: &Metadata) -> io::Result<Original> {
+    if !before.is_file() || !plain(before) || path.canonicalize()? != path {
+        return Err(invalid());
+    }
+    let file = File::open(path)?;
+    unchanged(before, &file.metadata()?)?;
+    let mut hash = Sha256::new();
+    let mut input = (&file).take(before.len().saturating_add(1));
+    let size = io::copy(&mut input, &mut hash)?;
+    unchanged(before, &file.metadata()?)?;
+    unchanged(before, &path.symlink_metadata()?)?;
+    if size != before.len() {
+        return Err(invalid());
+    }
+    Ok(Original {
+        path: relative.into(),
+        size,
+        sha256: format!("{:x}", hash.finalize()),
+    })
+}
+
+fn inspect(
+    base: &Path,
+    relative: &str,
+    excluded: &BTreeSet<String>,
+    depth: usize,
+) -> io::Result<Folder> {
+    let path = base.join(relative);
+    let before = path.symlink_metadata()?;
+    if depth > 64 || !plain(&before) {
+        return Err(invalid());
+    }
+    directory(&path)?;
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&path)? {
+        let name = entry?.file_name().into_string().map_err(|_| invalid())?;
+        if name.starts_with('.') || name.starts_with("~$") || hidden(&name) {
+            continue;
+        }
+        let child = format!("{relative}/{name}");
+        if excluded.contains(&key(&child)) {
+            continue;
+        }
+        if !component(&name) {
+            return Err(invalid());
+        }
+        names.push(child);
+    }
+    names.sort();
+    let mut folder = Folder {
+        path: relative.to_owned(),
+        files: vec![],
+        children: vec![],
+    };
+    for child in names {
+        let target = base.join(&child);
+        let info = target.symlink_metadata()?;
+        if info.is_dir() {
+            folder.children.push(inspect(base, &child, excluded, depth + 1)?);
+        } else {
+            folder.files.push(describe(&target, &child, &info)?);
+        }
+    }
+    unchanged(&before, &path.symlink_metadata()?)?;
+    Ok(folder)
+}
+
+pub fn scan(base: &Path, areas: &[&str], exclude: &[String]) -> io::Result<Vec<Folder>> {
+    let base = root(base)?;
+    let mut selected = Vec::new();
+    for area in areas {
+        let area_key = PathBuf::from(checked(area)?);
+        if area.split('/').any(|s| hidden(s) || s.starts_with("~$"))
+            || selected.iter().any(|p: &PathBuf| {
+                p.starts_with(&area_key) || area_key.starts_with(p)
+            })
+        {
+            return Err(invalid());
+        }
+        let path = base.join(area);
+        if root(&path)? != path {
+            return Err(invalid());
+        }
+        selected.push(area_key);
+    }
+    let mut excluded = BTreeSet::new();
+    for path in exclude {
+        let id = checked(path)?;
+        let child = Path::new(&id);
+        if !selected.iter().any(|p| child.starts_with(p) && child != p) {
+            return Err(invalid());
+        }
+        excluded.insert(id);
+    }
+    if selected.is_empty() {
+        return Err(invalid());
+    }
+    areas
+        .iter()
+        .map(|s| inspect(&base, s, &excluded, 0))
+        .collect()
+}

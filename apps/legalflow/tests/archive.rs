@@ -1,0 +1,134 @@
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn scan(root: &Path, config: &Value, args: &[&str]) -> Output {
+    let settings = root.with_file_name("scope.json");
+    fs::write(&settings, config.to_string()).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_legalflow"))
+        .args(["archive", "scan"])
+        .arg(root)
+        .arg(settings)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn result(output: Output) -> Value {
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("Скрыто"));
+    serde_json::from_str(&text).unwrap()
+}
+
+fn scope() -> Value {
+    json!({
+        "clients": [
+            {"name":"Северная линия","cases":"Линия/Дела"},
+            {"name":"Маяк","cases":"Маяк/Дела"}
+        ],
+        "exclude":["Линия/Дела/Отложено"]
+    })
+}
+
+fn put(root: &Path, path: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, b"abc").unwrap();
+}
+
+#[test]
+fn two_contracts_and_nested_dispute_are_visible_without_moving_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let case = "Линия/Дела/Д-001 Северный причал - Долг по поставке - Договор № 17";
+    let second = "Линия/Дела/Д-002 Северный причал - Долг по поставке - Договор № 42";
+    let file = format!("{case}/01 Материалы дела/Договор.pdf");
+    put(&root, &file);
+    put(&root, &format!("{case}/Д-003 Расходы/Счёт.pdf"));
+    put(&root, &format!("{second}/Карточка дела.md"));
+    put(&root, &format!("{second}/Комплекты отправлений/Д-005 Иск/00 Иск.pdf"));
+    put(&root, "Линия/Дела/Д-001 Другой спор/Отзыв.docx");
+    put(&root, "Линия/Дела/Без кода/Опись.xlsx");
+    put(&root, "Линия/Дела/Проверить.pdf");
+    put(&root, "Маяк/Дела/Д-001 Претензия/Ответ.pdf");
+    put(&root, "Линия/Дела/Отложено/Скрыто.pdf");
+    put(&root, "Линия/Дела/Договоры и расчеты/Скрыто.pdf");
+    put(&root, "Линия/Вне раздела/Скрыто.pdf");
+    put(&root, &format!("{case}/Договоры и расчёты/Скрыто.pdf"));
+
+    let full = result(scan(&root, &scope(), &[]));
+    assert_eq!(full["case_folders"], 6);
+    assert_eq!(full["client_codes"], 4);
+    assert_eq!(full["unassigned"].as_array().unwrap().len(), 1);
+    let cases = full["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 6);
+    let get = |path: &str| cases.iter().find(|c| c["path"] == path).unwrap();
+    assert_eq!(get(case)["duplicate_code"], true);
+    assert_eq!(get("Линия/Дела/Д-001 Другой спор")["duplicate_code"], true);
+    assert_eq!(get("Маяк/Дела/Д-001 Претензия")["duplicate_code"], false);
+    assert!(get("Линия/Дела/Без кода")["code"].is_null());
+    assert_eq!(get(case)["files"].as_array().unwrap().len(), 1);
+    let contract = &get(case)["files"][0];
+    assert_eq!(contract["path"], file);
+    assert_eq!(contract["size"], 3);
+    assert_eq!(
+        contract["sha256"],
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(get(second)["files"].as_array().unwrap().len(), 2);
+    assert_eq!(get(&format!("{case}/Д-003 Расходы"))["code"], "Д-003");
+    let query = ["--find", "ПРИЧАЛ долг поставке Северный"];
+    let found = result(scan(&root, &scope(), &query));
+    assert_eq!(found["cases"].as_array().unwrap().len(), 2);
+    assert_eq!(found["unassigned"], json!([]));
+    assert_eq!(result(scan(&root, &scope(), &[])), full);
+    assert_eq!(fs::read(root.join(file)).unwrap(), b"abc");
+    assert_eq!(fs::read_dir(root.join(case)).unwrap().count(), 3);
+}
+
+fn refused(output: Output) {
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8(output.stderr).unwrap().contains("Скрыто"));
+}
+
+#[test]
+fn partial_or_ambiguous_scope_cannot_produce_an_inventory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    put(&root, "Линия/Дела/Д-001 Скрыто/Оригинал.txt");
+    refused(scan(&root, &scope(), &[]));
+    put(&root, "Маяк/Дела/Д-001 Претензия/Ответ.pdf");
+    for path in ["", ".", "../Линия", "/Линия", "Линия", "Линия/Дела", "Линия\\Дела"] {
+        let mut config = scope();
+        config["clients"][1]["cases"] = json!(path);
+        refused(scan(&root, &config, &[]));
+    }
+    let mut config = scope();
+    config["exceptions"] = json!(["Линия/Дела"]);
+    refused(scan(&root, &config, &[]));
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_special_files_do_not_expand_the_selected_scope() {
+    use std::os::unix::fs::symlink;
+    use std::os::unix::net::UnixListener;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("A");
+    put(&root, "Линия/Дела/Д-001/Оригинал.txt");
+    put(&root, "Маяк/Дела/Д-002/Отзыв.pdf");
+    let alias = root.join("Маяк/Дела/Скрыто");
+    symlink(temp.path(), &alias).unwrap();
+    refused(scan(&root, &scope(), &[]));
+    fs::remove_file(&alias).unwrap();
+    fs::hard_link(root.join("Маяк/Дела/Д-002/Отзыв.pdf"), &alias).unwrap();
+    refused(scan(&root, &scope(), &[]));
+    fs::remove_file(&alias).unwrap();
+    let _socket = UnixListener::bind(&alias).unwrap();
+    refused(scan(&root, &scope(), &[]));
+}
