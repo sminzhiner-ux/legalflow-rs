@@ -70,6 +70,26 @@ with sqlite3.connect("file:/state/db?mode=rw", uri=True) as db:
     db.execute("UPDATE telegram SET state=?", (json.dumps(chat),))'
 if check_day "$fault" 2>"$RUNNER_TEMP/button.err"; then exit 1; fi
 grep -Fq "Сверьте выдачу по кнопке" "$RUNNER_TEMP/button.err"
+# В отдельной копии оставляем три подтверждения, но последнее относим
+# к первому переносу. В итоге за 30 января две выдачи, за 31 января ни одной.
+fault="$root/duplicate-file"
+sudo cp -a "${eighth%/*}" "$fault"
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user 65532:65532 -v "$fault/state:/state" --entrypoint /usr/local/bin/python3 \
+    "legalflow-study-service:$GITHUB_SHA" -I -B -c '
+import sqlite3
+with sqlite3.connect("file:/state/db?mode=rw", uri=True) as db:
+    accepted = "SELECT f.id,f.attempt,a.calendar_label FROM file_calls f JOIN attempts a ON a.id=f.attempt WHERE f.outcome=? ORDER BY f.id"
+    _, previous, last = db.execute(accepted, ("accepted",))
+    assert previous[2].startswith("30.01.2030 11:00") and last[2].startswith("31.01.2030 14:30")
+    db.execute("UPDATE file_calls SET attempt=? WHERE id=?", (previous[1], last[0]))
+    _, second, third = db.execute(accepted, ("accepted",))
+    assert second[1] == third[1]'
+if check_day "$fault" 2>"$RUNNER_TEMP/duplicate.err"; then
+    echo "Сверка пропустила две выдачи на 30 января и пропуск файла за 31 января."
+    exit 1
+fi
+grep -Fq "Сверьте автоматические отправки" "$RUNNER_TEMP/duplicate.err"
 # Восстановленное дело доступно без исходной базы, папки дела, ящика и самих копий.
 for dir in state archive inbox mail pages config copies; do sudo mv "$data/$dir" "$root/$dir"; done
 manage inspect-week
