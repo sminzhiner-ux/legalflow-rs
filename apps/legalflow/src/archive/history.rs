@@ -12,6 +12,10 @@ pub(super) struct Catalog {
     pub checked: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed: Option<super::initialize::Managed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub originals: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<super::receive::Receipt>,
     next: u64,
     areas: Vec<Area>,
     pub cases: Vec<Case>,
@@ -21,14 +25,14 @@ pub(super) struct Catalog {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Case {
-    id: u64,
-    client: String,
-    path: String,
-    code: Option<String>,
-    duplicate_code: bool,
+    pub id: u64,
+    pub client: String,
+    pub path: String,
+    pub code: Option<String>,
+    pub duplicate_code: bool,
     previous_paths: Vec<String>,
-    missing_since: Option<String>,
-    folders: Vec<String>,
+    pub missing_since: Option<String>,
+    pub folders: Vec<String>,
     files: Vec<Document>,
 }
 
@@ -109,14 +113,38 @@ fn signatures<'a>(
     files: impl Iterator<Item = &'a Original>,
 ) -> BTreeMap<(u64, String), Vec<PathBuf>> {
     let mut table = BTreeMap::new();
-    for file in files {
+    for file in files.filter(|f| !in_package(&f.path)) {
         let paths: &mut Vec<_> = table.entry((file.size, file.sha256.clone())).or_default();
         paths.push(file.path.clone());
     }
     table
 }
 
+fn current_path(path: &Path, old: &str, earlier: &[String], now: &str) -> PathBuf {
+    std::iter::once(old)
+        .chain(earlier.iter().rev().map(String::as_str))
+        .find_map(|base| path.strip_prefix(base).ok())
+        .map(|suffix| Path::new(now).join(suffix))
+        .unwrap_or_else(|| path.to_owned())
+}
+
 impl Case {
+    pub fn reserved(&self) -> impl Iterator<Item = PathBuf> {
+        self.files.iter().flat_map(|d| {
+            d.history
+                .iter()
+                .chain(std::iter::once(&d.current))
+                .map(|v| current_path(&v.file.path, &self.path, &self.previous_paths, &self.path))
+        })
+    }
+
+    pub fn available(&self) -> impl Iterator<Item = (u64, &Original)> {
+        self.files.iter().filter_map(|d| {
+            let file = &d.current.file;
+            (d.current.kind != Kind::Missing && !in_package(&file.path)).then_some((d.id, file))
+        })
+    }
+
     fn new(next: &mut u64, entry: &Candidate) -> Self {
         Self {
             id: id(next),
@@ -149,12 +177,7 @@ impl Case {
         let mut absent = Vec::new();
         for doc in &mut self.files {
             let file = &doc.current.file;
-            let suffix = std::iter::once(&old)
-                .chain(self.previous_paths.iter().rev())
-                .find_map(|base| file.path.strip_prefix(base).ok());
-            let path = suffix
-                .map(|p| Path::new(&self.path).join(p))
-                .unwrap_or_else(|| file.path.clone());
+            let path = current_path(&file.path, &old, &self.previous_paths, &self.path);
             if let Some(found) = fresh.remove(&path) {
                 doc.seen(at, found);
             } else {
@@ -163,13 +186,15 @@ impl Case {
         }
         for doc in absent {
             let file = &doc.current.file;
+            if in_package(&file.path) {
+                doc.absent(at);
+                continue;
+            }
             let sig = (file.size, file.sha256.clone());
             let matches = after.get(&sig).map(Vec::as_slice).unwrap_or_default();
             if let [single] = matches
                 && before[&sig].len() == 1
                 && doc.candidates == 0
-                && !in_package(&file.path)
-                && !in_package(single)
                 && let Some(found) = fresh.remove(single)
             {
                 doc.seen(at, found);
@@ -248,6 +273,8 @@ impl Catalog {
             scope,
             checked: String::new(),
             managed: None,
+            originals: None,
+            receipts: vec![],
             next: 1,
             areas: vec![],
             cases: vec![],
@@ -259,6 +286,7 @@ impl Catalog {
         let files = self.cases.iter().flat_map(|c| &c.files);
         serde_json::json!({
             "revision": revision,
+            "receipts_pending": self.receipts.iter().filter(|r| r.document.is_none()).count(),
             "checked": self.checked,
             "present_cases": self.cases.iter().filter(|c| c.missing_since.is_none()).count(),
             "missing_cases": self.cases.iter().filter(|c| c.missing_since.is_some()).count(),

@@ -2,6 +2,7 @@
 //! подтверждения связи с производством или с записью в другой базе.
 mod history;
 mod initialize;
+mod receive;
 mod reconcile;
 
 use legalflow_archive::Original;
@@ -79,10 +80,12 @@ fn client_code(client: &str, code: Option<&str>) -> Option<(String, String)> {
 }
 
 fn package(path: &str) -> bool {
+    let label = inventory::section_name(name(path)).replace(['–', '—'], "-");
     matches!(
-        inventory::section_name(name(path)).as_str(),
+        label.as_str(),
         "комплекты отправлений" | "подачи" | "ознакомление с делом" | "осмотр объекта"
-    )
+    ) || (code(path).is_none()
+        && (label.ends_with(" - для подачи в суд") || label.ends_with(" - подача в суд")))
 }
 
 impl Candidate {
@@ -212,6 +215,9 @@ fn settings(root: &Path, source: &Path) -> Result<Scope> {
 }
 
 pub fn run(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
+    if matches!(args.first(), Some(a) if a == "receive") {
+        return receive::run(args);
+    }
     if matches!(args.first(), Some(a) if a == "plan" || a == "create") {
         return initialize::run(args);
     }

@@ -161,6 +161,7 @@ fn main() -> ExitCode {
             println!("  archive scan КОРЕНЬ ОБЛАСТЬ.json [--find СЛОВА]  Прочитать архив дел");
             println!("  archive plan КОРЕНЬ ДЕЛА.json --db ИНДЕКС   Проверить будущие пути");
             println!("  archive create КОРЕНЬ ДЕЛА.json --db ИНДЕКС --approve КОД   Создать");
+            println!("  archive receive КОРЕНЬ ДЕЛА.json --db ИНДЕКС --originals ПАПКА БЛАНК.json");
             println!("  archive attach КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС  Сохранить первую опись");
             println!("  archive sync КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС    Сверить изменения");
             println!("  archive status --db ИНДЕКС   Узнать время последней успешной сверки");
