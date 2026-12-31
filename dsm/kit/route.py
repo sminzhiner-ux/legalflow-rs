@@ -14,6 +14,7 @@ from demo_telegram import key, telegram
 
 TICKET = STATE / "calendar-version"
 BUTTON = STATE / "before-cancellation"
+POSITION = STATE / "next-update"
 CARD = "/lf40 Д-011/2030"
 MSK = timezone(timedelta(hours=3))
 
@@ -124,10 +125,12 @@ def phase(chat, day, step):
         notice, files = delivery(chat, at("12:00"))
         assert "отменено" in notice["text"].lower() and "31.01.2030 14:30" in notice["text"]
         assert not files
-    elif step == "repeat":
+    elif step == "button":
         note = reply(BUTTON.read_text(), "10:00")
         assert "Заседание отменено" in note["text"] and "прежнюю запись в календаре" in note["text"]
-        card = reply(CARD, "10:01")
+    elif step == "repeat":
+        assert not chat.tick(BUTTON.read_text(), at=at("10:01")) and not chat.files
+        card = reply(CARD, "10:02")
         assert "Дело на контроле" in card["text"] and "В календарь ·" not in str(card)
         checked("12:00")
     elif step == "finish":
@@ -144,7 +147,9 @@ def phase(chat, day, step):
 
 def run(day, step):
     with telegram() as chat, model(port=16432) as ai:
-        offset = 0 if step == "open" else info()["чат"]["позиция"]
+        # Позицию следующего обновления определяет имитатор по уже выданным
+        # командам, независимо от того, что служба прочитала из базы.
+        offset = 0 if step == "open" else int(POSITION.read_text())
         chat.base = max(0, offset - 1)
         chat.last_id = 100 * chat.base
         ai.produce = lambda task: answer(task, "empty") if "pages" in task else calendar(task)
@@ -156,8 +161,10 @@ def run(day, step):
         assert chat.offsets[0] == offset
         state = info()
         assert not state["неизвестная_доставка"]
-        assert state["чат"] == {"имитация": True, "позиция": chat.base + len(chat.updates) + 1,
+        expected = chat.base + len(chat.updates) + 1
+        assert state["чат"] == {"имитация": True, "позиция": expected,
                                 "обработка": False, "ожидают": 0, "без_подтверждения": False}
+        POSITION.write_text(str(expected))
         assert len(ai.calls) == {"open": 1, "move": 2, "later": 1}.get(step, 0)
         if step == "finish":
             assert report(EXE, STATE)["обращений"] == 4

@@ -132,7 +132,7 @@ connection() {
     case "$mode" in chat|together) ;; *) fail "Проверьте привязку установки." ;; esac
 }
 fresh_storage() {
-    for folder in state archive mail copies notice; do
+    for folder in state archive mail copies notice "$@"; do
         contents=$(ls -A "../data/$folder")
         test -z "$contents" || fail "Для первого запуска нужны чистые каталоги службы и копий."
     done
@@ -285,9 +285,10 @@ case "$action" in
         fi
         ;;
     route)
-        test -f ../data/ready && test ! -e ../data/connection && mkdir ../data/reserved ||
+        test -f ../data/ready && test ! -e ../data/connection && test ! -e ../data/reserved ||
             fail "Для имитации недели нужна отдельная новая установка."
-        fresh_storage
+        fresh_storage $tests access ai
+        mkdir ../data/reserved
         trap stop_after_error EXIT
         # Нет дополнений для внешней сети. Доступны только учебные ответы.
         trial() {
@@ -346,6 +347,7 @@ print(status["id"])' "$day" "$1"
         trial cancel
         morning 22
         seventh=$copy
+        trial button
         inject copy
         trial repeat
         morning 23

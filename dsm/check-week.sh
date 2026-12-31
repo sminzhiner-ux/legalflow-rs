@@ -22,6 +22,11 @@ sudo mkdir -m 700 "$root"
 sudo cp -a "$RUNNER_TEMP/trial-move/release" "$root/release"
 manage() { sudo sh "$root/release/manage.sh" "$sum" "$@"; }
 manage init
+# Даже до первого запуска нельзя занять установку, подготовленную к подключению.
+sudo touch "$data/access/marker"
+if manage route; then exit 1; fi
+sudo test ! -e "$data/reserved"
+sudo mv "$data/access/marker" "$root/marker"
 manage route
 if manage route; then exit 1; fi
 if manage inspect; then exit 1; fi
