@@ -474,3 +474,55 @@ fn sync_must_not_silently_discard_metadata_from_a_newer_version() {
         assert_eq!(archive::load(&db).unwrap().state, changed);
     }
 }
+
+#[test]
+fn personal_overview_refreshes_without_changing_the_index_or_originals() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let db = temp.path().join("Индекс");
+    let first = root.join("Линия/Дела/Д-001 Иск/Отзыв.pdf");
+    let second = first.with_file_name("Пояснения № 1.pdf");
+    put(&root, "Линия/Дела/Д-001 Иск/Отзыв.pdf");
+    put(&root, "Линия/Дела/Договоры и расчёты/Скрыто.pdf");
+    put(&root, "Линия/Дела/Отложено/Скрыто.pdf");
+    put(&root, "Маяк/Дела/Д-001 Иск/Мнение.pdf");
+    put(&root, "Маяк/Дела/Заметки.txt");
+    let mut config = restricted();
+    config["clients"][1]["name"] = json!("Маяк </script><img src=x>");
+    result(update(&root, &config, "attach", &db));
+    let before = fs::read(&db).unwrap();
+    fs::rename(&first, &second).unwrap();
+    let overview = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_legalflow"))
+            .args(["archive", "overview"])
+            .arg(&root)
+            .arg(root.with_file_name("scope.json"))
+            .arg("--db")
+            .arg(&db)
+            .args(["--out", name])
+            .output()
+            .unwrap()
+    };
+
+    let page = "Опись.html";
+    assert_eq!(result(overview(page))["report"], page);
+    let html = fs::read_to_string(temp.path().join(page)).unwrap();
+    for title in ["Пояснения № 1.pdf", "Отзыв.pdf", "Мнение.pdf", "Заметки.txt"] {
+        assert!(html.contains(title));
+    }
+    assert!(html.contains(r"\u003c/script>"));
+    assert!(!html.contains("<img"));
+    assert!(!html.contains("Скрыто"));
+    assert!(!html.contains("{{snapshot}}"));
+    for name in [page, "опись.html", "Опись.txt", "../Вне.html", "Работа/Внутри.html"] {
+        refused(overview(name));
+    }
+    assert_eq!(fs::read_to_string(temp.path().join(page)).unwrap(), html);
+    assert_eq!(fs::read(&second).unwrap(), b"abc");
+    assert!(!first.exists());
+    assert!(!root.join("Внутри.html").exists());
+    fs::rename(root.join("Маяк"), root.join("Отключено")).unwrap();
+    refused(overview("Новый.html"));
+    assert!(!temp.path().join("Новый.html").exists());
+    assert_eq!(fs::read(db).unwrap(), before);
+}

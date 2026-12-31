@@ -166,6 +166,7 @@ fn main() -> ExitCode {
             println!("  archive attach КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС  Сохранить первую опись");
             println!("  archive sync КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС    Сверить изменения");
             println!("  archive status --db ИНДЕКС   Узнать время последней успешной сверки");
+            println!("  archive overview КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС --out Обзор.html");
             println!("  trial-originals --db БАЗА --case-dir ПАПКА  Проверить копию актов");
             println!(
                 "  service-info --db БАЗА  Пауза КАД, позиция чата, очередь и спорные передачи"
