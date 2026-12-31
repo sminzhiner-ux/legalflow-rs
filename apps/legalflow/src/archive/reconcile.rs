@@ -90,11 +90,13 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     } else if catalog.scope != bound {
         return Err(SCOPE);
     }
+    catalog.before_scan(root)?;
     let listing = scan(root, scope).map_err(|_| READ)?;
     if bound != identity(root, &selection()?)? {
         return Err(SCOPE);
     }
     catalog.refresh(listing, now()).map_err(|_| INDEX)?;
+    catalog.check_folders(root)?;
     let output = serde_json::to_vec_pretty(&Report {
         revision,
         catalog: &catalog,

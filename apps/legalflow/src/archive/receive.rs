@@ -179,10 +179,12 @@ impl Intake<'_> {
         if reconcile::identity(&self.root, &scope)? != self.catalog.scope {
             return Err(INDEX);
         }
+        self.catalog.before_scan(&self.root)?;
         let listing = scan(&self.root, scope).map_err(|_| CASE)?;
         self.catalog
             .refresh(listing, reconcile::now())
-            .map_err(|_| INDEX)
+            .map_err(|_| INDEX)?;
+        self.catalog.check_folders(&self.root)
     }
 
     fn commit(&mut self) -> Result<()> {
@@ -254,6 +256,7 @@ impl Intake<'_> {
 
     fn publish(&mut self, i: usize) -> Result<&'static str> {
         self.verify()?;
+        self.catalog.check_folders(&self.root)?;
         let receipt = &self.catalog.receipts[i];
         let case = receipt.form.case(&self.catalog)?;
         if !receipt.pending() {
