@@ -212,6 +212,26 @@ fn third_card_pauses_eleven_across_restart_until_explicit_recheck() {
     service.stop();
 }
 
+fn check_queue(root: &Path, text: bool, files: usize, uncertain: bool) {
+    let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
+        .args(["service-info", "--db"])
+        .arg(root.join("db"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let info: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        info,
+        json!({
+            "пауза_кад":null, "чат":null, "неизвестная_доставка":uncertain,
+            "автоматическая_доставка":{
+                "есть_задания_на_текст":text,
+                "файлы_заседаний":files, "файлы_поручений":0
+            }
+        })
+    );
+}
+
 #[test]
 fn delivery_retry_respects_current_rights_and_an_unknown_result_is_final() {
     for reply in ["rejected", "text_lost", "file_rejected"] {
@@ -226,6 +246,15 @@ fn delivery_retry_respects_current_rights_and_an_unknown_result_is_final() {
             first["cases"][0]["plan"][0]["start"],
             "2030-01-30T08:00:00Z"
         );
+        let pending = || {
+            check_queue(
+                root,
+                reply == "rejected",
+                usize::from(reply == "file_rejected"),
+                reply == "text_lost",
+            );
+        };
+        pending();
         input["reply"] = json!("accepted");
         fs::write(root.join("source"), input.to_string()).unwrap();
         let mut db = legalflow_storage::Store::open(&root.join("db")).unwrap();
@@ -239,6 +268,7 @@ fn delivery_retry_respects_current_rights_and_an_unknown_result_is_final() {
         policy(&mut db, false);
         let denied = service.at("2030-01-15T12:01:00Z");
         assert!(denied["cases"].is_null() && denied["received"].is_null());
+        pending();
         policy(&mut db, true);
         let retry = service.at("2030-01-15T12:02:00Z");
         let messages = retry["received"].as_array().unwrap();
@@ -251,6 +281,7 @@ fn delivery_retry_respects_current_rights_and_an_unknown_result_is_final() {
         }
         assert_eq!(service.at("2030-01-15T12:03:00Z")["received"], json!([]));
         service.stop();
+        check_queue(root, false, 0, reply == "text_lost");
     }
 }
 

@@ -30,6 +30,9 @@ def week_state(one, chat, case, receipts, letters):
     assert info["пауза_кад"] is None and not info["неизвестная_доставка"]
     assert info["чат"]["позиция"] > 0 and not info["чат"]["обработка"]
     assert not info["чат"]["без_подтверждения"] and not info["чат"]["ожидают"]
+    assert info["автоматическая_доставка"] == {
+        "есть_задания_на_текст": False, "файлы_заседаний": 0, "файлы_поручений": 0,
+    }
     assert one("SELECT count(*) FROM notices WHERE pending=1") == 0
     assert one("SELECT count(*) FROM pending") == 0
     assert case["mode"] == "monitor" and case["profile"]["number"] == "Д-011/2030"

@@ -1,6 +1,7 @@
 //! В транзакции приёма остаются только задания. Сводку и отдельные
 //! уведомления собираем по свежей карточке, в том числе после перезапуска.
 use super::{Action, Case, Receipt, Request, Result, orders};
+use crate::notifications::outstanding_file;
 use crate::notifications::{Chat, Context, Part, Sender, attempt_view, authorized, owner, result};
 use crate::telegram::Telegram;
 use chrono::{DateTime, Utc};
@@ -13,6 +14,33 @@ use serde_json::{Value, json};
 pub(super) enum Alert {
     Pause(String),
     Elapsed(String),
+}
+
+/// Сверяем оставшиеся назначения, в том числе отложенные. Это не проверка
+/// прав и не прогноз отправки. Время открытия копии на результат не влияет.
+pub(super) fn outstanding(tx: &CaseSession<'_>) -> Result<Value> {
+    let mut text = tx.pending_messages()?;
+    let mut hearing_files = 0_usize;
+    let mut order_files = 0;
+    for link in tx.keys()? {
+        let case = Case::read(tx, &link)?.ok_or("Не удалось прочитать дело")?;
+        let (assigned, files) = orders::outstanding(tx, &case)?;
+        text |= assigned;
+        order_files += files;
+        for id in case.hearings(tx)? {
+            let (history, attempts) = tx.hearing(&id)?;
+            if let Some(last) = attempts.last()
+                && outstanding_file(tx, &history, last, None)?.is_some()
+            {
+                hearing_files += 1;
+            }
+        }
+    }
+    Ok(json!({
+        "есть_задания_на_текст":text,
+        "файлы_заседаний":hearing_files,
+        "файлы_поручений":order_files
+    }))
 }
 
 pub(super) fn service_history(store: &mut Store) -> Result<Value> {

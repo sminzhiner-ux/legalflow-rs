@@ -236,6 +236,7 @@ pub(crate) fn information(db: &Path) -> Result<Value> {
         let since = tx.paused_since()?.map(|s| s.parse::<Time>()).transpose()?;
         Ok(json!({
             "пауза_кад":since, "чат":super::bot::handover(tx)?,
+            "автоматическая_доставка":delivery::outstanding(tx)?,
             "неизвестная_доставка":tx.uncertain()?
         }))
     })
