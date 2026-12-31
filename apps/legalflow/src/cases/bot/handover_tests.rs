@@ -1,5 +1,5 @@
 use super::{Case, Policy, Request, Result, State, Store};
-use crate::cases::Page;
+use crate::cases::{Page, service};
 use legalflow_hearings::Source;
 use serde_json::json;
 
@@ -19,7 +19,8 @@ fn intake(db: &mut Store, inbox: &Request, link: &str, uid: u32, title: &str) ->
     let profile = case.profile.clone();
     let mut page: Page = serde_json::from_value(json!({"complete":true,"events":[]}))?;
     page.inbox = true;
-    page.events = case.mail.history().iter().map(|s| s.event.clone()).collect();
+    let previous = case.mail.history();
+    page.events = previous.iter().map(|s| s.event.clone()).collect();
     page.events.push(serde_json::from_value(json!({
         "id":format!("a{uid}"),"date":"2030-01-14","title":title
     }))?);
@@ -70,6 +71,12 @@ fn check_regrant(change: &str) -> Result<()> {
     inbox.chat.network = true;
     intake(&mut db, &inbox, &link, 42, "Определение об ознакомлении")?;
     intake(&mut db, &inbox, &other, 43, "Определение по второму спору")?;
+    let pending = || -> Result<bool> {
+        let view = service::information(&path)?;
+        let automatic = &view["автоматическая_доставка"];
+        Ok(automatic["есть_задания_на_текст"].as_bool().unwrap())
+    };
+    assert!(pending()?);
 
     let mut revoked = policy.clone();
     match change {
@@ -90,7 +97,23 @@ fn check_regrant(change: &str) -> Result<()> {
         "subscription" => revoked.cases.get_mut(&link).unwrap().subscribed = false,
         "period" => revoked.cases.get_mut(&link).unwrap().since = 200,
         "binding" => revoked.private_chat = 0,
-        "unchanged" => (),
+        "unchanged" => {
+            let path = tmp.path().join("rights");
+            super::reserve(&mut db, &path, true)?;
+            let mut foreign = policy.clone();
+            foreign.owner = 18;
+            foreign.private_chat = 18;
+            foreign.cases.clear();
+            let mut old = policy.clone();
+            old.since = 99;
+            for input in [json!({}), json!(foreign), json!(old)] {
+                std::fs::write(&path, input.to_string())?;
+                super::reserve(&mut db, &path, true)?;
+                let saved = State::load(&db.case_session()?)?;
+                assert!(saved.policy.as_ref() == Some(&policy));
+                assert!(pending()?);
+            }
+        }
         _ => unreachable!(),
     }
     state.synchronize(db.case_session()?, &revoked)?;
@@ -98,6 +121,7 @@ fn check_regrant(change: &str) -> Result<()> {
     let case = Case::read(&tx, &link)?.unwrap();
     assert_eq!(case.mail_updates.is_empty(), change != "unchanged");
     tx.finish()?;
+    assert_eq!(pending()?, change != "binding");
     drop(db);
 
     let mut db = Store::open(&path)?;
@@ -130,6 +154,7 @@ fn check_regrant(change: &str) -> Result<()> {
         assert!(independent[0].contains("по второму спору"));
     }
     assert!(finish(&mut db, &inbox, &other)?.is_empty());
+    assert!(!pending()?);
 
     inbox.as_of = "2030-01-15T10:01:00Z".parse()?;
     intake(&mut db, &inbox, &link, 44, "Новое определение")?;
@@ -137,5 +162,6 @@ fn check_regrant(change: &str) -> Result<()> {
     assert_eq!(messages.len(), 1);
     assert!(messages[0].contains("Новое определение"));
     assert!(finish(&mut db, &inbox, &link)?.is_empty());
+    assert!(!pending()?);
     Ok(())
 }

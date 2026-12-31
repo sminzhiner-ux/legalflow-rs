@@ -9,6 +9,7 @@ impl Policy {
 }
 
 pub(in crate::cases) fn reserve(db: &mut Store, path: &Path, mock: bool) -> Result<()> {
+    let current = Policy::read(path).ok();
     let tx = db.case_session()?;
     if tx.telegram()?.is_none() {
         let state = State {
@@ -25,7 +26,7 @@ pub(in crate::cases) fn reserve(db: &mut Store, path: &Path, mock: bool) -> Resu
     // Снимаем задания прошлого периода до приёма новых. Недоступный
     // или чужой файл не заменяет последнюю подтверждённую политику.
     if let Some(old) = &state.policy
-        && let Ok(policy) = Policy::read(path)
+        && let Some(policy) = current
         && policy != *old
         && policy.can_replace(old)
     {
