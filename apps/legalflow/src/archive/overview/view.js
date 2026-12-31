@@ -7,7 +7,29 @@ const warnings = {check_source:"Проверьте исходное дело и 
   file_missing:"Редакция не найдена", other_version:"В папке другая редакция"};
 const leaf = path => path.split("/").at(-1);
 const date = value => new Date(value).toLocaleString("ru-RU", {dateStyle:"short", timeStyle:"short"});
-const display = relative => data.folder + (data.windows ? "\\" + relative.replaceAll("/", "\\") : "/" + relative);
+const local = location.protocol === "file:" && !location.hostname;
+const inPlace = local && (!data.here ||
+  decodeURIComponent(new URL(".", location.href).pathname).endsWith("/" + data.here + "/"));
+if (data.target) {
+  const title = data.target.client ? "Обзор клиента" : "Карточка дела";
+  document.querySelector("h1").textContent = title;
+  document.title = title + " | LegalFlow";
+}
+
+function relativeLink(path) {
+  const from = data.here.split("/");
+  const to = path.split("/");
+  let start = 0;
+  while (start < from.length && from[start] === to[start]) start++;
+  return "../".repeat(from.length - start) + (to.slice(start).map(encodeURIComponent).join("/") || "./");
+}
+
+function display(path) {
+  if (!data.here) return data.folder + (data.windows ? "\\" + path.replaceAll("/", "\\") : "/" + path);
+  if (!inPlace) return path;
+  const full = decodeURIComponent(new URL(relativeLink(path), location.href).pathname);
+  return /^\/[a-z]:\//i.test(full) ? full.slice(1).replaceAll("/", "\\") : full;
+}
 
 function add(parent, tag, text = "", cls = "") {
   const child = document.createElement(tag);
@@ -29,21 +51,22 @@ function fileState(file) {
 
 function openFile(parent, file, label) {
   const parts = file.path.split("/");
-  if (!fileState(file) || fileState(file) === "pending" ||
+  if (!inPlace || !fileState(file) || fileState(file) === "pending" ||
       parts.some(p => !p || p.startsWith(".") || /[\\:\u202a-\u202e\u2066-\u2069]/u.test(p)) ||
       !/\.(pdf|txt|jpe?g|png|tiff?|docx|xlsx|odt|ods)$/iu.test(file.path)) return;
   const full = display(file.path);
   const normal = data.windows ? full.replaceAll("\\", "/") : full;
   const base = data.windows ? "file:///" + normal.slice(0, 2) : "file://";
   const path = data.windows ? normal.slice(2) : normal;
-  if (!path.startsWith("/") || path.startsWith("//")) return;
+  if (!data.here && (!path.startsWith("/") || path.startsWith("//"))) return;
   const link = add(parent, "a", label);
-  link.href = base + path.split("/").map(encodeURIComponent).join("/");
+  link.href = data.here ? relativeLink(file.path) : base + path.split("/").map(encodeURIComponent).join("/");
   link.target = "_blank";
   link.rel = "noopener noreferrer";
 }
 
 function copy(parent, field, title) {
+  if (!inPlace) return;
   const notice = add(parent, "span", "", "muted");
   notice.role = "status";
   button(parent, title, async () => {
@@ -160,6 +183,8 @@ function documentRow(group, doc, incoming) {
 function show(item) {
   const main = $("detail");
   main.replaceChildren();
+  if (!inPlace) add(main, "p", "Страница открыта вне своей локальной папки. Сформируйте её заново.", "warning");
+  if (data.target?.client) add(main, "p", "Только дела из утверждённого списка клиента", "muted");
   if (!item) {
     add(main, "h2", "Нет совпадений");
     add(main, "p", "Измените запрос или сбросьте фильтры.", "empty");

@@ -5,6 +5,8 @@ use std::process::{Command, Output};
 
 #[path = "receive/bundle.rs"]
 mod bundle;
+#[path = "receive/cards.rs"]
+mod cards;
 #[path = "receive/folders.rs"]
 mod folders;
 #[path = "receive/links.rs"]

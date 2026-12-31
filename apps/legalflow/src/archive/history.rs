@@ -18,6 +18,8 @@ pub(super) struct Catalog {
     pub receipts: Vec<super::receive::Receipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_history: Vec<super::links::Change>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<super::cards::Page>,
     next: u64,
     pub areas: Vec<Area>,
     pub cases: Vec<Case>,
@@ -245,11 +247,8 @@ impl Case {
         client_code(&self.client, self.code.as_deref())
     }
 
-    fn same_files(&self, entry: &Candidate) -> bool {
-        let mut present = self
-            .files
-            .iter()
-            .filter(|d| d.current.kind != Kind::Missing);
+    pub(super) fn same_files(&self, entry: &Candidate) -> bool {
+        let mut present = self.files.iter().filter(|d| d.current.kind != Kind::Missing);
         if self.client != entry.client
             || Path::new(&self.path).parent() != Path::new(&entry.path).parent()
             || self.missing_since.is_some()
@@ -296,6 +295,7 @@ impl Catalog {
             originals: None,
             receipts: vec![],
             link_history: vec![],
+            pages: vec![],
             next: 1,
             areas: vec![],
             cases: vec![],
@@ -309,6 +309,7 @@ impl Catalog {
             "revision": revision,
             "folder_bindings": self.folder_bindings(),
             "receipts_pending": self.receipts.iter().filter(|r| r.pending()).count(),
+            "pages_pending": self.pages.iter().filter(|p| p.pending()).count(),
             "checked": self.checked,
             "present_cases": self.cases.iter().filter(|c| c.missing_since.is_none()).count(),
             "missing_cases": self.cases.iter().filter(|c| c.missing_since.is_some()).count(),
@@ -317,7 +318,8 @@ impl Catalog {
         })
     }
 
-    pub fn refresh(&mut self, listing: Listing, at: String) -> Result<()> {
+    pub fn refresh(&mut self, mut listing: Listing, at: String) -> Result<()> {
+        super::cards::omit_generated(self, &mut listing.cases);
         let mut used = BTreeSet::new();
         let mut counts = BTreeMap::new();
         for case in &self.cases {
