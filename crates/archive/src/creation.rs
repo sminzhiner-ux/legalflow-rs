@@ -31,7 +31,8 @@ impl Location {
         }
     }
 
-    pub fn add(&self, name: &str, contents: &[String], resume: bool) -> io::Result<Self> {
+    /// В существующий каталог до проверки его принадлежности не пишем.
+    pub fn start_child(&self, name: &str, resume: bool) -> io::Result<Self> {
         let path = self.path.join(name);
         if self.vacant(name)? {
             if !fits(&path) {
@@ -41,9 +42,7 @@ impl Location {
         } else if !resume {
             return Err(invalid());
         }
-        let folder = Self::open(&path)?;
-        folder.resume(contents)?;
-        Ok(folder)
+        Self::open(&path)
     }
 
     pub fn complete(&self, folders: &[String]) -> io::Result<bool> {

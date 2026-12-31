@@ -124,15 +124,12 @@ fn an_existing_request_cannot_change_case_or_client() {
     refuse(&p, &b, None);
 }
 
-#[test]
-fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
-    let p = Practice::office();
+fn pending(p: &Practice) -> (Value, Value) {
     let a = order();
-    let first = open(&p, &a, None, "preview");
+    let first = open(p, &a, None, "preview");
     let initial = archive::load(&p.index).unwrap();
-    let done = open(&p, &a, Some(&first), "opened");
+    let done = open(p, &a, Some(&first), "opened");
     assert_eq!(done["case_id"], 4);
-    let folder = p.root.join(done["path"].as_str().unwrap());
     // Берём прежнюю опись с проверенными папками и только поручение без подтверждения.
     let prev = archive::load(&p.index).unwrap();
     let (_, rest) = prev.state.split_once("\"openings\":").unwrap();
@@ -140,6 +137,15 @@ fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
     let pending = orders.replace("\"case_id\":4", "\"case_id\":null");
     let state = initial.state.replacen("\"next\":", &format!("\"openings\":{pending},\"next\":"), 1);
     archive::replace(&p.index, &prev, &state).unwrap();
+    (first, done)
+}
+
+#[test]
+fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
+    let p = Practice::office();
+    let a = order();
+    let (first, done) = pending(&p);
+    let folder = p.root.join(done["path"].as_str().unwrap());
     // Сверка до повтора замечает папку, но не разрешает запись документов.
     let list = p.success("sync", None);
     assert_eq!(list["managed"]["confirmed"], json!([1,2,3]));
@@ -169,6 +175,47 @@ fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
     assert!(inbox.is_dir());
     assert_eq!(p.success("status", None)["openings_pending"], 0);
     assert_eq!(p.success("sync", None)["managed"]["confirmed"], json!([1,2,3,4]));
+}
+
+#[test]
+fn resume_cannot_reuse_a_moved_folder_bound_to_another_client() {
+    for (use_as_inbox, keep_inbox) in [(false, false), (false, true), (true, false)] {
+        let p = Practice::office();
+        let (plan, done) = pending(&p);
+        let folder = p.root.join(done["path"].as_str().unwrap());
+        let other = p.root.join("Маяк/Дела/Д-001 Претензия по аренде");
+        let target = if use_as_inbox {folder.join("00 Входящие")} else {folder.clone()};
+        fs::rename(&target, p.index.with_file_name("Прежнее место")).unwrap();
+        if !keep_inbox {
+            fs::remove_dir(other.join("00 Входящие")).unwrap();
+        }
+        fs::rename(&other, &target).unwrap();
+        let catalog = p.success("sync", None);
+        assert!(catalog["cases"][0]["missing_since"].is_string());
+        refuse(&p, &order(), Some(&plan));
+        assert_eq!(p.success("status", None)["openings_pending"], 1);
+        assert_eq!(target.join("00 Входящие").exists(), keep_inbox);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), usize::from(keep_inbox));
+    }
+}
+
+#[test]
+fn a_repeat_returns_the_current_spelling_of_the_code_for_intake() {
+    let p = Practice::office();
+    let a = order();
+    let preview = open(&p, &a, None, "preview");
+    let done = open(&p, &a, Some(&preview), "opened");
+    let folder = p.root.join(done["path"].as_str().unwrap());
+    fs::write(folder.join("Моя правка.txt"), b"note").unwrap();
+    p.success("sync", None);
+    fs::rename(&folder, folder.with_file_name("д-003 Уточнённое поручение")).unwrap();
+    let result = open(&p, &a, Some(&preview), "already_open");
+    assert_eq!(result["case_id"], done["case_id"]);
+    assert_eq!(result["code"], "д-003");
+    let mut receipt = example();
+    receipt["case"] = result["code"].clone();
+    fs::write(p.index.with_file_name("Скан 17.pdf"), b"sample").unwrap();
+    assert_eq!(p.accepted(&receipt, "recorded")["receipt"]["case_id"], done["case_id"]);
 }
 
 #[test]

@@ -42,7 +42,7 @@ impl Order {
     fn answer(&self, state: &str, path: &str) -> Result<Vec<u8>> {
         serde_json::to_vec_pretty(&serde_json::json!({
             "state":state, "client":self.form.client, "request":self.form.request,
-            "case_id":self.case_id, "code":code(&self.folder), "path":path,
+            "case_id":self.case_id, "code":code(path), "path":path,
             "inbox":format!("{path}/{INBOX}"), "approve":self.approve
         })).map_err(|_| INDEX)
     }
@@ -164,9 +164,19 @@ fn confirm(
     managed.confirm_folder(found.id, folder)?;
     catalog.openings[i].case_id = Some(found.id);
     let state = serde_json::to_string(catalog).map_err(|_| RETRY)?;
-    archive::replace_when(index, saved, &state, || folder.complete(contents).unwrap_or(false))
+    archive::replace_when(index, saved, &state, || {
+        folder.complete(contents).unwrap_or(false)
+            && check_inbox(catalog, folder).is_ok()
+    })
         .map_err(|_| RETRY)?;
     catalog.openings[i].answer("opened", path)
+}
+
+fn check_inbox(catalog: &Catalog, folder: &Location) -> Result<()> {
+    if let Some(existing) = Location::existing(&folder.path, INBOX).map_err(|_| RETRY)? {
+        catalog.managed.as_ref().ok_or(INDEX)?.unbound(&existing)?;
+    }
+    Ok(())
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
@@ -214,9 +224,13 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         saved = reserve(&index, saved, &catalog, &parent)?;
     }
     let contents = [INBOX.to_owned()];
-    let folder = archive::with_current(&index, &saved, || {
-        parent.add(&order.folder, &contents, !new)
-    }).map_err(|_| RETRY)?.map_err(|_| RETRY)?;
+    let folder = archive::with_current(&index, &saved, || -> Result<Location> {
+        let child = parent.start_child(&order.folder, !new).map_err(|_| RETRY)?;
+        catalog.managed.as_ref().ok_or(INDEX)?.unbound(&child)?;
+        check_inbox(&catalog, &child)?;
+        child.resume(&contents).map_err(|_| RETRY)?;
+        Ok(child)
+    }).map_err(|_| RETRY)??;
     reconcile::refresh_managed(&mut catalog, &root, source.as_ref(), &index)?;
     confirm(&index, &saved, &mut catalog, i, &path, &folder, &contents)
 }
