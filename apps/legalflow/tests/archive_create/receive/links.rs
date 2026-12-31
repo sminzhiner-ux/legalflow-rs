@@ -136,3 +136,46 @@ fn request_identity_a_known_case_and_exact_bytes_are_required() {
     assert_eq!(fs::read(&p.index).unwrap(), before);
     assert_eq!(checked(&p, None)["history"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn a_rename_cannot_confirm_an_interrupted_receipt() {
+    use sha2::{Digest, Sha256};
+
+    let (p, _) = setup();
+    let mut form = example();
+    form["id"] = json!("П-1702");
+    fs::write(p.index.with_file_name("Скан 17.pdf"), b"xyz").unwrap();
+    let sha = format!("{:x}", Sha256::digest(b"xyz"));
+    let blocker = p.vault().join("Дело 2").join(&sha);
+    fs::write(&blocker, b"unrelated").unwrap();
+    p.stopped(&form);
+    let reserved = super::archive::load(&p.index).unwrap();
+    fs::remove_file(&blocker).unwrap();
+    let complete = p.accepted(&form, "recorded");
+    let saved = super::archive::load(&p.index).unwrap();
+    super::archive::replace(&p.index, &saved, &reserved.state).unwrap();
+
+    p.success("sync", None);
+    let file = p.root.join(complete["current"].as_str().unwrap());
+    let renamed = file.with_file_name("Договор с правками.pdf");
+    fs::rename(&file, &renamed).unwrap();
+    p.success("sync", None);
+    let mut decision = template();
+    decision["document"] = complete["receipt"]["document"].clone();
+    decision["sha256"] = json!(sha);
+    let before = fs::read(&p.index).unwrap();
+    assert!(!call(&p, Some(&decision)).status.success());
+    assert_eq!(checked(&p, None)["history"], json!([]));
+    assert_eq!(fs::read(&p.index).unwrap(), before);
+    assert_eq!(p.success("status", None)["receipts_pending"], 1);
+
+    fs::rename(&renamed, &file).unwrap();
+    fs::write(&file, b"edited").unwrap();
+    let mut edited = decision.clone();
+    edited["sha256"] = json!(format!("{:x}", Sha256::digest(b"edited")));
+    assert!(!call(&p, Some(&edited)).status.success());
+    assert_eq!(fs::read(&p.index).unwrap(), before);
+    fs::write(&file, b"xyz").unwrap();
+    p.accepted(&form, "recorded");
+    assert_eq!(checked(&p, Some(&decision))["links"][0]["state"], "available");
+}

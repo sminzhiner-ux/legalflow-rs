@@ -211,7 +211,7 @@ impl Intake<'_> {
             r.pending()
                 && r.case_id == case.id
                 && r.members()
-                    .any(|old| receipt.members().any(|m| m.conflicts(old)))
+                    .any(|old| receipt.members().any(|m| m.conflicts(&old.placed)))
         }) {
             return Err(AGAIN);
         }
