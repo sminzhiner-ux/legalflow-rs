@@ -90,7 +90,7 @@ pub(super) struct Managed {
     approval: String,
 }
 
-fn digest<T: Serialize>(value: &T) -> Result<String> {
+pub(super) fn digest<T: Serialize>(value: &T) -> Result<String> {
     let bytes = serde_json::to_vec(value).map_err(|_| NAMES)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }

@@ -1,0 +1,145 @@
+//! Проверка исходных байтов и запись без замены в личный архив.
+use super::creation::{allowed_name, fits};
+use super::inventory::{archive_root, key, outside, read_single, root};
+use super::{Original, checksum, invalid};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use tempfile::NamedTempFile;
+
+const MAX: u64 = 32 * 1024 * 1024;
+
+pub fn input(
+    base: &Path,
+    vault: &Path,
+    form: &Path,
+    name: &str,
+    index: &Path,
+    config: &Path,
+) -> io::Result<Vec<u8>> {
+    if !allowed_name(name) {
+        return Err(invalid());
+    }
+    let form = outside(base, form)?;
+    let dir = archive_root(form.parent().ok_or_else(invalid)?)?;
+    let file = outside(base, &dir.join(name))?;
+    if file.starts_with(vault) || file == form || file == index || file == outside(base, config)? {
+        return Err(invalid());
+    }
+    let data = read_single(&file, MAX)?;
+    if data.is_empty() || data.starts_with(b"SQLite format 3\0") {
+        return Err(invalid());
+    }
+    Ok(data)
+}
+
+pub fn describe(path: PathBuf, data: &[u8]) -> Original {
+    Original {
+        path,
+        sha256: checksum(data),
+        size: data.len() as u64,
+    }
+}
+
+fn directory(base: &Path, relative: &Path, write: bool) -> io::Result<PathBuf> {
+    let mut path = root(base)?;
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
+        let name = name.to_str().ok_or_else(invalid)?;
+        if !allowed_name(name) {
+            return Err(invalid());
+        }
+        path.push(name);
+        if write && matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            if !fits(&path) {
+                return Err(invalid());
+            }
+            fs::create_dir(&path)?;
+        }
+        if root(&path)? != path {
+            return Err(invalid());
+        }
+    }
+    Ok(path)
+}
+
+pub fn same(base: &Path, file: &Original, data: &[u8]) -> io::Result<bool> {
+    let Some(parent) = file.path.parent() else {
+        return Err(invalid());
+    };
+    let dir = directory(base, parent, false)?;
+    let name = file.path.file_name().ok_or_else(invalid)?;
+    Ok(file.matches(data) && read_single(&dir.join(name), MAX)? == data)
+}
+
+/// Выбираем свободное имя ещё до регистрации намерения.
+pub fn free<'a>(
+    base: &Path,
+    folder: &str,
+    stem: &str,
+    ext: &str,
+    bytes: &[u8],
+    reserved: impl Iterator<Item = &'a Path>,
+) -> io::Result<Original> {
+    let parent = Path::new(folder);
+    let mut used = std::collections::BTreeSet::new();
+    for path in reserved.filter(|p| p.parent() == Some(parent)) {
+        let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(invalid)?;
+        used.insert(key(name));
+    }
+    match directory(base, parent, false) {
+        Ok(dir) => {
+            for entry in fs::read_dir(dir)? {
+                let name = entry?.file_name();
+                used.insert(key(name.to_str().ok_or_else(invalid)?));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    for i in 1..=10000 {
+        let suffix = if i == 1 { String::new() } else { format!(" - {i}") };
+        let name = format!("{stem}{suffix}.{ext}");
+        let path = PathBuf::from(format!("{folder}/{name}"));
+        if !allowed_name(&name) || !fits(&base.join(&path)) {
+            return Err(invalid());
+        }
+        if !used.contains(&key(&name)) {
+            return Ok(describe(path, bytes));
+        }
+    }
+    Err(invalid())
+}
+
+pub fn publish(base: &Path, file: &Original, bytes: &[u8]) -> io::Result<()> {
+    let name = file.path.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
+    if !file.matches(bytes) || !allowed_name(name) || !fits(&base.join(&file.path)) {
+        return Err(invalid());
+    }
+    let dir = directory(base, file.path.parent().ok_or_else(invalid)?, true)?;
+    let path = dir.join(name);
+    if matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        let mut tmp = NamedTempFile::new_in(dir)?;
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        if read_single(tmp.path(), MAX)? != bytes {
+            return Err(invalid());
+        }
+        tmp.persist_noclobber(&path).map_err(|e| e.error)?;
+    }
+    if !same(base, file, bytes)? {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub fn form_path(base: &Path, vault: &Path, path: &Path) -> io::Result<PathBuf> {
+    let form = outside(base, path)?;
+    if form.starts_with(vault) {
+        return Err(invalid());
+    }
+    archive_root(form.parent().ok_or_else(invalid)?)?;
+    Ok(form)
+}

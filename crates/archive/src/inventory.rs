@@ -117,7 +117,7 @@ fn external(file: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn outside(base: &Path, file: &Path) -> io::Result<PathBuf> {
+pub(super) fn outside(base: &Path, file: &Path) -> io::Result<PathBuf> {
     let base = archive_root(base)?;
     let path = external(file)?;
     if base.parent().is_none() || path.starts_with(base) {
@@ -177,7 +177,7 @@ pub fn index_path(base: Option<&Path>, file: &Path, new: bool) -> io::Result<Pat
     Ok(path)
 }
 
-fn regular_external(path: &Path) -> io::Result<Metadata> {
+pub(super) fn regular_external(path: &Path) -> io::Result<Metadata> {
     let info = path.symlink_metadata()?;
     if !info.is_file() || !plain(&info) || path.canonicalize()? != path {
         return Err(invalid());
@@ -187,12 +187,16 @@ fn regular_external(path: &Path) -> io::Result<Metadata> {
 
 pub fn settings(base: &Path, file: &Path) -> io::Result<Vec<u8>> {
     let path = outside(base, file)?;
-    let info = regular_external(&path)?;
-    if info.len() > 1_048_576 {
+    read_single(&path, 1_048_576)
+}
+
+pub(super) fn read_single(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let info = regular_external(path)?;
+    if info.len() > limit {
         return Err(invalid());
     }
     let mut bytes = Vec::new();
-    open_single(&path)?
+    open_single(path)?
         .take(info.len() + 1)
         .read_to_end(&mut bytes)?;
     unchanged(&info, &path.symlink_metadata()?)?;

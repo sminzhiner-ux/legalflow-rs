@@ -12,6 +12,10 @@ pub(super) struct Catalog {
     pub checked: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed: Option<super::initialize::Managed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub originals: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<super::receive::Receipt>,
     next: u64,
     areas: Vec<Area>,
     pub cases: Vec<Case>,
@@ -21,14 +25,14 @@ pub(super) struct Catalog {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Case {
-    id: u64,
-    client: String,
-    path: String,
-    code: Option<String>,
-    duplicate_code: bool,
+    pub id: u64,
+    pub client: String,
+    pub path: String,
+    pub code: Option<String>,
+    pub duplicate_code: bool,
     previous_paths: Vec<String>,
-    missing_since: Option<String>,
-    folders: Vec<String>,
+    pub missing_since: Option<String>,
+    pub folders: Vec<String>,
     files: Vec<Document>,
 }
 
@@ -117,6 +121,22 @@ fn signatures<'a>(
 }
 
 impl Case {
+    pub fn reserved(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().flat_map(|d| {
+            d.history
+                .iter()
+                .chain(std::iter::once(&d.current))
+                .map(|v| v.file.path.as_path())
+        })
+    }
+
+    pub fn available(&self) -> impl Iterator<Item = (u64, &Original)> {
+        self.files.iter().filter_map(|d| {
+            let file = &d.current.file;
+            (d.current.kind != Kind::Missing && !in_package(&file.path)).then_some((d.id, file))
+        })
+    }
+
     fn new(next: &mut u64, entry: &Candidate) -> Self {
         Self {
             id: id(next),
@@ -248,6 +268,8 @@ impl Catalog {
             scope,
             checked: String::new(),
             managed: None,
+            originals: None,
+            receipts: vec![],
             next: 1,
             areas: vec![],
             cases: vec![],
@@ -259,6 +281,7 @@ impl Catalog {
         let files = self.cases.iter().flat_map(|c| &c.files);
         serde_json::json!({
             "revision": revision,
+            "receipts_pending": self.receipts.iter().filter(|r| r.document.is_none()).count(),
             "checked": self.checked,
             "present_cases": self.cases.iter().filter(|c| c.missing_since.is_none()).count(),
             "missing_cases": self.cases.iter().filter(|c| c.missing_since.is_some()).count(),

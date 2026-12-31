@@ -2,6 +2,7 @@
 //! подтверждения связи с производством или с записью в другой базе.
 mod history;
 mod initialize;
+mod receive;
 mod reconcile;
 
 use legalflow_archive::Original;
@@ -212,6 +213,9 @@ fn settings(root: &Path, source: &Path) -> Result<Scope> {
 }
 
 pub fn run(args: &[OsString]) -> std::result::Result<Vec<u8>, &'static str> {
+    if matches!(args.first(), Some(a) if a == "receive") {
+        return receive::run(args);
+    }
     if matches!(args.first(), Some(a) if a == "plan" || a == "create") {
         return initialize::run(args);
     }

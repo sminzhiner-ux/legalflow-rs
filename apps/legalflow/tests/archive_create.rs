@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use tempfile::{TempDir, tempdir};
 
+#[path = "archive_create/receive.rs"]
+mod receive;
+
 struct Practice {
     root: PathBuf,
     source: PathBuf,
