@@ -75,7 +75,7 @@ private ../data && test "$(cat ../data/version)" = "$1" || fail "Нужна со
 # Утрата исходных папок не должна препятствовать проверке уцелевшей копии.
 case "$action" in
     restore) required="copies $tests"; baseline=layout-restore ;;
-    inspect) required="$tests"; baseline=layout-inspect ;;
+    inspect|inspect-week) required="$tests"; baseline=layout-inspect ;;
     *) required="$paths"; baseline=layout ;;
 esac
 layout "$required" > ../data/current
@@ -114,6 +114,9 @@ phase() {
 page() {
     compose run --rm -T --no-deps pages "$1" "$action"
 }
+weekly_page() {
+    compose run --rm -T --no-deps pages week "$1"
+}
 stop_after_error() {
     trap - EXIT
     compose down || echo "Проверьте остановку учебных контейнеров." >&2
@@ -129,7 +132,7 @@ connection() {
     case "$mode" in chat|together) ;; *) fail "Проверьте привязку установки." ;; esac
 }
 fresh_storage() {
-    for folder in state archive mail copies notice; do
+    for folder in state archive mail copies notice "$@"; do
         contents=$(ls -A "../data/$folder")
         test -z "$contents" || fail "Для первого запуска нужны чистые каталоги службы и копий."
     done
@@ -187,6 +190,7 @@ case "$action" in
         test "$#" = 2 || fail "Проверка восстановленного дела не требует параметров."
         compose run --rm -T --no-deps inspect
         ;;
+    inspect-week) compose run --rm -T --no-deps inspect week ;;
     init)
         compose run --rm -T --no-deps mailbox init
         page initial
@@ -225,7 +229,7 @@ case "$action" in
         case "$action" in
             inbox-down) linked stop inbox ;;
             inbox-up) up ;;
-            *) compose run --rm -T --no-deps pages week "$action" ;;
+            *) weekly_page "$action" ;;
         esac
         ;;
     send-move|send-orders)
@@ -280,6 +284,80 @@ case "$action" in
             compose down
         fi
         ;;
+    route)
+        test -f ../data/ready && test ! -e ../data/connection && test ! -e ../data/reserved ||
+            fail "Для имитации недели нужна отдельная новая установка."
+        fresh_storage $tests access ai
+        mkdir ../data/reserved
+        trap stop_after_error EXIT
+        # Нет дополнений для внешней сети. Доступны только учебные ответы.
+        trial() {
+            compose run --rm -T --no-deps --entrypoint /usr/local/bin/python3 \
+                service -B -u /input/route.py "$day" "$1"
+        }
+        # Время меняется только для одного снимка закрытой имитации.
+        save_day() {
+            compose run --rm -T --no-deps --entrypoint /usr/local/bin/python3 daily -I -B -c '
+from datetime import datetime, timezone
+import json, os, sys
+sys.path.insert(0, "/control")
+from daily import STATUS, require, run_once
+os.umask(0o077)
+now = datetime.fromisoformat("2030-01-" + sys.argv[1] + "T" + sys.argv[2] + "+03:00").astimezone(timezone.utc)
+run_once(now)
+status = json.loads(STATUS.read_text())
+require(status["state"] == "ok" and status["latest"] == now.isoformat())
+print(status["id"])' "$day" "$1"
+        }
+        morning() {
+            day=$1
+            copy=$(save_day 00:01)
+            trial morning
+        }
+        up
+        day=16
+        trial open
+        save_day 09:05 >/dev/null
+        inject move
+        trial move
+        compose run --rm -T --no-deps pages published move
+        trial published
+        morning 17
+        compose stop inbox
+        trial offline
+        up
+        inject copy
+        trial online
+        morning 18
+        compose down
+        up
+        trial restart
+        morning 19
+        weekly_page challenge-on
+        trial pause
+        inject copy
+        trial mail
+        weekly_page challenge-off
+        trial resume
+        morning 20
+        weekly_page later
+        trial later
+        morning 21
+        weekly_page cancel
+        trial cancel
+        morning 22
+        seventh=$copy
+        trial button
+        inject copy
+        trial repeat
+        morning 23
+        trial finish
+        compose down
+        trap - EXIT
+        compose run --rm -T --no-deps restore restore "$seventh"
+        compose run --rm -T --no-deps inspect week
+        echo "Имитация завершена. Восемь местных снимков. Семь суток на устройстве и телефон не проверены."
+        ;;
     rehearsal)
         kind=$(cat ../data/started/mode)
         case "$kind" in move|orders) ;; *) fail "Сверьте вид опыта." ;; esac
@@ -287,9 +365,6 @@ case "$action" in
             test ! -e ../data/connection && mkdir ../data/rehearsal ||
             fail "Нужен завершённый опыт move или orders без подключения с телефона."
         trap stop_after_error EXIT
-        weekly_page() {
-            compose run --rm -T --no-deps pages week "$1"
-        }
         weekly_chat() {
             compose run --rm -T --no-deps --entrypoint /usr/local/bin/python3 \
                 service -B /input/check-week.py "$1"
