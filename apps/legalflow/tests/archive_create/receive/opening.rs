@@ -129,15 +129,21 @@ fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
     let p = Practice::office();
     let a = order();
     let first = open(&p, &a, None, "preview");
+    let initial = archive::load(&p.index).unwrap();
     let done = open(&p, &a, Some(&first), "opened");
     assert_eq!(done["case_id"], 4);
     let folder = p.root.join(done["path"].as_str().unwrap());
-    // Имитируем остановку до подтверждения. Опись уже видит новое дело.
+    // Берём прежнюю опись с проверенными папками и только поручение без подтверждения.
     let prev = archive::load(&p.index).unwrap();
-    let state = prev.state
-        .replace("\"case_id\":4", "\"case_id\":null")
-        .replace("\"confirmed\":[1,2,3,4]", "\"confirmed\":[1,2,3]");
+    let (_, rest) = prev.state.split_once("\"openings\":").unwrap();
+    let (orders, _) = rest.split_once(",\"next\":").unwrap();
+    let pending = orders.replace("\"case_id\":4", "\"case_id\":null");
+    let state = initial.state.replacen("\"next\":", &format!("\"openings\":{pending},\"next\":"), 1);
     archive::replace(&p.index, &prev, &state).unwrap();
+    // Сверка до повтора замечает папку, но не разрешает запись документов.
+    let list = p.success("sync", None);
+    assert_eq!(list["managed"]["confirmed"], json!([1,2,3]));
+    assert_eq!(list["cases"][3]["id"], 4);
     assert_eq!(p.success("status", None)["openings_pending"], 1);
     let inbox = folder.join("00 Входящие");
     fs::remove_dir(&inbox).unwrap();
@@ -162,6 +168,32 @@ fn resume_when_sync_already_saw_the_directory_but_never_adopt_other_contents() {
     assert_eq!(open(&p, &a, Some(&first), "opened"), done);
     assert!(inbox.is_dir());
     assert_eq!(p.success("status", None)["openings_pending"], 0);
+    assert_eq!(p.success("sync", None)["managed"]["confirmed"], json!([1,2,3,4]));
+}
+
+#[test]
+fn a_new_case_keeps_its_own_folder_identity_after_confirmation() {
+    for replace_parent in [false, true] {
+        let p = Practice::office();
+        let a = order();
+        let preview = open(&p, &a, None, "preview");
+        let done = open(&p, &a, Some(&preview), "opened");
+        let new_case = p.root.join(done["path"].as_str().unwrap());
+        let before = fs::read(&p.index).unwrap();
+        let target = if replace_parent {new_case.parent().unwrap()} else {new_case.as_path()};
+        let real = p.index.with_file_name("Сохранено");
+        fs::rename(target, &real).unwrap();
+        fs::create_dir_all(new_case.join("00 Входящие")).unwrap();
+        refuse(&p, &a, Some(&preview));
+        p.refused("sync", None);
+        let mut receipt = example();
+        receipt["case"] = done["code"].clone();
+        fs::write(p.index.with_file_name("Скан 17.pdf"), b"sample").unwrap();
+        p.stopped(&receipt);
+        assert_eq!(fs::read(&p.index).unwrap(), before);
+        assert_eq!(fs::read_dir(&new_case).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(p.vault()).unwrap().count(), 0);
+    }
 }
 
 #[test]

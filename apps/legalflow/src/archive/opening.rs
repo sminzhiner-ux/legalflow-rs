@@ -161,7 +161,7 @@ fn confirm(
     if managed.confirmed.contains(&found.id) {
         return Err(RETRY);
     }
-    managed.confirmed.push(found.id);
+    managed.confirm_folder(found.id, folder)?;
     catalog.openings[i].case_id = Some(found.id);
     let state = serde_json::to_string(catalog).map_err(|_| RETRY)?;
     archive::replace_when(index, saved, &state, || folder.complete(contents).unwrap_or(false))
