@@ -2,8 +2,8 @@
 mod dispatch;
 pub mod invitations;
 pub use dispatch::{
-    Part, Selection, Sender, attempt_view, authorized, outstanding_file, owner, queue_updates, result,
-    select,
+    Part, Selection, Sender, attempt_view, authorized, outstanding_file, owner, queue_updates,
+    result, select,
 };
 
 #[cfg(test)]

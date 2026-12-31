@@ -18,22 +18,25 @@ pub(super) enum Alert {
 
 /// Сверяем оставшиеся назначения, в том числе отложенные. Это не проверка
 /// прав и не прогноз отправки. Время открытия копии на результат не влияет.
-pub(super) fn outstanding(tx: &CaseSession<'_>) -> Result<Value> {
-    let mut text = tx.pending_messages()?;
+pub(super) fn outstanding(tx: &CaseSession<'_>, copy_retry: bool) -> Result<Value> {
+    let mut text = tx.pending_messages()? || copy_retry;
     let mut hearing_files = 0_usize;
     let mut order_files = 0;
     for link in tx.keys()? {
         let case = Case::read(tx, &link)?.ok_or("Не удалось прочитать дело")?;
         let (assigned, files) = orders::outstanding(tx, &case)?;
-        text |= assigned;
+        // Между приёмом письма с UID и окончанием чтения PDF текст ещё
+        // хранится в карточке. Позже он может войти в сообщение о заседании.
+        text |= assigned || !case.mail_updates.is_empty();
         order_files += files;
-        for id in case.hearings(tx)? {
-            let (history, attempts) = tx.hearing(&id)?;
-            if let Some(last) = attempts.last()
-                && outstanding_file(tx, &history, last, None)?.is_some()
-            {
-                hearing_files += 1;
-            }
+    }
+    // Один обход, включая учебные заседания без карточки дела.
+    for id in tx.identities("")? {
+        let (history, attempts) = tx.hearing(&id)?;
+        if let Some(last) = attempts.last()
+            && outstanding_file(tx, &history, last, None)?.is_some()
+        {
+            hearing_files += 1;
         }
     }
     Ok(json!({

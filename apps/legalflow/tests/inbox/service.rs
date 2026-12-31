@@ -212,16 +212,19 @@ fn third_card_pauses_eleven_across_restart_until_explicit_recheck() {
     service.stop();
 }
 
-fn check_queue(root: &Path, text: bool, files: usize, uncertain: bool) {
+pub(super) fn info(root: &Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_legalflow"))
         .args(["service-info", "--db"])
         .arg(root.join("db"))
         .output()
         .unwrap();
     assert!(output.status.success());
-    let info: Value = serde_json::from_slice(&output.stdout).unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn check_queue(root: &Path, text: bool, files: usize, uncertain: bool) {
     assert_eq!(
-        info,
+        info(root),
         json!({
             "пауза_кад":null, "чат":null, "неизвестная_доставка":uncertain,
             "автоматическая_доставка":{

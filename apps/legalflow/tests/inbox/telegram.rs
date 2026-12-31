@@ -459,6 +459,11 @@ fn revoke_before_attachment_or_unsubscribe_without_stopping_monitoring() {
         bot.rights(rights);
         accepted(socket);
         bot.done();
+        let files = || {
+            let info = super::service::info(tmp.path());
+            info["автоматическая_доставка"]["файлы_заседаний"].clone()
+        };
+        assert_eq!(files(), 1);
         bot.change(false);
         bot.tick(NOON);
         if field == "binding" {
@@ -467,6 +472,7 @@ fn revoke_before_attachment_or_unsubscribe_without_stopping_monitoring() {
             bot.updates(json!([]));
             bot.done();
         }
+        assert_eq!(files(), 0);
         let mut restored = policy();
         restored["since"] = json!(103);
         bot.rights(restored);
@@ -475,6 +481,7 @@ fn revoke_before_attachment_or_unsubscribe_without_stopping_monitoring() {
         bot.answer();
         bot.done();
         let root = bot.stop();
+        assert_eq!(files(), 0);
         let mut db = Store::open(&root.join("db")).unwrap();
         let history = db.load(&identity()).unwrap();
         assert_eq!(history.hearing().current_order(), Some(3));
