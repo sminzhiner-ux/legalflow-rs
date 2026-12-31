@@ -457,9 +457,14 @@ fn sync_must_not_silently_discard_metadata_from_a_newer_version() {
     fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
     result(update(&root, &scope(), "attach", &db));
     let saved = archive::load(&db).unwrap();
-    let mut catalog: Value = serde_json::from_str(&saved.state).unwrap();
-    catalog["extra"] = json!({"version": 2});
-    archive::replace(&db, &saved, &catalog.to_string()).unwrap();
-    refused(update(&root, &scope(), "sync", &db));
-    assert_eq!(archive::load(&db).unwrap().state, catalog.to_string());
+    for name in ["next", "folders", "sha256"] {
+        let field = format!("\"{name}\":");
+        let extra = format!("\"extra\":2,{field}");
+        let changed = saved.state.replacen(&field, &extra, 1);
+        assert_ne!(changed, saved.state);
+        archive::replace(&db, &archive::load(&db).unwrap(), &changed).unwrap();
+        refused(update(&root, &scope(), "sync", &db));
+        refused(update(&root, &scope(), "status", &db));
+        assert_eq!(archive::load(&db).unwrap().state, changed);
+    }
 }

@@ -21,6 +21,16 @@ fn identity(root: &Path, scope: &Scope) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+// Записываем только снимки, которые можем полностью воспроизвести,
+// включая вложенные сведения об оригинале и файлы без дела.
+fn decode(state: &str) -> Result<Catalog> {
+    let catalog: Catalog = serde_json::from_str(state).map_err(|_| INDEX)?;
+    if serde_json::to_string(&catalog).map_err(|_| INDEX)? != state {
+        return Err(INDEX);
+    }
+    Ok(catalog)
+}
+
 #[derive(Serialize)]
 struct Report<'a> {
     revision: i64,
@@ -35,7 +45,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     {
         let path = inventory::index_path(None, db.as_ref(), false).map_err(|_| INDEX)?;
         let saved = archive::load(&path).map_err(|_| INDEX)?;
-        let catalog: Catalog = serde_json::from_str(&saved.state).map_err(|_| INDEX)?;
+        let catalog = decode(&saved.state)?;
         return serde_json::to_vec_pretty(&catalog.status(saved.revision)).map_err(|_| INDEX);
     }
     let [action, root, source, flag, db] = args else {
@@ -59,7 +69,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     };
     let (mut catalog, revision) = match &previous {
         Some(saved) => (
-            serde_json::from_str::<Catalog>(&saved.state).map_err(|_| INDEX)?,
+            decode(&saved.state)?,
             saved.revision.checked_add(1).ok_or(INDEX)?,
         ),
         None => (Catalog::empty(bound.clone()), 1),
