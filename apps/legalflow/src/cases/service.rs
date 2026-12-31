@@ -269,8 +269,8 @@ pub(crate) fn run(
     let policy = bot.map(|(path, _)| path);
     bindings::verify_paths(&mut store, db, source, mail, policy)?;
     let stopping = Arc::new(AtomicBool::new(false));
-    if let Some((_, port)) = bot {
-        super::bot::reserve(&mut store, port.is_some())?;
+    if let Some((path, port)) = bot {
+        super::bot::reserve(&mut store, path, port.is_some())?;
     } else if store.case_session()?.telegram()?.is_some() {
         return Err("Для базы бота нужна настройка Telegram.".into());
     }

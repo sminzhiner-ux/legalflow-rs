@@ -1,0 +1,85 @@
+//! Применение прав и снятие прежних заданий в одной транзакции.
+use super::{Case, CaseSession, Policy, Result, State, Store};
+use std::path::Path;
+
+impl Policy {
+    fn can_replace(&self, old: &Self) -> bool {
+        self.owner == old.owner && self.since >= old.since
+    }
+}
+
+pub(in crate::cases) fn reserve(db: &mut Store, path: &Path, mock: bool) -> Result<()> {
+    let tx = db.case_session()?;
+    if tx.telegram()?.is_none() {
+        let state = State {
+            mock,
+            ..State::default()
+        };
+        return state.save(tx);
+    }
+    let mut state = State::load(&tx)?;
+    if state.mock != mock {
+        return Err("Используйте отдельную базу для проверки Telegram.".into());
+    }
+    // Первый обход КАД и почты идёт до пробуждения потока чата.
+    // Снимаем задания прошлого периода до приёма новых. Недоступный
+    // или чужой файл не заменяет последнюю подтверждённую политику.
+    if let Some(old) = &state.policy
+        && let Ok(policy) = Policy::read(path)
+        && policy != *old
+        && policy.can_replace(old)
+    {
+        return state.synchronize(tx, &policy);
+    }
+    Ok(())
+}
+
+impl State {
+    pub(super) fn synchronize(&mut self, tx: CaseSession<'_>, policy: &Policy) -> Result<()> {
+        if let Some(old) = &self.policy {
+            if !policy.can_replace(old) {
+                return Err("Сверьте привязку владельца.".into());
+            }
+            let changed = |link: &str| {
+                !policy.allows(link, false)
+                    || link.is_empty() && old.cases != policy.cases
+                    || !old.bound()
+                    || old.since != policy.since
+                    || old.cases.get(link).map(|g| g.since)
+                        != policy.cases.get(link).map(|g| g.since)
+            };
+            self.buttons.retain(|_, task| !changed(&task.link));
+            self.prompts.retain(|_, task| !changed(&task.link));
+            self.waiting.retain(|_, task| !changed(&task.link));
+            if self.pending.as_ref().is_some_and(|t| changed(&t.link)) {
+                self.pending = None;
+            }
+        }
+        for link in tx.keys()? {
+            if policy.allows(&link, true)
+                && self.policy.as_ref().is_none_or(|old| {
+                    old.allows(&link, true)
+                        && old.since == policy.since
+                        && old.cases.get(&link) == policy.cases.get(&link)
+                })
+            {
+                continue;
+            }
+            for notice in tx.notices(&link)? {
+                tx.dismiss(notice.id)?;
+            }
+            if let Some(mut case) = Case::read(&tx, &link)? {
+                if case.profile.link() != link {
+                    return Err("Сверьте ключ сохранённого производства.".into());
+                }
+                let changed = case.retire_updates(&tx)?;
+                if changed {
+                    case.put(&tx)?;
+                }
+            }
+            tx.skip_files(&link)?;
+        }
+        self.policy = Some(policy.clone());
+        self.save(tx)
+    }
+}

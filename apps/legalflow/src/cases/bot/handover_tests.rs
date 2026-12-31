@@ -78,7 +78,7 @@ fn check_regrant(change: &str) -> Result<()> {
             // Ошибка в последней карточке должна откатить и предыдущие
             // изменения, включая снятие текста и обновление прав.
             let tx = db.case_session()?;
-            tx.put("zzz", "{}")?;
+            tx.put("zzz", &tx.load(&other)?.unwrap())?;
             let mut interrupted = State::load(&tx)?;
             assert!(interrupted.synchronize(tx, &revoked).is_err());
             let tx = db.case_session()?;
@@ -120,9 +120,16 @@ fn check_regrant(change: &str) -> Result<()> {
     tx.finish()?;
     let messages = finish(&mut db, &inbox, &link)?;
     assert_eq!(messages.len(), usize::from(change == "unchanged"));
+    if change == "unchanged" {
+        assert!(messages[0].contains("об ознакомлении"));
+    }
     assert!(finish(&mut db, &inbox, &link)?.is_empty());
     let independent = finish(&mut db, &inbox, &other)?;
     assert_eq!(independent.len(), usize::from(change != "binding"));
+    if change != "binding" {
+        assert!(independent[0].contains("по второму спору"));
+    }
+    assert!(finish(&mut db, &inbox, &other)?.is_empty());
 
     inbox.as_of = "2030-01-15T10:01:00Z".parse()?;
     intake(&mut db, &inbox, &link, 44, "Новое определение")?;
