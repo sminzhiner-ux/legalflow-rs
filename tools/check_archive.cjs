@@ -27,6 +27,10 @@ function office() {
   fs.writeFileSync(path.join(dir, form.file), "abc");
   const entry = run("receive", "--originals", vault, receipt);
   run("links", "--apply", "examples/archive/link.json");
+  const group = JSON.parse(fs.readFileSync("examples/archive/with-attachments.json", "utf8"));
+  for (const item of group.related) fs.writeFileSync(path.join(dir, item.file), item.file);
+  fs.writeFileSync(receipt, JSON.stringify(group));
+  run("receive", "--originals", vault, receipt);
   const file = path.join(root, entry.current);
   const renamed = path.join(path.dirname(file), "Соглашение 100% #17.txt");
   fs.renameSync(file, renamed);
@@ -39,12 +43,16 @@ function office() {
   fs.unlinkSync(renamed);
   const missing = pageFile("Проверить.html");
   fs.writeFileSync(renamed, "abc");
+  fs.renameSync(path.join(root, "Маяк/Дела/Д-001 Претензия по аренде"), path.join(dir, "Отдельно"));
+  const lost = pageFile("Поиск папки.html");
+  fs.mkdirSync(path.join(root, "Северная линия/Дела/Д-001 Второй спор"));
+  const duplicate = pageFile("Повтор кода.html");
   assert.deepEqual(fs.readFileSync(index), before);
-  return {fresh, changed, missing, renamed};
+  return {fresh, changed, missing, renamed, lost, duplicate};
 }
 
 async function check() {
-  const {fresh, changed, missing, renamed} = office();
+  const {fresh, changed, missing, renamed, lost, duplicate} = office();
   const browser = await chromium.launch({executablePath:process.env.LEGALFLOW_CHROMIUM, chromiumSandbox:true});
   try {
     const context = await browser.newContext({offline:true, viewport:{width:1366,height:900}});
@@ -76,6 +84,10 @@ async function check() {
     await viewer.waitForLoadState();
     assert.equal(await viewer.locator("body").innerText(), "abc");
     await viewer.close();
+    for (const value of ["Объём.pdf", "Объем.sig"]) {
+      await search(value);
+      assert.equal(await count(), 1);
+    }
     await search("03 14 договор");
     assert.equal(await count(), 1);
     await page.locator("summary").filter({hasText:"100%"}).click();
@@ -99,6 +111,14 @@ async function check() {
       assert.equal(await page.locator("a").count(), 0);
       assert.ok(await fits());
     }
+    await page.goto(lost);
+    assert.equal(await count(), 3);
+    assert.match(await page.locator("#count").innerText(), /на месте · 2 \/ Не найдены · 1/);
+    assert.ok(await page.locator("#list").getByText("Папка не найдена").isVisible());
+    await page.goto(duplicate);
+    const totals = await page.locator("#count").innerText();
+    assert.match(totals, /на месте · 3 \/ Не найдены · 1/);
+    assert.match(totals, /Пар клиент \+ код · 2/);
     assert.deepEqual(errors, []);
     console.log("Опись без сети, поиск, история, предупреждения и переход к точной редакции проверены.");
   } finally { await browser.close(); }

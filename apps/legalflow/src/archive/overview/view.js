@@ -83,7 +83,7 @@ function matches(search, title, fields) {
   });
 }
 
-function describe(c) {
+function describe(c, position) {
   const links = data.links.filter(l => l.decision.target_case === c.id);
   const incoming = data.receipts.filter(r => r.case_id === c.id);
   const flags = [];
@@ -91,7 +91,7 @@ function describe(c) {
   if (c.duplicate_code) flags.push("Код повторяется у клиента. Проверьте обе папки.");
   if (!c.code) flags.push("Уточните код дела.");
   if (data.confirmed && !data.confirmed.includes(c.id)) flags.push("Папка вне утверждённого списка дел.");
-  if (incoming.some(r => !r.document)) flags.push("Не все поступления подтверждены.");
+  if (incoming.some(r => r.pending)) flags.push("Не все поступления подтверждены.");
   const notes = [...flags];
   if (links.some(l => !l.current)) notes.push("Проверьте редакции в производствах.");
   if (c.files.some(d => d.current.kind === "missing" || d.current.kind === "changed")) {
@@ -102,9 +102,10 @@ function describe(c) {
     ...c.previous_paths.map(leaf), ...c.folders.map(leaf),
     ...c.files.flatMap(d => [d.current, ...d.history].map(v => leaf(v.file.path))),
     ...links.map(l => l.decision.proceeding),
-    ...incoming.map(r => [r.form.source, r.form.title, r.form.file, r.form.id].join(" "))
+    ...incoming.flatMap(r => [r.form, ...(r.form.related || [])].map(input =>
+      [r.form.source, input.title, input.file, r.form.id].join(" ")))
   ];
-  return {c, client:c.client, title, fields, flags, notes, links, incoming};
+  return {c, client:c.client, title, fields, pair:data.pairs[position], notes, links, incoming};
 }
 
 function sources(parent, doc, incoming) {
@@ -202,6 +203,7 @@ function show(item) {
   for (const doc of c.files) documentRow(group, doc, incoming);
 }
 
+data.receipts.forEach((r, i) => {r.pending = data.pending[i];});
 const all = data.cases.map(describe);
 for (const file of data.loose) all.push({client:file.client, file, title:leaf(file.path),
   fields:[file.path], notes:["Файл без дела. Уточните принадлежность."]});
@@ -215,8 +217,13 @@ function filter() {
     && (!$("review").checked || item.notes.length)
     && matches(search, item.client + " " + item.title, item.fields));
   if (!results.includes(selected)) selected = results[0];
-  const count = results.filter(item => item.c).length;
-  $("count").textContent = "Папки дел · " + count + "    /    Без дела · " + (results.length - count);
+  const cases = results.filter(item => item.c);
+  const visible = cases.filter(item => !item.c.missing_since);
+  const pairs = new Set(visible.filter(item => item.pair).map(item => JSON.stringify(item.pair)));
+  const count = $("count");
+  count.replaceChildren();
+  add(count, "div", "Папки на месте · " + visible.length + " / Не найдены · " + (cases.length - visible.length));
+  add(count, "div", "Пар клиент + код · " + pairs.size + " / Без дела · " + (results.length - cases.length));
   const list = $("list");
   list.replaceChildren();
   for (const item of results) {
@@ -230,7 +237,8 @@ function filter() {
     if (item === selected) row.setAttribute("aria-current", "true");
     add(row, "small", item.client);
     add(row, "span", item.title);
-    if (item.notes.length) add(row, "span", item.c ? "Проверить" : "Без дела", "flag");
+    if (item.c?.missing_since) add(row, "span", "Папка не найдена", "flag");
+    else if (item.notes.length) add(row, "span", item.c ? "Проверить" : "Без дела", "flag");
   }
   show(selected);
 }

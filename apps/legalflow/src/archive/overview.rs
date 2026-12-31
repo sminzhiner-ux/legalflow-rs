@@ -3,6 +3,7 @@
 use super::history::{Catalog, in_package};
 use super::{links, reconcile};
 use legalflow_archive::placement;
+use legalflow_storage::archive::{self, Snapshot};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -19,6 +20,7 @@ pub(super) fn save(
     index: &Path,
     name: &OsStr,
     catalog: &Catalog,
+    saved: &Snapshot,
 ) -> Result<Vec<u8>, &'static str> {
     let name = name.to_str().ok_or(SAVE)?;
     let mut files = BTreeMap::new();
@@ -45,6 +47,8 @@ pub(super) fn save(
         "checked": catalog.checked, "created": reconcile::now(),
         "clients": catalog.areas.iter().map(|a| &a.client).collect::<Vec<_>>(),
         "cases": catalog.cases, "loose": catalog.unassigned,
+        "pairs": catalog.cases.iter().map(|c| super::client_code(&c.client, c.code.as_deref())).collect::<Vec<_>>(),
+        "pending": catalog.receipts.iter().map(|r| r.pending()).collect::<Vec<_>>(),
         "confirmed": catalog.managed.as_ref().map(|m| &m.confirmed),
         "files": files, "receipts": catalog.receipts,
         "links": links::active(catalog)
@@ -58,6 +62,10 @@ pub(super) fn save(
         .replace("{{script}}", SCRIPT)
         .replace("{{tag}}", &tag)
         .replace("{{snapshot}}", &snapshot);
-    placement::report(root, index, name, html.as_bytes()).map_err(|_| SAVE)?;
+    archive::with_current(index, saved, || {
+        placement::report(root, index, name, html.as_bytes())
+    })
+    .map_err(|_| "Опись могла измениться. Повторите формирование обзора.")?
+    .map_err(|_| SAVE)?;
     serde_json::to_vec(&json!({"report":name,"checked":catalog.checked})).map_err(|_| SAVE)
 }

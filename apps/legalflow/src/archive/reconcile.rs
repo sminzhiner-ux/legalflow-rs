@@ -125,7 +125,10 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         if let Some(managed) = &catalog.managed {
             managed.for_write(root, source, &path)?;
         }
-        return super::overview::save(root, &index()?, name, &catalog);
+        if path != index()? {
+            return Err(INDEX);
+        }
+        return super::overview::save(root, &path, name, &catalog, previous.as_ref().ok_or(INDEX)?);
     }
     let output = serde_json::to_vec_pretty(&Report {
         revision,

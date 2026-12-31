@@ -72,6 +72,24 @@ pub fn load(path: &Path) -> Result<Snapshot> {
     )?)
 }
 
+/// Публикация результата рассчитана на прочитанный снимок. Пока она идёт,
+/// транзакция чтения не позволяет другому процессу подтвердить замену снимка.
+pub fn with_current<T>(path: &Path, expected: &Snapshot, publish: impl FnOnce() -> T) -> Result<T> {
+    header(path)?;
+    let mut db = connect(path, false)?;
+    let tx = db.transaction()?;
+    validate(&tx)?;
+    let current: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM inventory WHERE id=1 AND revision=?1 AND state=?2)",
+        params![expected.revision, expected.state],
+        |row| row.get(0),
+    )?;
+    if !current {
+        return Err("Опись изменилась. Повторите сверку.".into());
+    }
+    Ok(publish())
+}
+
 /// Публикуем целиком и без замены даже пустого чужого файла.
 pub fn create(path: &Path, state: &str) -> Result<()> {
     let temp = NamedTempFile::new_in(path.parent().ok_or("Нужна папка индекса.")?)?;

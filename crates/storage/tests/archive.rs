@@ -28,6 +28,30 @@ fn unfinished_or_stale_survey_does_not_replace_a_confirmed_one() {
 }
 
 #[test]
+fn a_result_is_only_published_while_the_same_snapshot_is_current() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("index");
+    archive::create(&file, "[1]").unwrap();
+    let old = archive::load(&file).unwrap();
+    archive::replace(&file, &old, "[2]").unwrap();
+    let stale = || panic!("Старая привязка не должна попасть в опись");
+    assert!(archive::with_current(&file, &old, stale).is_err());
+    let mut wrong = archive::load(&file).unwrap();
+    wrong.state = old.state;
+    assert!(archive::with_current(&file, &wrong, stale).is_err());
+    let writer = rusqlite::Connection::open(&file).unwrap();
+    writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let update = || writer.execute("UPDATE inventory SET revision=3", []);
+    let latest = archive::load(&file).unwrap();
+    archive::with_current(&file, &latest, || {
+        let err = update().unwrap_err();
+        assert_eq!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+    })
+    .unwrap();
+    assert_eq!(update().unwrap(), 1);
+}
+
+#[test]
 fn archive_never_replaces_service_or_foreign_files() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("service");
