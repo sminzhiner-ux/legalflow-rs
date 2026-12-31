@@ -203,6 +203,9 @@ fn interruption_between_summary_files_only_leaves_the_second_one_to_send() -> Re
     assert_eq!(received[0].files.len(), 1);
     let first = received[0].files[0].clone();
     drop(db);
+    let info = service::information(&path)?;
+    assert_eq!(info["неизвестная_доставка"], true);
+    assert_eq!(info["автоматическая_доставка"]["файлы_заседаний"], 1);
     let mut db = Store::open(&path)?;
     req.reply = Reply::Accepted;
     let after = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
@@ -211,6 +214,9 @@ fn interruption_between_summary_files_only_leaves_the_second_one_to_send() -> Re
     assert_eq!(received[1].text, "");
     assert_eq!(received[1].files.len(), 1);
     assert_ne!(first, received[1].files[0]);
+    let info = service::information(&path)?;
+    assert_eq!(info["неизвестная_доставка"], true);
+    assert_eq!(info["автоматическая_доставка"]["файлы_заседаний"], 0);
     req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
     assert_eq!(received.len(), 2);
     Ok(())
@@ -219,23 +225,60 @@ fn interruption_between_summary_files_only_leaves_the_second_one_to_send() -> Re
 #[test]
 fn rejected_alert_does_not_report_a_pause_after_recovery() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let mut db = Store::open(&tmp.path().join("case.sqlite"))?;
+    let path = tmp.path().join("case.sqlite");
+    let mut db = Store::open(&path)?;
+    let queued = || -> Result<Value> {
+        Ok(service::information(&path)?["автоматическая_доставка"]["есть_задания_на_текст"].take())
+    };
     let mut req = sample()?;
     let start = "2030-01-15T05:30:00Z";
     let tx = db.case_session()?;
     tx.pause(start, "Перерыв КАД")?;
     tx.defer_alert()?;
     tx.finish()?;
+    assert_eq!(queued()?, true);
     req.reply = Reply::Rejected;
     assert!(req.alerts(&mut db)?.is_empty());
+    assert_eq!(queued()?, true);
     let tx = db.case_session()?;
     tx.resume(start, "2030-01-15T06:00:00Z")?;
     tx.finish()?;
     req.reply = Reply::Accepted;
     assert!(req.alerts(&mut db)?.is_empty());
+    assert_eq!(queued()?, false);
     let history = delivery::service_history(&mut db)?;
     assert_eq!(history[0]["result"], "Временный отказ");
     assert_eq!(history.as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn rejected_file_disappears_after_cancellation_or_withdrawal() -> Result<()> {
+    for cancel in [true, false] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("case.sqlite");
+        let mut db = Store::open(&path)?;
+        let mut req = moved()?;
+        req.reply = Reply::FileRejected;
+        let mut received = Vec::new();
+        let card = req.process(&mut db, &mut vec![], &mut received, |_| unreachable!())?;
+        let link = card["link"].as_str().unwrap();
+        drop(db);
+        let info = service::information(&path)?;
+        assert_eq!(info["неизвестная_доставка"], false);
+        assert_eq!(info["автоматическая_доставка"]["файлы_заседаний"], 1);
+        let mut db = Store::open(&path)?;
+        if cancel {
+            prepare(&cancellation(link)?, &mut db)?;
+        } else {
+            let tx = db.case_session()?;
+            tx.skip_files(link)?;
+            tx.finish()?;
+        }
+        let queue = &service::information(&path)?["автоматическая_доставка"];
+        assert_eq!(queue["есть_задания_на_текст"], cancel);
+        assert_eq!(queue["файлы_заседаний"], 0);
+    }
     Ok(())
 }
 

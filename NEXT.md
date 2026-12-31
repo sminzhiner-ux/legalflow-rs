@@ -1,10 +1,10 @@
 # LegalFlow - подготовка контрольной недели
 
-[Задача № 88](https://github.com/sminzhiner-ux/legalflow-rs/issues/88). [Предложение № 89](https://github.com/sminzhiner-ux/legalflow-rs/pull/89). База 24. Устав 0.72.
+[Задача № 90](https://github.com/sminzhiner-ux/legalflow-rs/issues/90). База 24. Устав 0.72.
 
 ## Перед пилотом
 
-В [учебном комплекте](dsm/kit/README.md#ускоренная-проверка-недели) проверяем путь от первой сводки до отмены и возврата ежедневной копии. Для слияния № 89 нужны пять успешных заданий GitHub Actions, независимое ревью и решение владельца по итоговому коммиту. Обновление службы наблюдения [№ 87](https://github.com/sminzhiner-ux/legalflow-rs/pull/87) уже в основной ветке. Причины остальных сетевых сбоев и проверка доступа владельца остаются в [№ 86](https://github.com/sminzhiner-ux/legalflow-rs/issues/86) и [№ 83](https://github.com/sminzhiner-ux/legalflow-rs/issues/83).
+В основной ветке есть [ускоренная проверка недели](dsm/kit/README.md#ускоренная-проверка-недели) из [№ 89](https://github.com/sminzhiner-ux/legalflow-rs/pull/89). В [сводке очереди](dsm/kit/README.md#сверка-очереди) отделяем задания на автоматические сообщения и файлы от ручных запросов и неизвестных результатов. Для слияния нужны пять успешных заданий GitHub Actions, независимое ревью и решение по итоговой версии. Причины остальных сетевых сбоев и проверка доступа владельца остаются в [№ 86](https://github.com/sminzhiner-ux/legalflow-rs/issues/86) и [№ 83](https://github.com/sminzhiner-ux/legalflow-rs/issues/83).
 
 ## Дальше
 

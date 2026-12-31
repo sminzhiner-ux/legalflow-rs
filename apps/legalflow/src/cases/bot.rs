@@ -99,16 +99,18 @@ pub(super) fn saved_policy(tx: &CaseSession<'_>) -> Result<bool> {
     Ok(State::load(tx)?.policy.is_some())
 }
 
-pub(super) fn handover(tx: &CaseSession<'_>) -> Result<Value> {
-    if tx.telegram()?.is_none() {
-        return Ok(Value::Null);
-    }
-    let state = State::load(tx)?;
-    Ok(json!({
+pub(super) fn handover(tx: &CaseSession<'_>) -> Result<(Value, bool)> {
+    let Some(saved) = tx.telegram()? else {
+        return Ok((Value::Null, false));
+    };
+    let state: State = serde_json::from_str(&saved)?;
+    let retry = state.copy_warning.is_some_and(|warning| warning.waiting());
+    let chat = json!({
         "имитация":state.mock, "позиция":state.offset,
         "обработка":state.pending.is_some(), "ожидают":state.waiting.len(),
         "без_подтверждения":state.uncertain
-    }))
+    });
+    Ok((chat, retry))
 }
 
 pub(super) fn reserve(db: &mut Store, mock: bool) -> Result<()> {

@@ -98,9 +98,22 @@ impl Order {
 
 impl Case {
     pub(in crate::cases) fn orders(&self, now: DateTime<Utc>) -> Vec<Order> {
-        let today = now
-            .with_timezone(&FixedOffset::east_opt(10800).unwrap())
-            .date_naive();
+        self.collect_orders(Some(now))
+    }
+
+    // Только для сверки сохранённых назначений. Более позднее открытие
+    // копии само по себе не закрывает передачу. Для выдачи нужен orders(now).
+    pub(in crate::cases) fn recorded_orders(&self) -> Vec<Order> {
+        self.collect_orders(None)
+    }
+
+    fn collect_orders(&self, at: Option<DateTime<Utc>>) -> Vec<Order> {
+        let clock = at.map(|now| {
+            let today = now
+                .with_timezone(&FixedOffset::east_opt(10800).unwrap())
+                .date_naive();
+            (now, today)
+        });
         let key = self.profile.key();
         let section = self.archive.section(&self.profile.proceeding_id);
         let owners = self.archive.pdf_owners();
@@ -190,8 +203,9 @@ impl Case {
                     party: party.filter(|_| problem.is_none()),
                     ours: problem.is_none() && parties.iter().any(|p| p.id == self.client),
                     active: problem.is_none()
-                        && received_at <= now
-                        && source.day.is_none_or(|day| day >= today),
+                        && clock.is_none_or(|(now, today)| {
+                            received_at <= now && source.day.is_none_or(|day| day >= today)
+                        }),
                     source,
                 };
                 // Если одна из двух копий пропала, используем проверенную.

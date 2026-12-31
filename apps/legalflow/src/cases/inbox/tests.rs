@@ -4,6 +4,53 @@ use std::fs;
 use std::path::Path;
 
 #[test]
+fn handover_sees_mail_between_intake_and_preparing_the_message() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let path = root.join("db");
+    let mail = root.join("mail");
+    fs::create_dir(&mail)?;
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let letters = examples.join("mail");
+    let inbox: Value = serde_json::from_slice(&fs::read(letters.join("inbox.json"))?)?;
+    fs::write(mail.join("inbox.json"), json!([inbox[0]]).to_string())?;
+    fs::copy(letters.join("1.headers"), mail.join("1.headers"))?;
+    let letter = fs::read_to_string(letters.join("1.txt"))?
+        .lines()
+        .filter(|s| !s.starts_with("Заседание:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(mail.join("1.txt"), letter)?;
+    let mut db = Store::open(&path)?;
+    let open: Request = serde_json::from_slice(&fs::read(examples.join("case.json"))?)?;
+    let view = open.process(&mut db, &mut vec![], &mut vec![], |_| unreachable!())?;
+    let link = view["link"].as_str().unwrap();
+    let req: Request = serde_json::from_slice(&fs::read(examples.join("inbox.json"))?)?;
+    req.intake(
+        &mut db,
+        &mut Mailbox::examine(&mail, req.as_of)?,
+        &mut vec![],
+        &mut vec![],
+    )?;
+    let tx = db.case_session()?;
+    assert_eq!(tx.mail_receipts()?.len(), 1);
+    assert!(!tx.pending_messages()?);
+    assert_eq!(Case::read(&tx, link)?.unwrap().mail_updates.len(), 1);
+    tx.finish()?;
+    drop(db);
+    let queued = || -> Result<Value> {
+        let info = crate::cases::service::information(&path)?;
+        Ok(info["автоматическая_доставка"]["есть_задания_на_текст"].clone())
+    };
+    assert_eq!(queued()?, true);
+    let result: Value = serde_json::from_str(&req.inbox(&path, &mail)?)?;
+    assert_eq!(result["received"].as_array().unwrap().len(), 1);
+    assert_eq!(result["received"][0]["files"], json!([]));
+    assert_eq!(queued()?, false);
+    Ok(())
+}
+
+#[test]
 fn polling_after_mail_commit_cannot_deliver_the_intermediate_time() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;

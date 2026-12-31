@@ -54,6 +54,18 @@ impl CaseSession<'_> {
         )?)
     }
 
+    /// Задания по актам, сводкам и предупреждениям, включая паузу до
+    /// создания уведомления. Несколько заданий могут войти в один текст.
+    pub fn pending_messages(&self) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending)
+             OR EXISTS(SELECT 1 FROM notices WHERE pending=1)
+             OR EXISTS(SELECT 1 FROM kad_pauses WHERE pending=1)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn uncertain(&self) -> Result<bool> {
         Ok(self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM dispatches WHERE outcome='unknown')
