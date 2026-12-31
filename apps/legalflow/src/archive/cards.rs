@@ -14,7 +14,8 @@ const CASE: &str = "Карточка дела.html";
 const CLIENT: &str = "Обзор клиента.html";
 const SELECT: &str = "Выберите подтверждённое дело или клиента в созданном архиве.";
 const ACCESS: &str = "Проверьте архив, опись и доступ к папке для страницы.";
-const OCCUPIED: &str = "Страница изменена вручную или занята. Сохраните её отдельно и сверьте путь.";
+const OCCUPIED: &str =
+    "Страница изменена вручную или занята. Сохраните её отдельно и сверьте путь.";
 const AGAIN: &str = "Страница не подтверждена. Проверьте опись и повторите команду.";
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -37,14 +38,19 @@ impl Target {
             Self::Case(id) => {
                 let c = catalog.cases.iter().find(|c| c.id == *id).ok_or(SELECT)?;
                 if catalog.confirmed(*id, &c.client).is_none()
-                    || c.duplicate_code || c.missing_since.is_some()
+                    || c.duplicate_code
+                    || c.missing_since.is_some()
                 {
                     return Err(SELECT);
                 }
                 Ok(format!("{}/{CASE}", c.path).into())
             }
             Self::Client(name) => {
-                let area = catalog.areas.iter().find(|a| a.client == *name).ok_or(SELECT)?;
+                let area = catalog
+                    .areas
+                    .iter()
+                    .find(|a| a.client == *name)
+                    .ok_or(SELECT)?;
                 let dir = area.path.strip_suffix("/Дела").ok_or(SELECT)?;
                 Ok(format!("{dir}/{CLIENT}").into())
             }
@@ -75,7 +81,9 @@ impl Page {
 pub(super) fn generated(pages: &[Page], id: u64, dir: &str, file: &super::Original) -> bool {
     file.path.file_name().is_some_and(|name| name == CASE)
         && file.path.parent() == Some(Path::new(dir))
-        && pages.iter().any(|p| p.target == Target::Case(id) && p.known(&file.sha256))
+        && pages
+            .iter()
+            .any(|p| p.target == Target::Case(id) && p.known(&file.sha256))
 }
 
 fn commit(
@@ -87,7 +95,7 @@ fn commit(
     let revision = old.revision.checked_add(1).ok_or(AGAIN)?;
     let state = serde_json::to_string(catalog).map_err(|_| AGAIN)?;
     archive::replace_when(index, old, &state, check).map_err(|_| AGAIN)?;
-    Ok(Snapshot {revision, state})
+    Ok(Snapshot { revision, state })
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
@@ -116,7 +124,9 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let path = target.path(&catalog)?;
     let before = placement::page_state(&root, &path).map_err(|_| ACCESS)?;
     let known = catalog.pages.iter().find(|p| p.target == target);
-    if let Some(hash) = &before && !known.is_some_and(|p| p.known(hash)) {
+    if let Some(hash) = &before
+        && !known.is_some_and(|p| p.known(hash))
+    {
         return Err(OCCUPIED);
     }
     let here = path.parent().and_then(|p| p.to_str()).ok_or(SELECT)?;
@@ -133,7 +143,11 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     }
     let hash = format!("{:x}", Sha256::digest(html.as_bytes()));
     catalog.pages.retain(|p| p.target != target);
-    catalog.pages.push(Page { target, current:before.clone(), preparing:Some(hash.clone()) });
+    catalog.pages.push(Page {
+        target,
+        current: before.clone(),
+        preparing: Some(hash.clone()),
+    });
     let unchanged = |expected| {
         placement::page_state(&root, &path).is_ok_and(|actual| actual.as_deref() == expected)
     };
@@ -141,9 +155,12 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     archive::with_current(&index, &pending, || {
         catalog.managed.as_ref().ok_or(ACCESS)?.verify(&root)?;
         placement::page(&root, &path, before.as_deref(), html.as_bytes()).map_err(|_| AGAIN)
-    }).map_err(|_| AGAIN)??;
+    })
+    .map_err(|_| AGAIN)??;
     let page = catalog.pages.last_mut().ok_or(AGAIN)?;
     page.current = page.preparing.take();
-    commit(&index, &pending, &catalog, || unchanged(Some(hash.as_str())))?;
+    commit(&index, &pending, &catalog, || {
+        unchanged(Some(hash.as_str()))
+    })?;
     Ok(output)
 }

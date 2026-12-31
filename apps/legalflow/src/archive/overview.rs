@@ -41,21 +41,46 @@ pub(super) fn render(
     folder: Option<&str>,
     selected: Option<(&Target, &str)>,
 ) -> Result<(String, usize), &'static str> {
-    let cases: Vec<_> = catalog.cases.iter().filter(|c| {
-        selected.is_none_or(|(target, _)| target.includes(c) && catalog.confirmed(c.id, &c.client).is_some())
-    }).collect();
+    let cases: Vec<_> = catalog
+        .cases
+        .iter()
+        .filter(|c| {
+            selected.is_none_or(|(target, _)| {
+                target.includes(c) && catalog.confirmed(c.id, &c.client).is_some()
+            })
+        })
+        .collect();
     let ids: BTreeSet<_> = cases.iter().map(|c| c.id).collect();
-    let clients: Vec<_> = catalog.areas.iter().filter(|a| match selected {
-        None => true,
-        Some((Target::Client(name), _)) => &a.client == name,
-        Some((Target::Case(_), _)) => cases.iter().any(|c| c.client == a.client),
-    }).map(|a| &a.client).collect();
+    let clients: Vec<_> = catalog
+        .areas
+        .iter()
+        .filter(|a| match selected {
+            None => true,
+            Some((Target::Client(name), _)) => &a.client == name,
+            Some((Target::Case(_), _)) => cases.iter().any(|c| c.client == a.client),
+        })
+        .map(|a| &a.client)
+        .collect();
     let confirmed = catalog.managed.as_ref().map(|m| {
-        m.confirmed.iter().filter(|id| ids.contains(*id)).collect::<Vec<_>>()
+        m.confirmed
+            .iter()
+            .filter(|id| ids.contains(*id))
+            .collect::<Vec<_>>()
     });
-    let receipts: Vec<_> = catalog.receipts.iter().filter(|r| ids.contains(&r.case_id)).collect();
-    let links: Vec<_> = links::active(catalog).into_iter().filter(|l| ids.contains(&l.decision.target_case)).collect();
-    let loose = if selected.is_some() { &[][..] } else { &catalog.unassigned[..] };
+    let receipts: Vec<_> = catalog
+        .receipts
+        .iter()
+        .filter(|r| ids.contains(&r.case_id))
+        .collect();
+    let links: Vec<_> = links::active(catalog)
+        .into_iter()
+        .filter(|l| ids.contains(&l.decision.target_case))
+        .collect();
+    let loose = if selected.is_some() {
+        &[][..]
+    } else {
+        &catalog.unassigned[..]
+    };
     let mut files = BTreeMap::new();
     for case in &cases {
         for (_, file) in case.present() {

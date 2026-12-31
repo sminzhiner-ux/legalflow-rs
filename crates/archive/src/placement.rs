@@ -273,7 +273,10 @@ pub fn extract(target: &super::creation::Location, files: &[(&str, Vec<u8>)]) ->
 /// на другие файлы не дают права на замену.
 pub fn page_state(base: &Path, relative: &Path) -> io::Result<Option<String>> {
     let parent = directory(base, relative.parent().ok_or_else(invalid)?, false)?;
-    let name = relative.file_name().and_then(|n| n.to_str()).ok_or_else(invalid)?;
+    let name = relative
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(invalid)?;
     if !name.ends_with(".html") || !allowed_name(name) || !fits(&parent.join(name)) {
         return Err(invalid());
     }
@@ -295,12 +298,7 @@ pub fn page_fits(size: usize) -> bool {
 
 /// В папке в это время не должно быть сторонних писателей. Непосредственно
 /// перед заменой вновь сверяем байты прежней, зарегистрированной страницы.
-pub fn page(
-    base: &Path,
-    relative: &Path,
-    before: Option<&str>,
-    html: &[u8],
-) -> io::Result<()> {
+pub fn page(base: &Path, relative: &Path, before: Option<&str>, html: &[u8]) -> io::Result<()> {
     if !page_fits(html.len()) || page_state(base, relative)?.as_deref() != before {
         return Err(invalid());
     }

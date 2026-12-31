@@ -6,8 +6,13 @@ const CLIENT: [&str; 2] = ["--client", "Северная линия"];
 
 fn cmd(p: &Practice, choice: [&str; 2], publish: bool) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_legalflow"));
-    command.args(["archive", "card"]).arg(&p.root).arg(&p.source)
-        .arg("--db").arg(&p.index).args(choice);
+    command
+        .args(["archive", "card"])
+        .arg(&p.root)
+        .arg(&p.source)
+        .arg("--db")
+        .arg(&p.index)
+        .args(choice);
     if publish {
         command.arg("--publish");
     }
@@ -18,7 +23,10 @@ fn card(p: &Practice, choice: [&str; 2], publish: bool) -> PathBuf {
     let out = cmd(p, choice, publish);
     assert!(out.status.success(), "{:?}", out.stderr);
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(result["state"], if publish { "published" } else { "preview" });
+    assert_eq!(
+        result["state"],
+        if publish { "published" } else { "preview" }
+    );
     p.root.join(result["path"].as_str().unwrap())
 }
 
@@ -83,7 +91,12 @@ fn never_replace_a_manual_page_or_publish_in_a_read_only_or_unplanned_case() {
     let extra = case.parent().unwrap().join("Д-099 Расходы");
     fs::create_dir(&extra).unwrap();
     let list = p.success("sync", None);
-    let found = list["cases"].as_array().unwrap().iter().find(|c| c["code"] == "Д-099").unwrap();
+    let found = list["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["code"] == "Д-099")
+        .unwrap();
     stopped(&p, ["--case", &found["id"].to_string()]);
     assert_eq!(fs::read_dir(&extra).unwrap().count(), 0);
 
@@ -139,8 +152,12 @@ fn read_only_and_duplicate_copies_never_give_permission_to_replace_a_page() {
     let copy = duplicate.join("Карточка дела.html");
     fs::copy(&page, &copy).unwrap();
     let list = p.success("sync", None);
-    let other = list["cases"].as_array().unwrap().iter()
-        .find(|c| c["path"].as_str().unwrap().ends_with("Другой спор")).unwrap();
+    let other = list["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"].as_str().unwrap().ends_with("Другой спор"))
+        .unwrap();
     assert_eq!(other["files"].as_array().unwrap().len(), 1);
     assert_eq!(list["cases"][1]["files"], json!([]));
     stopped(&p, CASE);
@@ -157,7 +174,9 @@ fn an_older_attempt_cannot_forget_the_page_just_published_by_another_command() {
     fs::write(&page, stale).unwrap();
     let seen = fs::read(&page).unwrap();
     archive::with_current(&p.index, &old, || fs::write(&page, &html).unwrap()).unwrap();
-    assert!(archive::replace_when(&p.index, &old, "{}", || fs::read(&page).unwrap() == seen).is_err());
+    assert!(
+        archive::replace_when(&p.index, &old, "{}", || fs::read(&page).unwrap() == seen).is_err()
+    );
     assert_eq!(archive::load(&p.index).unwrap().revision, old.revision);
     assert_eq!(card(&p, CASE, true), page);
     assert_eq!(p.success("sync", None)["cases"][1]["files"], json!([]));

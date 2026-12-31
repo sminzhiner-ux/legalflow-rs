@@ -116,7 +116,13 @@ pub fn create(path: &Path, state: &str) -> Result<()> {
 /// Между чтением и записью проходит обход диска без блокировки SQLite.
 /// Не позволяем старому обходу отменить более свежий, в том числе после возврата копии.
 pub fn replace(path: &Path, previous: &Snapshot, state: &str) -> Result<()> {
-    change(path, previous, state, TransactionBehavior::Immediate, || true)
+    change(
+        path,
+        previous,
+        state,
+        TransactionBehavior::Immediate,
+        || true,
+    )
 }
 
 /// Только для выдачи производной страницы. Дожидаемся конца чужой

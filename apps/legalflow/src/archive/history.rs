@@ -248,16 +248,22 @@ impl Case {
     }
 
     fn same_files(&self, entry: &Candidate, pages: &[super::cards::Page]) -> bool {
-        let mut present = self.files.iter().filter(|d| d.current.kind != Kind::Missing);
+        let mut present = self
+            .files
+            .iter()
+            .filter(|d| d.current.kind != Kind::Missing);
         if self.client != entry.client
             || Path::new(&self.path).parent() != Path::new(&entry.path).parent()
             || self.missing_since.is_some()
         {
             return false;
         }
-        let proposed: BTreeMap<_, _> = entry.files.iter()
+        let proposed: BTreeMap<_, _> = entry
+            .files
+            .iter()
             .filter(|f| !super::cards::generated(pages, self.id, &entry.path, f))
-            .map(|f| (&f.path, f)).collect();
+            .map(|f| (&f.path, f))
+            .collect();
         if proposed.is_empty() || present.clone().count() != proposed.len() {
             return false;
         }
@@ -352,7 +358,8 @@ impl Catalog {
         for case in &mut self.cases {
             let renamed = || {
                 let path = single.get(&case.pair()?)?;
-                case.same_files(entries.get(path)?, &self.pages).then_some(path.clone())
+                case.same_files(entries.get(path)?, &self.pages)
+                    .then_some(path.clone())
             };
             let path = if entries.contains_key(&case.path) {
                 Some(case.path.clone())
@@ -360,7 +367,9 @@ impl Catalog {
                 renamed()
             };
             if let Some(mut entry) = path.and_then(|p| entries.remove(&p)) {
-                entry.files.retain(|f| !super::cards::generated(&self.pages, case.id, &entry.path, f));
+                entry
+                    .files
+                    .retain(|f| !super::cards::generated(&self.pages, case.id, &entry.path, f));
                 case.reconcile(&mut self.next, &at, entry);
             } else {
                 case.missing(&at);

@@ -92,7 +92,10 @@ fn page_recheck_excludes_a_second_publisher_before_modifying_the_index() {
     let mut checked = false;
     let result = archive::replace_when(&file, &old, "[2]", || {
         checked = true;
-        assert_eq!(read().unwrap_err().sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+        assert_eq!(
+            read().unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
         false
     });
     assert!(checked && result.is_err());
