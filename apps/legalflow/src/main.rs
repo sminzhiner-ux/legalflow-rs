@@ -156,6 +156,9 @@ fn main() -> ExitCode {
         }
         (None | Some("--help" | "-h"), []) => {
             println!("  archive scan КОРЕНЬ ОБЛАСТЬ.json [--find СЛОВА]  Прочитать архив дел");
+            println!("  archive attach КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС  Сохранить первую опись");
+            println!("  archive sync КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС    Сверить изменения");
+            println!("  archive status --db ИНДЕКС   Узнать время последней успешной сверки");
             println!("  trial-originals --db БАЗА --case-dir ПАПКА  Проверить копию актов");
             println!(
                 "  service-info --db БАЗА  Пауза КАД, позиция чата, очередь и спорные передачи"
