@@ -26,13 +26,12 @@ pub fn section_name(name: &str) -> String {
 
 fn hidden(name: &str) -> bool {
     let name = section_name(name);
-    if name.starts_with("договоры и расчеты ") {
+    if name.starts_with("договоры и расчеты") {
         return true;
     }
     matches!(
         name.as_str(),
-        "договоры и расчеты"
-            | "закрыто"
+        "закрыто"
             | "закрытые"
             | "личное"
             | "личные"

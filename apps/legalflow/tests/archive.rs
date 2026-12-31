@@ -65,6 +65,7 @@ fn two_contracts_and_nested_dispute_are_visible_without_moving_files() {
     put(&root, "Маяк/Дела/Д-001 Претензия/Ответ.pdf");
     put(&root, "Линия/Дела/Отложено/Скрыто.pdf");
     put(&root, "Линия/Дела/Договоры и расчеты/Скрыто.pdf");
+    put(&root, "Линия/Дела/Договоры и расчёты-2026/Скрыто.pdf");
     put(&root, "Линия/Вне раздела/Скрыто.pdf");
     put(&root, &format!("{case}/Договоры и расчёты/Скрыто.pdf"));
 
