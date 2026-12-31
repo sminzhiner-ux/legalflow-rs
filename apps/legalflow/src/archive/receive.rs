@@ -325,7 +325,6 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     let form_path = placement::form_path(&root, &vault.path, form.as_ref()).map_err(|_| FORM)?;
     let form = Form::read(&root, &form_path)?;
     let source = Path::new(source);
-    let bytes = form.read_all(&root, &vault.path, &form_path, &index, source)?;
     let mut work = Intake {
         root,
         vault,
@@ -333,9 +332,17 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
         index,
         catalog,
         saved,
-        bytes,
+        bytes: Vec::new(),
     };
     work.refresh()?;
+    form.case(&work.catalog)?;
+    work.bytes = form.read_all(
+        &work.root,
+        &work.vault.path,
+        &form_path,
+        &work.index,
+        source,
+    )?;
     let pos = work.reserve(form)?;
     let state = work.publish(pos)?;
     let receipt = &work.catalog.receipts[pos];

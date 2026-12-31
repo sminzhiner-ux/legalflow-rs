@@ -147,3 +147,23 @@ fn equal_bytes_keep_both_source_names_and_the_order_but_only_one_working_file() 
     assert!(after["related"][0]["current"].is_null());
     assert_eq!(fs::read(altered).unwrap(), b"manual");
 }
+
+#[test]
+fn a_signature_before_its_attachment_keeps_the_original_order_but_cycles_are_refused() {
+    let p = Practice::office();
+    let mut form = package(&p);
+    let mut cycle = form.clone();
+    cycle["related"][1]["for"] = json!("Объём.pdf");
+    cycle["related"][2]["for"] = json!("17.xml");
+    p.stopped(&cycle);
+    cycle["related"][2]["for"] = json!("Объём.pdf");
+    p.stopped(&cycle);
+    assert_eq!(fs::read_dir(p.vault()).unwrap().count(), 0);
+    form["related"].as_array_mut().unwrap().swap(2, 3);
+    let accepted = p.accepted(&form, "recorded");
+    let files = &accepted["related"];
+    assert_eq!(files[2]["description"]["file"], "Объём.sig");
+    assert_eq!(files[2]["description"]["for"], files[3]["description"]["file"]);
+    let again = p.accepted(&form, "already_recorded");
+    assert_eq!(again["related"], *files);
+}

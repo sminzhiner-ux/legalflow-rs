@@ -61,19 +61,25 @@ impl Form {
             }
             extension(name)?;
         }
-        let mut parents = BTreeSet::from([&self.file]);
         for part in &self.related {
-            if !parents.contains(&part.parent) {
-                return Err(FORM);
-            }
             let ext = extension(&part.file)?.to_ascii_lowercase();
             match part.role {
                 Role::Signature if !matches!(ext.as_str(), "sig" | "sgn" | "sign" | "p7s") => return Err(FORM),
                 Role::Xml if ext != "xml" => return Err(FORM),
-                Role::Signature => {}
-                _ => {
-                    parents.insert(&part.file);
+                _ => {}
+            }
+            // Родитель может идти дальше по описи. Порядок из источника не меняем.
+            let mut link = &part.parent;
+            let mut visited = BTreeSet::new();
+            while link != &self.file {
+                if !visited.insert(link) {
+                    return Err(FORM);
                 }
+                let parent = self.related.iter().find(|p| &p.file == link).ok_or(FORM)?;
+                if parent.role == Role::Signature {
+                    return Err(FORM);
+                }
+                link = &parent.parent;
             }
         }
         Ok(())
