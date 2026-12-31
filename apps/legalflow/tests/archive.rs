@@ -154,6 +154,23 @@ fn an_attachment_is_not_a_closed_directory_or_a_new_dispute() {
 }
 
 #[test]
+fn refuse_nested_exclusions_even_when_all_folders_are_readable() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Работа");
+    let parent = "Линия/Дела/Отложено";
+    let inner = "Линия/Дела/Отложено/Старое";
+    let closed = "Линия/Дела/Договоры и расчёты/Счета";
+    fs::create_dir_all(root.join(inner)).unwrap();
+    fs::create_dir_all(root.join(closed)).unwrap();
+    fs::create_dir_all(root.join("Маяк/Дела")).unwrap();
+    let mut config = scope();
+    for paths in [json!([inner, parent]), json!([parent, inner]), json!([closed])] {
+        config["exclude"] = paths;
+        refused(scan(&root, &config, &[]));
+    }
+}
+
+#[test]
 fn verify_exclusions_before_reading_and_refuse_hard_links() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("Работа");

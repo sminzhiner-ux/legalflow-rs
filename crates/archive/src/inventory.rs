@@ -215,8 +215,22 @@ fn inspect(
     Ok(folder)
 }
 
+fn exclusions(paths: &[String]) -> io::Result<BTreeSet<String>> {
+    let excluded: BTreeSet<_> = paths.iter().cloned().collect();
+    for path in &excluded {
+        checked(path)?;
+        for (end, _) in path.match_indices('/') {
+            let parent = &path[..end];
+            let name = parent.rsplit('/').next().ok_or_else(invalid)?;
+            if excluded.contains(parent) || hidden(name) || name.starts_with("~$") {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(excluded)
+}
+
 fn exclusion(base: &Path, areas: &[&str], path: &str) -> io::Result<()> {
-    checked(path)?;
     let Some((area, rest)) = areas.iter().find_map(|area| {
         path.strip_prefix(*area)?
             .strip_prefix('/')
@@ -245,6 +259,7 @@ fn exclusion(base: &Path, areas: &[&str], path: &str) -> io::Result<()> {
 }
 
 pub fn scan(base: &Path, areas: &[&str], exclude: &[String]) -> io::Result<Vec<Folder>> {
+    let excluded = exclusions(exclude)?;
     let base = root(base)?;
     let mut selected = Vec::new();
     for area in areas {
@@ -262,10 +277,8 @@ pub fn scan(base: &Path, areas: &[&str], exclude: &[String]) -> io::Result<Vec<F
         }
         selected.push(area_key);
     }
-    let mut excluded = BTreeSet::new();
-    for path in exclude {
+    for path in &excluded {
         exclusion(&base, areas, path)?;
-        excluded.insert(path.clone());
     }
     if selected.is_empty() {
         return Err(invalid());
