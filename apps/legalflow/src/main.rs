@@ -170,7 +170,9 @@ fn main() -> ExitCode {
             println!("  archive plan КОРЕНЬ ДЕЛА.json --db ИНДЕКС   Проверить будущие пути");
             println!("  archive create КОРЕНЬ ДЕЛА.json --db ИНДЕКС --approve КОД   Создать");
             println!("  archive open КОРЕНЬ ДЕЛА.json --db ИНДЕКС ПОРУЧЕНИЕ.json [--approve КОД]");
-            println!("  archive inbox КОРЕНЬ ДЕЛА.json --db ИНДЕКС [--client ИМЯ | --case ID] [--find СЛОВА]");
+            println!(
+                "  archive inbox КОРЕНЬ ДЕЛА.json --db ИНДЕКС [--client ИМЯ | --case ID] [--find СЛОВА]"
+            );
             println!("  archive receive КОРЕНЬ ДЕЛА.json --db ИНДЕКС --originals ПАПКА БЛАНК.json");
             println!("  archive links КОРЕНЬ ДЕЛА.json --db ИНДЕКС [--apply СВЯЗЬ.json]");
             println!("  archive attach КОРЕНЬ ОБЛАСТЬ.json --db ИНДЕКС  Сохранить первую опись");

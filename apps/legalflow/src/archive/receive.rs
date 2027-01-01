@@ -96,7 +96,9 @@ impl Form {
     fn folder(&self, case: &Case) -> Result<String> {
         let mut section = match self.section.as_str() {
             "Договоры" => "01 Материалы дела/Договоры".to_owned(),
-            super::INBOX | "01 Материалы дела" | "02 Досудебная работа" | "04 Исполнение" => self.section.clone(),
+            super::INBOX | "01 Материалы дела" | "02 Досудебная работа" | "04 Исполнение" => {
+                self.section.clone()
+            }
             "Первая инстанция" | "Апелляция" | "Кассация" => {
                 let position = match self.section.as_str() {
                     "Первая инстанция" => 1,

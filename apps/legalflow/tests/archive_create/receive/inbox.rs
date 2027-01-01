@@ -26,7 +26,10 @@ fn report(p: &Practice, args: &[&str], complete: bool) -> Value {
         assert!(!result["warnings"].as_array().unwrap().is_empty());
     }
     assert_eq!(result["complete"], complete);
-    assert_eq!(result["items"].as_array().unwrap().len() as u64, result["matched"].as_u64().unwrap());
+    assert_eq!(
+        result["items"].as_array().unwrap().len() as u64,
+        result["matched"].as_u64().unwrap()
+    );
     result
 }
 
@@ -78,11 +81,18 @@ fn three_levels_preserve_separate_paths_and_exclude_other_clients() {
     assert_eq!(one["items"][0]["case_id"], 2);
     assert_eq!(one["items"][0]["level"], "case");
     assert!(!one.to_string().contains("Письмо"));
-    let found = report(&p, &["--client", "Северная линия", "--find", "ВЫПИСКА № 17"], true);
+    let found = report(
+        &p,
+        &["--client", "Северная линия", "--find", "ВЫПИСКА № 17"],
+        true,
+    );
     assert_eq!(found["total"], 2);
     assert_eq!(found["matched"], 1);
     assert_eq!(found["items"], one["items"]);
-    assert_eq!(report(&p, &["--case","1","--find","Выписка"], true)["matched"], 0);
+    assert_eq!(
+        report(&p, &["--case", "1", "--find", "Выписка"], true)["matched"],
+        0
+    );
     for path in &paths {
         assert_eq!(fs::read(path).unwrap(), b"same");
     }
@@ -122,15 +132,18 @@ fn a_nested_case_is_reported_but_not_merged_into_the_parent() {
     assert_eq!(one["total"], 1);
     assert!(one.to_string().contains("Осмотр.zip"));
     assert!(!one.to_string().contains("Иное"));
-    assert_eq!(p.success("status",None)["present_cases"], 3);
+    assert_eq!(p.success("status", None)["present_cases"], 3);
 }
 
 #[test]
 fn only_approved_places_and_explicit_filters_can_be_chosen() {
     let mut p = Practice::office();
     for args in [
-        &["--client","Ошибка"][..], &["--case","Д-001"], &["--case","44"],
-        &["--client","Маяк","--case","2"], &["--find"," "],
+        &["--client", "Ошибка"][..],
+        &["--case", "Д-001"],
+        &["--case", "44"],
+        &["--client", "Маяк", "--case", "2"],
+        &["--find", " "],
     ] {
         refused(&p, args);
     }
@@ -138,7 +151,7 @@ fn only_approved_places_and_explicit_filters_can_be_chosen() {
     fs::write(&input, b"sample").unwrap();
     fs::hard_link(&input, p.index.with_file_name("Другое имя")).unwrap();
     refused(&p, &[]);
-    report(&p, &["--client","Маяк"], true);
+    report(&p, &["--client", "Маяк"], true);
     let scope = p.success("plan", None)["scope"].clone();
     p.index = p.index.with_file_name("reader.lfidx");
     p.source = p.source.with_file_name("scope.json");

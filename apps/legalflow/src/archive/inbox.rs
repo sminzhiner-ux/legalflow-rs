@@ -44,11 +44,17 @@ struct List {
 
 impl List {
     fn warn(&mut self, place: &Place, reason: &'static str) {
-        self.warnings.push(Notice {place: place.clone(), reason});
+        self.warnings.push(Notice {
+            place: place.clone(),
+            reason,
+        });
     }
 
     fn add(&mut self, place: &Place, file: Original) {
-        self.documents.push(Row {place: place.clone(), file});
+        self.documents.push(Row {
+            place: place.clone(),
+            file,
+        });
     }
 
     fn collect(&mut self, place: &Place, tree: Folder) {
@@ -62,7 +68,11 @@ impl List {
 
     fn outside_cases(&mut self, root: &Path, client: Option<&str>) -> Result<()> {
         let place = Place {
-            level: if client.is_some() { "client" } else { "general" },
+            level: if client.is_some() {
+                "client"
+            } else {
+                "general"
+            },
             client: client.map(str::to_owned),
             case_id: None,
             directory: client.map_or_else(|| INBOX.to_owned(), |c| format!("{c}/{INBOX}")),
@@ -98,7 +108,10 @@ impl List {
             other.missing_since.is_none() && Path::new(&other.path).starts_with(&place.directory)
         });
         if nested {
-            self.warn(&place, "Внутри найдено отдельное дело. Его файлы не включены.");
+            self.warn(
+                &place,
+                "Внутри найдено отдельное дело. Его файлы не включены.",
+            );
         }
         for (_, file) in case.present() {
             if file.path.starts_with(&place.directory) {
@@ -120,7 +133,11 @@ impl List {
                 }
             }
             Some(Target::Client(name)) => {
-                let area = catalog.areas.iter().find(|a| a.client == *name).ok_or(SELECT)?;
+                let area = catalog
+                    .areas
+                    .iter()
+                    .find(|a| a.client == *name)
+                    .ok_or(SELECT)?;
                 rows.outside_cases(root, Some(&area.client))?;
             }
             Some(Target::Case(id)) if !known.contains(id) => return Err(SELECT),
@@ -139,7 +156,8 @@ impl List {
         if let Some(value) = query {
             let normalized = key(value);
             let words: Vec<_> = normalized.split_whitespace().collect();
-            self.documents.retain(|row| contains(&row.file.path.to_string_lossy(), &words));
+            self.documents
+                .retain(|row| contains(&row.file.path.to_string_lossy(), &words));
         }
         self.documents.sort_by(|a, b| a.file.path.cmp(&b.file.path));
         let complete = self.warnings.is_empty();
@@ -148,14 +166,20 @@ impl List {
             "total": total, "matched": self.documents.len(), "items": self.documents,
             "warnings": self.warnings
         });
-        Ok((serde_json::to_vec_pretty(&report).map_err(|_| ACCESS)?, complete))
+        Ok((
+            serde_json::to_vec_pretty(&report).map_err(|_| ACCESS)?,
+            complete,
+        ))
     }
 }
 
 fn options(args: &[OsString]) -> Result<(Option<Target>, Option<&str>)> {
     let (selection, query) = match args {
         [other @ .., flag, text] if flag == "--find" => {
-            let query = text.to_str().filter(|s| !s.trim().is_empty()).ok_or(SELECT)?;
+            let query = text
+                .to_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(SELECT)?;
             (other, Some(query))
         }
         _ => (args, None),
