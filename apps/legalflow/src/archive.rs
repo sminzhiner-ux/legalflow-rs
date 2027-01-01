@@ -2,6 +2,7 @@
 //! подтверждения связи с производством или с записью в другой базе.
 mod cards;
 mod history;
+mod inbox;
 mod initialize;
 mod links;
 mod opening;
@@ -13,16 +14,42 @@ use legalflow_archive::Original;
 use legalflow_archive::inventory::{self, Folder, key};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const INBOX: &str = "00 Входящие";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Client {
     name: String,
     cases: String,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Target {
+    Case(u64),
+    Client(String),
+}
+
+impl Target {
+    fn read(flag: &OsStr, id: &OsStr) -> Option<Self> {
+        let name = id.to_str()?;
+        match flag.to_str()? {
+            "--case" => Some(Self::Case(name.parse().ok()?)),
+            "--client" => Some(Self::Client(name.to_owned())),
+            _ => None,
+        }
+    }
+
+    fn includes(&self, case: &history::Case) -> bool {
+        match self {
+            Self::Case(id) => *id == case.id,
+            Self::Client(name) => name == &case.client,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -219,6 +246,9 @@ fn settings(root: &Path, source: &Path) -> Result<Scope> {
 }
 
 pub fn run(args: &[OsString]) -> std::result::Result<(Vec<u8>, bool), &'static str> {
+    if matches!(args.first(), Some(a) if a == "inbox") {
+        return inbox::run(args);
+    }
     if matches!(args.first(), Some(a) if a == "verify" || a == "recover") {
         return receive::recovery::run(args);
     }

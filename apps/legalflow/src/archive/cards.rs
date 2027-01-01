@@ -1,7 +1,7 @@
 //! Одна выбранная страница в подтверждённом архиве. Сначала сохраняем
 //! контрольные суммы, затем публикуем и закрываем намерение в описи.
-use super::history::{Case, Catalog};
-use super::{inventory, overview, reconcile};
+use super::history::Catalog;
+use super::{Target, inventory, overview, reconcile};
 use legalflow_archive::placement;
 use legalflow_storage::archive::{self, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -18,21 +18,7 @@ const OCCUPIED: &str =
     "Страница изменена вручную или занята. Сохраните её отдельно и сверьте путь.";
 const AGAIN: &str = "Страница не подтверждена. Проверьте опись и повторите команду.";
 
-#[derive(Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Target {
-    Case(u64),
-    Client(String),
-}
-
 impl Target {
-    pub fn includes(&self, case: &Case) -> bool {
-        match self {
-            Self::Case(id) => *id == case.id,
-            Self::Client(name) => name == &case.client,
-        }
-    }
-
     fn path(&self, catalog: &Catalog) -> Result<PathBuf> {
         match self {
             Self::Case(id) => {
@@ -110,12 +96,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Vec<u8>> {
     if flag != "--db" {
         return Err(SELECT);
     }
-    let name = id.to_str().ok_or(SELECT)?;
-    let target = match selection.to_str() {
-        Some("--case") => Target::Case(name.parse().map_err(|_| SELECT)?),
-        Some("--client") => Target::Client(name.to_owned()),
-        _ => return Err(SELECT),
-    };
+    let target = Target::read(selection, id).ok_or(SELECT)?;
     let root = inventory::root(root.as_ref()).map_err(|_| ACCESS)?;
     let index = inventory::index_path(Some(&root), index.as_ref(), false).map_err(|_| ACCESS)?;
     let saved = archive::load(&index).map_err(|_| ACCESS)?;
