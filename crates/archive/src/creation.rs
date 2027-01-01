@@ -16,6 +16,43 @@ pub struct Location {
 }
 
 impl Location {
+    /// Проверяем одно место в действующем разделе. Остальные папки
+    /// клиента оставляем на месте, в них могут быть рабочие материалы.
+    pub fn vacant(&self, name: &str) -> io::Result<bool> {
+        if !allowed_name(name) || Self::open(&self.path)? != *self {
+            return Err(invalid());
+        }
+        super::inventory::unique_spelling(&self.path, name)?;
+        let child = self.path.join(name);
+        match child.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Ok(_) if root(&child)? == child => Ok(false),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// В существующий каталог до проверки его принадлежности не пишем.
+    pub fn start_child(&self, name: &str, resume: bool) -> io::Result<Self> {
+        let path = self.path.join(name);
+        if self.vacant(name)? {
+            if !fits(&path) {
+                return Err(invalid());
+            }
+            fs::create_dir(&path)?;
+        } else if !resume {
+            return Err(invalid());
+        }
+        Self::open(&path)
+    }
+
+    pub fn complete(&self, folders: &[String]) -> io::Result<bool> {
+        self.validate(folders)?;
+        let allowed = folders.iter().map(|p| self.path.join(p)).collect();
+        let mut found = BTreeSet::new();
+        inspect(&self.path, &allowed, &mut found)?;
+        Ok(allowed == found && Self::open(&self.path)? == *self)
+    }
+
     pub fn open(base: &Path) -> io::Result<Self> {
         let path = archive_root(base)?;
         let name = path.file_name().and_then(|n| n.to_str());
@@ -124,9 +161,7 @@ impl Location {
                 fs::create_dir(&path)?;
             }
         }
-        found.clear();
-        inspect(&self.path, &allowed, &mut found)?;
-        if allowed != found || Self::open(&self.path)? != *self {
+        if !self.complete(folders)? {
             return Err(invalid());
         }
         Ok(())

@@ -1,5 +1,6 @@
 //! Проверка исходных байтов и запись без замены в личный архив.
 use super::creation::{allowed_name, fits};
+use super::inventory::unique_spelling;
 use super::inventory::{archive_root, key, local_disk, outside, read_single, root};
 use super::{Original, checksum, invalid};
 use std::fs;
@@ -86,17 +87,6 @@ fn directory(base: &Path, relative: &Path, write: bool) -> io::Result<PathBuf> {
         }
     }
     Ok(path)
-}
-
-fn unique_spelling(parent: &Path, name: &str) -> io::Result<()> {
-    let wanted = key(name);
-    for entry in fs::read_dir(parent)? {
-        let present = entry?.file_name();
-        if present != name && key(present.to_str().ok_or_else(invalid)?) == wanted {
-            return Err(invalid());
-        }
-    }
-    Ok(())
 }
 
 fn contents(base: &Path, file: &Original) -> io::Result<Vec<u8>> {
