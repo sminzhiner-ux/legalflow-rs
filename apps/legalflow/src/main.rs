@@ -9,33 +9,36 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+fn archive_command(args: &[std::ffi::OsString]) -> ExitCode {
+    let (output, complete) = match archive::run(args) {
+        Ok(value) => value,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if io::stdout().lock().write_all(&output).is_err() {
+        eprintln!("Не удалось записать опись.");
+        return ExitCode::FAILURE;
+    }
+    if !complete {
+        if matches!(args.first(), Some(a) if a == "inbox") {
+            eprintln!("Входящие проверены не полностью. Сверьте предупреждения в отчёте.");
+        } else {
+            eprintln!("Проверка оригиналов выявила расхождения. Сверьте отчёт.");
+        }
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
     let option = first.as_deref().map(|s| s.to_str().unwrap_or_default());
     let rest: Vec<_> = args.collect();
     match (option, rest.as_slice()) {
-        (Some("archive"), args) => {
-            let (output, complete) = match archive::run(args) {
-                Ok(value) => value,
-                Err(message) => {
-                    eprintln!("{message}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            if io::stdout().lock().write_all(&output).is_err() {
-                eprintln!("Не удалось записать опись.");
-                return ExitCode::FAILURE;
-            }
-            if !complete {
-                if matches!(args.first(), Some(a) if a == "inbox") {
-                    eprintln!("Входящие проверены не полностью. Сверьте предупреждения в отчёте.");
-                } else {
-                    eprintln!("Проверка оригиналов выявила расхождения. Сверьте отчёт.");
-                }
-                return ExitCode::FAILURE;
-            }
-        }
+        (Some("archive"), args) => return archive_command(args),
         (Some("trial-originals"), [flag, db, folder, root])
             if flag == "--db" && folder == "--case-dir" =>
         {
